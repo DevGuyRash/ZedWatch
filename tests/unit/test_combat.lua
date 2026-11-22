@@ -224,3 +224,8 @@ T.case("the target's own health sets the kill time when advancing", function()
     zeds = { zed(8, 0, { health = 1.0 }), zed(8, 2.8) }
     T.truthy(Combat.choose(me, zeds, axe, { kill = 4.75, walk = 1.9 }).kind ~= "advance", "fresh target")
 end)
+
+T.case("keep out of reach of a zombie climbing in through a window", function()
+    T.eq(Combat.choose(me, { zed(1.3, 0, { climbing = true }) }, axe).kind, "retreat", "too close to the window")
+    T.truthy(Combat.choose(me, { zed(2.2, 0, { climbing = true }) }, axe).kind ~= "retreat", "far enough")
+end)

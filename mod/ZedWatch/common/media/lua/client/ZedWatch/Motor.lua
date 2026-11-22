@@ -124,6 +124,18 @@ function Motor.fenceAhead(player)
     return ahead ~= nil and ahead ~= sq and sq:getHoppableTo(ahead) ~= nil
 end
 
+-- A tree on the survivor's square or just ahead: sprinting into a tree square makes the
+-- engine knock the survivor over ("BumpFall", obstacle "tree").
+function Motor.treeAhead(player)
+    local sq = player:getCurrentSquare()
+    if not sq then return false end
+    if sq:HasTree() then return true end
+    local x = player:getX() + player:getForwardDirectionX() * 1.0
+    local y = player:getY() + player:getForwardDirectionY() * 1.0
+    local ahead = getCell():getGridSquare(math.floor(x), math.floor(y), sq:getZ())
+    return ahead ~= nil and ahead:HasTree()
+end
+
 -- Called every OnPlayerUpdate while ZedWatch is in control.
 function Motor.applyGait(player, gait)
     local sneak = gait == "sneak"

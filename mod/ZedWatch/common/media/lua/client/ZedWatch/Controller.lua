@@ -206,6 +206,8 @@ function Controller.update(ctl, player)
             and (ctl.summary and ctl.summary.minTtc or 1e9) > 2.5 and Motor.fenceAhead(player) then
             gait = "walk"
         end
+        -- Sprinting into a tree square always trips the survivor; jog through trees.
+        if gait == "sprint" and Motor.treeAhead(player) then gait = "run" end
         Motor.applyGait(player, gait)
         if ctl.moving then
             local status = Motor.update(ctl.motor, player)

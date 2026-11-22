@@ -45,6 +45,7 @@ Combat.MARGIN = 0.35            -- seconds of slack kept on every commitment
 -- frontal bite is cancelled, and with a weapon in hand one shove pushes up to three.
 Combat.GRAB = 0.95
 Combat.LUNGE_SPEED = 2.5        -- tiles/s of a lunging zombie (bursts well above its walk)
+Combat.WINDOW_LUNGE = 1.7       -- keep this far from a zombie climbing in (its lunge knocks down)
 Combat.ZOMBIE_HEALTH = 1.0      -- measured: a fresh default-toughness zombie
 Combat.STAGGER_SECONDS = 0.8    -- a reeling zombie cannot attack for about this long
 Combat.STOMPS_TO_KILL = 4       -- prior for an unarmed stomp on a downed zombie
@@ -202,6 +203,14 @@ function Combat.choose(me, zeds, prof, opts)
     table.sort(standing, function(a, b) return a.rt < b.rt end)
     table.sort(downed, function(a, b) return a.d < b.d end)
     local first = standing[1]
+
+    -- 0. A zombie climbing in through a window can lunge through it and knock the survivor
+    -- over: keep out of its reach until it is inside.
+    for _, z in ipairs(standing) do
+        if z.climbing and z.d < Combat.WINDOW_LUNGE then
+            return { kind = "retreat", target = z, why = "out of reach of a window lunge" }
+        end
+    end
 
     -- 1. A standing zombie at grab range must be dealt with now. One zombie: shove it off.
     -- Two or more at arm's length, or a shove that just failed to move it: standing still to
