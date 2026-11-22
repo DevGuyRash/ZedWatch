@@ -520,6 +520,10 @@ end
 function Tactics.decide(ctl, player, snap, s, t)
     -- On the floor (a failed vault, a knock-down): nothing works until we are up again.
     if snap.me.down then
+        if ctl.tactic ~= "recover" then
+            log("on the ground:", player:getCurrentStateName(), "knockedDown=" .. tostring(player:isKnockedDown()),
+                "bumpType=" .. tostring(player:getBumpType()), "fall=" .. tostring(player:getVariableString("BumpFallType")))
+        end
         ctl.tactic = "recover"
         stopMoving(ctl, player)
         return
