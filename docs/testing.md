@@ -23,6 +23,7 @@ cargo run -p zedwatch-lab --bin zw-lab -- unit
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-1
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-2 --only horde --only sprinter
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-3 --rounds 3
+cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-4 --start-round 2 --only horde   # one rotated pass
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/x --list
 
 # An interactive session for exploration, plus one-off fixture commands
@@ -47,7 +48,7 @@ A scenario run writes `report.md` and `report.json` into the evidence directory 
 
 `zw-lab scenario --list` prints the catalog. It covers open ground, town streets, starting indoors and woods, with shamblers, fast shamblers, sprinters and crawlers alone or in crowds of up to 40. It also covers zombies already three tiles away, unaware zombies that should never notice the survivor, over-encumbrance with a backpack, an exhausted survivor against sprinters, and automatic takeover while busy, sitting or away from the keyboard. Later rounds rotate every spawn pattern by a deterministic per-round angle, so each round meets a different layout.
 
-A run passes only if the survivor takes no zombie damage, does not die, and ZedWatch actually took control. Three runs check control handover instead: a brief movement tap must leave ZedWatch in control, a held movement key must hand control back, and the ZedWatch key must take control. One run checks the opposite of survival: while the player is fighting, ZedWatch must not take control at all.
+A run passes only if the survivor takes no zombie damage, does not die, and ZedWatch actually took control. A survival run in which no zombie ever came within 30 tiles counts as a lab error, not a pass. Three runs check control handover instead: a brief movement tap must leave ZedWatch in control, a held movement key must hand control back, and the ZedWatch key must take control. One run checks the opposite of survival: while the player is fighting, ZedWatch must not take control at all.
 
 ## What the lab cannot show
 

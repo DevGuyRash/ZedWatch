@@ -36,6 +36,10 @@ ZedWatch protects you from zombies only. Hunger, thirst, illness, fire, falls, o
 
 `ZedWatch.status(player)` returns `{ mode, tactic, gait, level, engaged, reason, activity }`. `ZedWatch.labCommand(player, { "on" })`, `{ "off" }` and `{ "dump" }` take control, give it back and describe the current decision. `{ "opt", key, value }` overrides one setting for the session; the test lab uses this.
 
+## Verification
+
+ZedWatch was developed against a real headless multiplayer game: a loopback dedicated server and a headless client running scripted scenarios. On the final code, two passes of 26 scenarios produced 50 passes. Those scenarios cover shamblers, fast shamblers, sprinters and crawlers, crowds of up to 120, woods, town streets, starting indoors and breaches, unaware zombies, over-encumbrance, exhaustion, automatic takeover while busy, sitting or away, and control handover by real key presses. The other two runs each took a single hit, and one of those passed on re-run. See [verification](docs/verification.md).
+
 ## Develop
 
 The mod lives in `mod/ZedWatch` and the Rust lab in `lab/`. See [design](docs/design.md) for the architecture and [testing](docs/testing.md) for the headless multiplayer lab and scenario suite.
