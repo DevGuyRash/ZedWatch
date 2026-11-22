@@ -245,7 +245,10 @@ function Fight.step(ctl, player, snap, s, t, cornered)
     local ok, why = Combat.viable(s, me, prof, ctl.opts.combatLevel or Combat.WINNABLE, cornered, learned)
     if ok then
         f.notViable = 0
-    elseif ctl.tactic == "fight" and f.notViable < Fight.EXIT_THINKS and why ~= "several sprinters" then
+    elseif ctl.tactic == "fight" and f.notViable < Fight.EXIT_THINKS and why ~= "several sprinters"
+        and s.nearest > 4 then
+        -- A short grace avoids flapping between fighting and leaving, but not with a
+        -- zombie close: then every moment spent standing makes the escape harder.
         f.notViable = f.notViable + 1
         ok = true
     end
