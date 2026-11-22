@@ -61,7 +61,21 @@ function Lab.clear(radius)
     return removed
 end
 
+-- Body damage is server-authoritative in multiplayer: heal here, the client follows.
+function Lab.heal()
+    local p = Lab.player()
+    if not p then return "no player" end
+    local body = p:getBodyDamage()
+    local parts = body:getBodyParts()
+    for i = 0, parts:size() - 1 do parts:get(i):RestoreToFullHealth() end
+    body:RestoreToFullHealth()
+    p:getStats():set(CharacterStat.ENDURANCE, 1.0)
+    return string.format("hp=%.1f", body:getOverallBodyHealth())
+end
+
 local commands = {}
+
+function commands.heal() return Lab.heal() end
 
 function commands.ping() return "pong" end
 

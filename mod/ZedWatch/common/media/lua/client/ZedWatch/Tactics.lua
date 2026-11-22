@@ -270,7 +270,7 @@ function Tactics.decide(ctl, player, snap, s, t)
     if s.level >= Threat.THREAT then
         ctl.tactic = "evade"
         local wantSneak = ctl.opts.allowSneak and not s.seen and s.sinceSeen > 3 and s.nearestEngaged > 12
-        ctl.gait = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)
+        ctl.gait, ctl.gaitReason = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)
         if needsReplan(ctl, t) then
             local best = Tactics.plan(ctl, player, snap, s, t, false)
             if best then

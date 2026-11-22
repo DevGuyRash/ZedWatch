@@ -20,13 +20,19 @@ local function isWater(sq)
     return props ~= nil and props:has(IsoFlagType.water)
 end
 
+-- LosUtil.TestResults is an inner enum Lua cannot index, so results are compared by name.
+-- Sight passes through open doors and windows (zombies see through glass) but not walls or
+-- closed doors.
+function Sense.sightClear(cell, x0, y0, x1, y1, z)
+    local r = tostring(LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z, false))
+    return r ~= "Blocked" and r ~= "ClearThroughClosedDoor"
+end
+
 -- World view with a short-lived cache: the planner asks about the same squares many times
 -- per plan, and each answer costs a Java call.
 function Sense.world()
     local w = { walk = {}, cov = {}, ind = {} }
     local cell = getCell()
-    local blocked = LosUtil.TestResults.Blocked
-    local closedDoor = LosUtil.TestResults.ClearThroughClosedDoor
 
     local function key(x, y, z) return math.floor(x) .. "," .. math.floor(y) .. "," .. z end
 
@@ -67,8 +73,7 @@ function Sense.world()
     end
 
     function w:losClear(x0, y0, x1, y1, z)
-        local r = LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z, false)
-        return r ~= blocked and r ~= closedDoor
+        return Sense.sightClear(cell, x0, y0, x1, y1, z)
     end
 
     return w
@@ -115,7 +120,7 @@ function Sense.snapshot(player, ctl)
         x = player:getX(), y = player:getY(), z = math.floor(player:getZ()),
         endurance = stats:get(CharacterStat.ENDURANCE),
         weight = player:getInventoryWeight(), maxWeight = player:getMaxWeight(),
-        canSprint = not player:isMoodleCantSprint() and player:isAllowSprint(),
+        canSprint = player:canSprint() and player:isAllowSprint(),
         canRun = player:isAllowRun(),
         sneaking = player:isSneaking(),
         indoors = player:getCurrentBuilding() ~= nil,
@@ -125,7 +130,6 @@ function Sense.snapshot(player, ctl)
     local zeds = {}
     local list = getCell():getZombieList()
     local cell = getCell()
-    local blocked = LosUtil.TestResults.Blocked
     for i = 0, list:size() - 1 do
         local z = list:get(i)
         local zx, zy = z:getX(), z:getY()
@@ -143,8 +147,7 @@ function Sense.snapshot(player, ctl)
             nextPrev[z] = { x = zx, y = zy, t = t }
             entry.targetsMe = z:getTarget() == player
             if entry.targetsMe and zz == me.z and d < 30 then
-                local r = LosUtil.lineClear(cell, math.floor(zx), math.floor(zy), zz, math.floor(me.x), math.floor(me.y), me.z, false)
-                entry.sees = r ~= blocked
+                entry.sees = Sense.sightClear(cell, zx, zy, me.x, me.y, me.z)
             end
             -- Learn the real pursuit speed of each class from zombies actively closing in.
             if entry.targetsMe and entry.approach and entry.approach > 0.2 and not entry.down then

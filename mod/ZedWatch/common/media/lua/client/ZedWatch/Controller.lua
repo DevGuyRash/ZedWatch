@@ -134,6 +134,15 @@ local function think(ctl, player, t)
         end
     end
     if ctl.mode == "engaged" then Tactics.decide(ctl, player, snap, s, t) end
+    if ctl.opts.debug then
+        local line = string.format("%s/%s/%s level=%s pursuers=%d nearest=%.1f ttc=%.1f %s", ctl.mode,
+            tostring(ctl.tactic), ctl.moving and ctl.gait or "stop", Threat.LEVEL_NAME[s.level], #s.engaged,
+            math.min(s.nearestEngaged, 999), math.min(s.minTtc, 999), tostring(ctl.gaitReason or ""))
+        if line ~= ctl.lastDebug then
+            ctl.lastDebug = line
+            log(ctl, "debug", line, ctl.planWhy or "")
+        end
+    end
 end
 
 function Controller.update(ctl, player)
@@ -141,7 +150,15 @@ function Controller.update(ctl, player)
     checkReclaim(ctl, player, t)
     if t - ctl.lastThinkT >= Controller.THINK_INTERVAL then
         ctl.lastThinkT = t
-        think(ctl, player, t)
+        local ok, err = pcall(think, ctl, player, t)
+        if not ok then
+            -- Report, never die silently: a broken think step must be visible in console.txt.
+            ctl.errors = (ctl.errors or 0) + 1
+            if t - (ctl.lastErrorT or -1e9) > 5 then
+                ctl.lastErrorT = t
+                log(ctl, "error in think step (" .. ctl.errors .. " so far):", tostring(err))
+            end
+        end
     end
     if ctl.mode == "engaged" then
         Motor.applyGait(player, ctl.moving and ctl.gait or ctl.holdGait or "walk")

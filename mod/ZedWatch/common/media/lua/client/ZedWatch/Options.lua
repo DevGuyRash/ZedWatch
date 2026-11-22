@@ -88,6 +88,7 @@ function Options.values()
         organize = organize:getValue() == true,
         afkSeconds = num(afk, 60),
         reclaimCooldown = 20,
+        debug = false,
     }
     local values = Options._values
     for k, v in pairs(Options.overrides) do values[k] = v end

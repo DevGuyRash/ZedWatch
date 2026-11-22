@@ -176,8 +176,9 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     std::thread::sleep(Duration::from_secs(3));
     session.server("clear 150")?;
     session.client("cleanup 150")?;
-    session.client("heal")?;
+    session.server("heal")?;
     session.client("endurance 1")?;
+    session.client("zw opt debug true")?;
     for (k, v) in &sc.options {
         session.client(&format!("zw opt {k} {v}"))?;
     }

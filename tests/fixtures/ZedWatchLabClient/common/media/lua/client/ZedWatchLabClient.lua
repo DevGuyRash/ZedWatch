@@ -279,7 +279,8 @@ function Lab.trackHealth(p)
     local body = p:getBodyDamage()
     local hp = body:getOverallBodyHealth()
     local wounds = body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
-    if Lab.lastHp and (hp < Lab.lastHp - 0.5 or wounds > (Lab.lastWounds or 0)) then
+    -- A new wound or a sudden drop is a hit; slow bleeding from earlier wounds is not.
+    if Lab.lastHp and (hp < Lab.lastHp - 3 or wounds > (Lab.lastWounds or 0)) then
         Lab.hits = Lab.hits + 1
         say("DAMAGE", string.format("hp=%.1f->%.1f wounds=%d->%d", Lab.lastHp, hp, Lab.lastWounds or 0, wounds), Lab.status())
     end
