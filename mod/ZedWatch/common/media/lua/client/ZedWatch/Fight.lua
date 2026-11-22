@@ -287,19 +287,24 @@ function Fight.opportunity(ctl, player, snap, s, t)
     return true
 end
 
--- "Clear the area": with nothing chasing and endurance to spare, walk up to a lone idle
--- zombie (no other within 8 tiles of it) so it is dealt with on our terms. Returns true
--- while hunting.
+-- With nothing chasing and endurance to spare, walk up to a lone idle zombie (no other
+-- within 8 tiles of it) so it is dealt with on our terms, before it notices us; a blow on
+-- an unaware zombie from behind is far more likely to be critical. "Clear the area" hunts
+-- within 15 tiles; "winnable" only deals with one already within 4. Returns true while
+-- hunting.
 Fight.HUNT_RADIUS = 15
+Fight.CLOSE_RADIUS = 4
 
 function Fight.hunt(ctl, player, snap, s, t)
-    if (ctl.opts.combatLevel or 0) < Combat.CLEAR or #s.engaged > 0 then return false end
+    local level = ctl.opts.combatLevel or 0
+    if level < Combat.WINNABLE or #s.engaged > 0 then return false end
+    local radius = level >= Combat.CLEAR and Fight.HUNT_RADIUS or Fight.CLOSE_RADIUS
     local me = snap.me
     if (me.endurance or 1) < Combat.REST_ENDURANCE or me.down then return false end
     if Sense.weaponProfile(player, player:getPrimaryHandItem()).unarmed and me.canStomp == false then return false end
     local target
     for _, z in ipairs(s.idle) do
-        if not z.down and z.dist < Fight.HUNT_RADIUS and (not target or z.dist < target.dist) then
+        if not z.down and z.dist < radius and (not target or z.dist < target.dist) then
             local alone = true
             for _, o in ipairs(s.all) do
                 if o ~= z and not o.down and Planner.dist(o.x, o.y, z.x, z.y) < 8 then alone = false; break end
@@ -309,13 +314,24 @@ function Fight.hunt(ctl, player, snap, s, t)
     end
     if not target then return false end
     ctl.tactic = "fight"
-    ctl.gait = "walk"
     Motor.standUp(player)
-    if not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, target.x, target.y) > 1.5 or ctl.motor.status ~= "working" then
+    local prof = Fight.profile(ctl, player)
+    if target.dist <= prof.range then
+        if Sense.canStrike(player) then
+            ctl.fight.last = { kind = "hunt" }
+            Fight.strike(ctl, player, target.id, prof.name, t)
+            ctl.planWhy = "striking an unaware zombie"
+        end
+        return true
+    end
+    -- Sneak up when allowed: quieter, and it stays unaware longer.
+    ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
+    if not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, target.x, target.y) > 1.0 or ctl.motor.status ~= "working" then
         ctl.goal = { x = target.x, y = target.y, z = me.z, why = "clearing a lone zombie" }
-        Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, 2.0)
+        Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, math.max(0.6, prof.range - 0.2))
         ctl.moving = true
     end
+    ctl.fight.waitFor = { target = target.id, range = prof.range, name = prof.name, untilT = t + 0.6 }
     return true
 end
 

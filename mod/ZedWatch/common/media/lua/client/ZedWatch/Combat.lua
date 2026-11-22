@@ -173,6 +173,9 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     if sprinters > 1 then return false, "several sprinters" end
     if sprinters == 1 and prof.unarmed then return false, "sprinter and no weapon" end
     if prof.unarmed and me.canStomp == false then return false, "no stomping (auto prone attack is off)" end
+    -- Bare hands take seconds per kill (shoves until one knocks it over, then stomps):
+    -- only ever one zombie at a time.
+    if prof.unarmed and #near > 1 then return false, "bare hands: one zombie at a time" end
     local kill = Combat.killSeconds(prof, learned, me.endurance, me)
     local spend = Combat.killEndurance(prof, learned, me.endurance, me)
     if (me.endurance or 1) - spend * #near < Combat.MIN_FIGHT_ENDURANCE * 0.5 then
