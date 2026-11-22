@@ -65,12 +65,24 @@ function Fight.frame(ctl, player, t)
         end
         return
     end
+    -- An attack request the engine could not start leaves "attack started" set, and then
+    -- every later request is ignored: clear it once nothing is actually happening.
+    if player:isAttackStarted() and not Sense.attacking(player) then
+        f.stuckSince = f.stuckSince or t
+        if t - f.stuckSince > 0.6 then
+            player:setAttackStarted(false)
+            player:setInitiateAttack(false)
+            f.stuckSince = nil
+        end
+    else
+        f.stuckSince = nil
+    end
     local w = f.waitFor
     if not w or t > w.untilT then f.waitFor = nil; return end
     local z = w.target
     if z:isDead() then f.waitFor = nil; return end
     local d = Planner.dist(z:getX(), z:getY(), player:getX(), player:getY())
-    if d <= w.range then
+    if d <= w.range and Sense.canStrike(player) then
         f.waitFor = nil
         Fight.strike(ctl, player, z, w.name, t)
     else
@@ -85,6 +97,10 @@ function Fight.strike(ctl, player, z, name, t)
     f.swingStart, f.swingName = t, name
     f.struck[z] = (f.struck[z] or 0) + 1
     f.lastStrikeT = t
+    f.strikeEndurance = ctl.snap and ctl.snap.me.endurance
+    if ctl.opts.debug then
+        log(string.format("strike %s d=%.2f", tostring(f.last and f.last.kind), Planner.dist(z:getX(), z:getY(), player:getX(), player:getY())))
+    end
 end
 
 -- A zombie died: if we had been hitting it, learn how many blows a kill takes.
@@ -94,7 +110,7 @@ function Fight.onZombieDead(ctl, zombie)
     if not n then return end
     f.struck[zombie] = nil
     f.kills = (f.kills or 0) + 1
-    Combat.observeKill(statsFor(f, f.swingName or "hands"), n)
+    Combat.observeKill(statsFor(f, f.swingName or "hands"), n, f.strikeEndurance)
 end
 
 -- Step-back destination: the nearby open square that keeps every zombie farthest away in
@@ -120,6 +136,14 @@ function Fight.retreatPoint(me, zeds, world)
     return best
 end
 
+-- A knocked-down zombie close enough to finish off.
+function Fight.downedNear(s)
+    for _, z in ipairs(s.all) do
+        if z.down and z.dist < 4 then return true end
+    end
+    return false
+end
+
 -- Zombies that matter for the next few seconds of fighting.
 local function nearby(s)
     local out = {}
@@ -141,14 +165,15 @@ local function act(ctl, player, snap, s, t, prof, zeds)
     elseif d.kind == "wait" then
         if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
         ctl.goal = nil
-        local range = prof.unarmed and (Model.REACH + 0.3) or prof.range
-        f.waitFor = { target = d.target.id, range = range, name = prof.name, untilT = t + 0.6 }
+        f.waitFor = { target = d.target.id, range = prof.range + 0.05, name = prof.name, untilT = t + 0.6 }
         Motor.face(player, d.target.id)
     elseif d.kind == "approach" then
         ctl.gait = "walk"
         ctl.goal = { x = d.target.x, y = d.target.y, z = me.z, why = "finishing a downed zombie" }
-        Motor.goTo(ctl.motor, player, d.target.x, d.target.y, me.z, t)
+        Motor.goTo(ctl.motor, player, d.target.x, d.target.y, me.z, t, d.reach)
         ctl.moving = true
+        -- Strike the moment it is in reach, without waiting for the next think step.
+        f.waitFor = { target = d.target.id, range = d.reach + 0.05, name = prof.name, untilT = t + 0.6 }
     elseif d.kind == "retreat" then
         local p = Fight.retreatPoint(me, zeds, Sense.world())
         if p then
@@ -187,7 +212,7 @@ function Fight.step(ctl, player, snap, s, t, cornered)
     if ctl.tactic ~= "fight" then log("fighting:", why, "with", prof.name) end
     ctl.tactic, ctl.fightWhy = "fight", why
     if me.sitting then Motor.standUp(player); return true end
-    if Sense.attacking(player) then return true end
+    if not Sense.canStrike(player) then return true end
     local d = act(ctl, player, snap, s, t, prof, nearby(s))
     ctl.planWhy = d.kind .. ": " .. d.why
     return true
@@ -198,7 +223,7 @@ end
 -- true when a strike was made.
 function Fight.opportunity(ctl, player, snap, s, t)
     local level = ctl.opts.combatLevel or Combat.WINNABLE
-    if level == Combat.NEVER or Sense.attacking(player) or snap.me.sitting then return false end
+    if level == Combat.NEVER or not Sense.canStrike(player) then return false end
     local prof = Fight.profile(ctl, player)
     local zeds = nearby(s)
     local d = Combat.choose(snap.me, zeds, prof)

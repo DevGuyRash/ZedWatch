@@ -86,6 +86,16 @@ local function cancelPath(m, player)
     end
 end
 
+-- A fence edge right ahead of the survivor (the path finder vaults it at the current gait).
+function Motor.fenceAhead(player)
+    local sq = player:getCurrentSquare()
+    if not sq then return false end
+    local x = player:getX() + player:getForwardDirectionX() * 0.9
+    local y = player:getY() + player:getForwardDirectionY() * 0.9
+    local ahead = getCell():getGridSquare(math.floor(x), math.floor(y), sq:getZ())
+    return ahead ~= nil and ahead ~= sq and sq:getHoppableTo(ahead) ~= nil
+end
+
 -- Called every OnPlayerUpdate while ZedWatch is in control.
 function Motor.applyGait(player, gait)
     local sneak = gait == "sneak"
@@ -100,10 +110,11 @@ function Motor.releaseGait(player)
     if player:isSneaking() then player:setSneaking(false) end
 end
 
--- Request travel to (x, y, z).
-function Motor.goTo(m, player, x, y, z, t)
+-- Request travel to (x, y, z). `arrive` overrides how close counts as there.
+function Motor.goTo(m, player, x, y, z, t, arrive)
     local px, py = player:getX(), player:getY()
     m.goal = { x = x, y = y, z = z }
+    m.arrive = arrive
     m.status = "working"
     if Motor.lineClear(px, py, x, y, z) then
         cancelPath(m, player)
@@ -128,7 +139,7 @@ function Motor.update(m, player)
     Motor.standUp(player)
     local g = m.goal
     local px, py = player:getX(), player:getY()
-    if dist(px, py, g.x, g.y) < Motor.ARRIVE then
+    if dist(px, py, g.x, g.y) < (m.arrive or Motor.ARRIVE) then
         Motor.stop(m, player)
         m.status = "arrived"
         return m.status

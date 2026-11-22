@@ -120,6 +120,14 @@ function commands.give(a) return Lab.give(a[1], tonumber(a[2])) end
 
 function commands.strip() return Lab.strip() end
 
+-- Endurance is server-authoritative in multiplayer: a client-side value is overwritten.
+function commands.endurance(a)
+    local p = Lab.player()
+    if not p then return "no player" end
+    p:getStats():set(CharacterStat.ENDURANCE, tonumber(a[1]))
+    return a[1]
+end
+
 function commands.heal() return Lab.heal() end
 
 function commands.ping() return "pong" end

@@ -118,4 +118,14 @@ function Gait.forRoute(summary, me, goal, model, opts, canSprint, canRun)
     return best or "walk", "route contested"
 end
 
+-- Chance (percent, before traits and fitness) that vaulting a fence at this gait trips the
+-- survivor (Build 42 rolls it only for running or sprinting vaults): 10 for a sprint, 10 per
+-- endurance moodle level, 13 per heavy-load level.
+function Gait.vaultRisk(me, gait)
+    if gait ~= "run" and gait ~= "sprint" then return 0 end
+    local e = me.endurance or 1
+    local level = (e > 0.75 and 0) or (e > 0.5 and 1) or (e > 0.25 and 2) or (e > 0.1 and 3) or 4
+    return (gait == "sprint" and 10 or 0) + 10 * level + 13 * (me.heavyLoad or 0)
+end
+
 return Gait

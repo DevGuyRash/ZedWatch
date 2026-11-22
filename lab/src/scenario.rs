@@ -230,7 +230,7 @@ fn fights() -> Vec<Scenario> {
         wave("waves-town", "Five minutes of zombies from every side in town, with a crowbar", TOWN, "Base.Crowbar", 5),
     ]);
     let mut rest = base("rest-recovers", "Exhausted after a fight with nothing near: sit down and recover", FIELD,
-        vec![s(35.0, 0.0, 1, "shambler", 0.0)]);
+        vec![s(24.0, 0.0, 1, "shambler", 0.0)]);
     rest.setup = vec!["endurance 0.2"];
     rest.aggro = false;
     rest.seconds = 50;
@@ -291,6 +291,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     // Heal on both sides: body damage is server-authoritative, but bleeding is also tracked
     // by the client, and a survivor left bleeding dies during the next scenario.
     session.server("heal")?;
+    session.server("endurance 1")?;
     session.client("heal")?;
     session.client("endurance 1")?;
     session.client("zw opt debug true")?;
@@ -298,6 +299,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         session.client(&format!("zw opt {k} {v}"))?;
     }
     for cmd in &sc.setup {
+        // Endurance belongs to the server in multiplayer; set it there and on the client.
+        if cmd.starts_with("endurance ") {
+            session.server(cmd)?;
+        }
         session.client(cmd)?;
     }
     for (item, equip) in &sc.items {

@@ -104,8 +104,14 @@ Sense.stateName = stateName
 
 -- Busy with a melee move (swing, shove or stomp): the next one cannot start yet.
 function Sense.attacking(player)
-    if player:isAttacking() or player:isPerformingStompAnimation() then return true end
-    return stateName(player):find("SwipeStatePlayer", 1, true) ~= nil
+    return player:isPerformingHostileAnimation() or player:getCurrentStateName() == "SwipeStatePlayer"
+end
+
+-- Ready for the next melee move: not mid-move and past the animation's melee delay. The
+-- attack button handler does not check these itself (vanilla input code does).
+function Sense.canStrike(player)
+    return not Sense.attacking(player) and not player:isAttackStarted() and player:getMeleeDelay() <= 0
+        and not player:isSitOnGround()
 end
 
 -- On the floor after a fall, a failed vault or a knock-down: nothing can be done until the
@@ -119,8 +125,8 @@ end
 
 -- Fighting profile of a held item (see Combat). Anything that is not a melee weapon in
 -- working order counts as bare hands: the survivor shoves and stomps.
-Sense.UNARMED = { name = "hands", unarmed = true, range = 1.3, minRange = 0, swing = 0.65, damage = 0,
-    hits = 1, endurance = 0.005 }
+Sense.UNARMED = { name = "hands", unarmed = true, range = 1.1, minRange = 0, swing = 0.65, damage = 0,
+    hits = 1, endurance = 0.006 }
 
 function Sense.weaponProfile(player, item)
     if not item or not instanceof(item, "HandWeapon") or item:isRanged() or item:isBroken()
@@ -195,6 +201,10 @@ function Sense.snapshot(player, ctl)
         canRun = player:isAllowRun(),
         sneaking = player:isSneaking(),
         down = Sense.playerDown(player),
+        -- Floor attacks (stomps, weapon blows on a downed zombie) only happen with the
+        -- player's "auto prone attack" option; a client mod cannot press the manual key.
+        canStomp = getCore():isOptionAutoProneAtk(),
+        heavyLoad = player:getMoodles():getMoodleLevel(MoodleType.HEAVY_LOAD),
         sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,
         building = player:getCurrentBuilding(),

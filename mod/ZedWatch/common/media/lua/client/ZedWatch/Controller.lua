@@ -187,7 +187,14 @@ function Controller.update(ctl, player)
         end
     end
     if ctl.mode == "engaged" then
-        Motor.applyGait(player, ctl.moving and ctl.gait or ctl.holdGait or "walk")
+        local gait = ctl.moving and ctl.gait or ctl.holdGait or "walk"
+        -- A running vault can trip the survivor; walk over fences unless a zombie is so close
+        -- that the slower vault is the bigger risk.
+        if (gait == "run" or gait == "sprint") and ctl.snap and Gait.vaultRisk(ctl.snap.me, gait) > 0
+            and (ctl.summary and ctl.summary.minTtc or 1e9) > 2.5 and Motor.fenceAhead(player) then
+            gait = "walk"
+        end
+        Motor.applyGait(player, gait)
         if ctl.moving then
             local status = Motor.update(ctl.motor, player)
             if status ~= "working" then ctl.moving = false end

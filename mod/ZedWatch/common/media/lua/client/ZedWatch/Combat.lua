@@ -32,14 +32,29 @@ Combat.LEVELS = {
 }
 
 -- Seconds of each committed move (priors, refined online from observed animation times).
+-- Measured in the lab (Build 42.22, skill 0): a shove takes about 0.65 s and knocks a
+-- zombie over about a third of the time (the game's shove roll is 35 + 2 x Strength); a
+-- stomp about 0.8 s, four of them kill; a downed zombie stays down for several seconds.
 Combat.SHOVE_SECONDS = 0.7
 Combat.STOMP_SECONDS = 0.9
 Combat.MARGIN = 0.35            -- seconds of slack kept on every commitment
 Combat.ZOMBIE_HEALTH = 1.8      -- prior for a default-toughness zombie
 Combat.STOMPS_TO_KILL = 4       -- prior for an unarmed stomp on a downed zombie
-Combat.FEET = 1.0               -- a downed zombie this close can be stomped
-Combat.REST_ENDURANCE = 0.6     -- rest (sit) below this when it is safe
-Combat.MIN_FIGHT_ENDURANCE = 0.2
+Combat.SHOVES_TO_DROP = 3       -- expected shoves before one knocks the zombie over
+Combat.FEET = 0.55              -- the game stomps only within 0.6 tiles
+Combat.FLOOR_BONUS = 5          -- weapon blows on a downed zombie deal at least 5x damage
+Combat.REST_ENDURANCE = 0.75    -- below this the game halves melee damage: rest when safe
+Combat.MIN_FIGHT_ENDURANCE = 0.3
+
+-- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1).
+function Combat.damageFactor(endurance)
+    endurance = endurance or 1
+    if endurance > 0.75 then return 1 end
+    if endurance > 0.5 then return 0.5 end
+    if endurance > 0.25 then return 0.2 end
+    if endurance > 0.1 then return 0.1 end
+    return 0.05
+end
 
 local function dist(ax, ay, bx, by)
     local dx, dy = ax - bx, ay - by
@@ -70,27 +85,30 @@ function Combat.othersTime(me, zeds, skip)
     return best
 end
 
--- Expected swings to kill one zombie with this weapon, learned online when possible.
-function Combat.swingsToKill(prof, learned)
-    if learned and learned > 0 then return learned end
+-- Expected swings to kill one zombie with this weapon at full endurance, learned online
+-- when possible (learned values are normalised to full endurance by Combat.observeKill).
+function Combat.swingsToKill(prof, learned, endurance)
+    local factor = Combat.damageFactor(endurance)
+    if learned and learned > 0 then return learned / factor end
     if prof.unarmed or (prof.damage or 0) <= 0 then return 1e9 end
-    return math.max(1, math.ceil(Combat.ZOMBIE_HEALTH / prof.damage))
+    return math.max(1, math.ceil(Combat.ZOMBIE_HEALTH / (prof.damage * factor)))
 end
 
 -- Seconds of work to put one zombie down for good with this profile.
-function Combat.killSeconds(prof, learned)
+function Combat.killSeconds(prof, learned, endurance)
     if prof.unarmed then
-        return Combat.SHOVE_SECONDS + Combat.STOMPS_TO_KILL * Combat.STOMP_SECONDS
+        return Combat.SHOVES_TO_DROP * Combat.SHOVE_SECONDS + 1
+            + Combat.STOMPS_TO_KILL / Combat.damageFactor(endurance) * Combat.STOMP_SECONDS
     end
-    return Combat.swingsToKill(prof, learned) * prof.swing
+    return Combat.swingsToKill(prof, learned, endurance) * prof.swing
 end
 
 -- Endurance spent to kill one zombie.
-function Combat.killEndurance(prof, learned)
+function Combat.killEndurance(prof, learned, endurance)
     if prof.unarmed then
-        return (prof.endurance or 0.01) * (1 + Combat.STOMPS_TO_KILL * 0.5)
+        return (prof.endurance or 0.01) * (Combat.SHOVES_TO_DROP + Combat.STOMPS_TO_KILL)
     end
-    return Combat.swingsToKill(prof, learned) * (prof.endurance or 0.01)
+    return Combat.swingsToKill(prof, learned, endurance) * (prof.endurance or 0.01)
 end
 
 -- Should we fight this crowd at all? Returns ok, reason.
@@ -104,7 +122,15 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     for _, z in ipairs(s.engaged) do
         if not z.otherFloor then threats[#threats + 1] = z end
     end
-    if #threats == 0 then return false, "nothing to fight" end
+    if #threats == 0 then
+        -- Knocked-down zombies close by get up again in seconds: finish them while it is safe.
+        if level >= Combat.WINNABLE and me.canStomp ~= false then
+            for _, z in ipairs(s.all or {}) do
+                if z.down and z.dist < 4 then return true, "finish the downed" end
+            end
+        end
+        return false, "nothing to fight"
+    end
     if cornered and level >= Combat.CORNERED then return true, "cornered" end
     if level < Combat.WINNABLE then return false, "only fights when cornered" end
     if (me.endurance or 1) < Combat.MIN_FIGHT_ENDURANCE then return false, "too tired to fight" end
@@ -116,8 +142,9 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     -- More than one sprinter at once overwhelms any melee weapon.
     if sprinters > 1 then return false, "several sprinters" end
     if sprinters == 1 and prof.unarmed then return false, "sprinter and no weapon" end
-    local kill = Combat.killSeconds(prof, learned)
-    local spend = Combat.killEndurance(prof, learned)
+    if prof.unarmed and me.canStomp == false then return false, "no stomping (auto prone attack is off)" end
+    local kill = Combat.killSeconds(prof, learned, me.endurance)
+    local spend = Combat.killEndurance(prof, learned, me.endurance)
     if (me.endurance or 1) - spend * #near < Combat.MIN_FIGHT_ENDURANCE * 0.5 then
         return false, "not enough endurance for " .. #near
     end
@@ -164,28 +191,38 @@ function Combat.choose(me, zeds, prof, opts)
         return { kind = "retreat", target = first, why = "too close and not alone" }
     end
 
-    -- 2. Finish a downed zombie at our feet while nobody else is near.
-    for _, z in ipairs(downed) do
-        if z.d > Combat.FEET + 0.4 then break end
-        local others = Combat.othersTime(me, zeds, z)
-        if prof.unarmed or z.d <= Combat.FEET then
-            if others > Combat.STOMP_SECONDS + margin then
-                return { kind = "stomp", target = z, why = z.crawling and "crawler underfoot" or "zombie on the floor" }
+    -- 2. Finish a downed zombie while nobody else is near: a weapon blow on the floor (at
+    -- least five times the damage), or a stomp at our feet with bare hands.
+    local floor = me.canStomp ~= false
+    local finish
+    if floor then
+        for _, z in ipairs(downed) do
+            local others = Combat.othersTime(me, zeds, z)
+            if not prof.unarmed and z.d <= prof.range then
+                if others > swing + margin then
+                    return { kind = "swing", target = z, why = z.crawling and "crawler on the floor" or "zombie on the floor" }
+                end
+            elseif prof.unarmed and z.d <= Combat.FEET then
+                if others > Combat.STOMP_SECONDS + margin then
+                    return { kind = "stomp", target = z, why = z.crawling and "crawler underfoot" or "zombie on the floor" }
+                end
             end
-        elseif others > swing + margin then
-            -- A weapon reaches a downed zombie a step away (ground attack).
-            return { kind = "swing", target = z, why = "zombie on the floor" }
+            -- Worth walking over to: nobody else arrives before the finishing blows are done.
+            local need = (prof.unarmed and Combat.STOMPS_TO_KILL * Combat.STOMP_SECONDS or swing) + z.d / 1.5
+            if not finish and z.d < 4 and others > need + margin then finish = z end
         end
     end
 
-    if not first then
-        local z = downed[1]
-        if z then return { kind = "approach", target = z, why = "finish the downed zombie" } end
-        return { kind = "none", why = "nothing standing" }
+    if not first or (finish and first.rt > Combat.reachTime(me, finish) + 2) then
+        if finish then
+            local reach = prof.unarmed and Combat.FEET * 0.7 or math.max(0.5, prof.range - 0.3)
+            return { kind = "approach", target = finish, reach = reach, why = "finish the downed zombie" }
+        end
+        if not first then return { kind = "none", why = "nothing standing" } end
     end
 
     -- 3. Strike the most imminent zombie when it is in weapon range and the swing is safe.
-    local range = prof.unarmed and (Model.REACH + 0.3) or prof.range
+    local range = prof.range
     local others = Combat.othersTime(me, zeds, first)
     if first.d <= range + 0.1 then
         if others > swing + margin then
@@ -233,8 +270,11 @@ function Combat.newStats()
     return { kills = 0, swings = 0, perKill = nil }
 end
 
-function Combat.observeKill(stats, swings)
+-- `endurance` is the survivor's endurance during the kill: tired blows are weaker, so the
+-- count is normalised to full endurance.
+function Combat.observeKill(stats, swings, endurance)
     if not swings or swings < 1 then return end
+    swings = swings * Combat.damageFactor(endurance)
     stats.kills = stats.kills + 1
     stats.perKill = stats.perKill and (stats.perKill * 0.7 + swings * 0.3) or swings
 end

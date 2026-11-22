@@ -1,0 +1,152 @@
+local T = require "helper"
+local Model = require "ZedWatch/Model"
+local Combat = require "ZedWatch/Combat"
+
+-- Measured in the lab (Build 42.22, skill 0): an axe swing takes about 0.95 s and takes
+-- 0.3-0.4 off a zombie; a shove takes about 0.65 s; a stomp about 0.8 s.
+local axe = { name = "Axe", range = 1.2, minRange = 0.61, swing = 0.95, damage = 0.42, hits = 2, endurance = 0.01 }
+local hands = { name = "hands", unarmed = true, range = 1.3, minRange = 0, swing = 0.65, damage = 0, hits = 1, endurance = 0.005 }
+local me = { x = 0, y = 0, z = 0, endurance = 1 }
+
+local function zed(x, y, extra)
+    local z = { x = x, y = y, speed = 0.6, engaged = true, down = false, class = Model.SHAMBLER }
+    for k, v in pairs(extra or {}) do z[k] = v end
+    return z
+end
+
+T.case("lone zombie at arm's length gets the axe", function()
+    -- 1.1 <= reach 1.05 + 0.25 and >= min range 0.61; nobody else can arrive.
+    T.eq(Combat.choose(me, { zed(1.1, 0) }, axe).kind, "swing", "kind")
+end)
+
+T.case("second zombie far enough: still swing", function()
+    -- Other arrives in (2.0 - 1.05) / 0.6 = 1.58 s > swing 0.95 + margin 0.35 = 1.30 s.
+    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-2.0, 0) }, axe).kind, "swing", "kind")
+end)
+
+T.case("second zombie closer: shove instead of swing", function()
+    -- Other arrives in (1.6 - 1.05) / 0.6 = 0.92 s: too soon for a swing (1.30 s), enough
+    -- for a shove (0.7 + 0.175 = 0.875 s).
+    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-1.6, 0) }, axe).kind, "shove", "kind")
+end)
+
+T.case("two at arm's length: step back", function()
+    -- Other arrives in (1.4 - 1.05) / 0.6 = 0.58 s, less than a shove needs.
+    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-1.4, 0) }, axe).kind, "retreat", "kind")
+end)
+
+T.case("downed zombie at our feet gets stomped", function()
+    -- The game stomps only within 0.6 tiles.
+    T.eq(Combat.choose(me, { zed(0.5, 0, { down = true }) }, hands).kind, "stomp", "kind")
+end)
+
+T.case("downed zombie a step away: step in to stomp", function()
+    local d = Combat.choose(me, { zed(0.8, 0, { down = true }) }, hands)
+    T.eq(d.kind, "approach", "kind")
+    T.truthy(d.reach <= 0.6, "close enough to stomp")
+end)
+
+T.case("a weapon finishes a downed zombie from its full range", function()
+    -- Floor blows deal at least 5x damage; 1.1 <= axe range 1.2.
+    T.eq(Combat.choose(me, { zed(1.1, 0, { down = true }) }, axe).kind, "swing", "kind")
+end)
+
+T.case("without auto prone attack the downed are left alone", function()
+    local noFloor = { x = 0, y = 0, endurance = 1, canStomp = false }
+    T.eq(Combat.choose(noFloor, { zed(0.5, 0, { down = true }) }, hands).kind, "none", "kind")
+    T.eq((Combat.viable({ engaged = { zed(6, 0, { dist = 6 }) } }, noFloor, hands, Combat.WINNABLE, false)), false, "unarmed viable")
+end)
+
+T.case("knocked-down zombies nearby keep the fight going", function()
+    local s = { engaged = {}, all = { zed(2, 0, { down = true, dist = 2 }) } }
+    T.truthy((Combat.viable(s, me, axe, Combat.WINNABLE, false)), "viable")
+end)
+
+T.case("no stomp while another is about to arrive", function()
+    -- Standing zombie at 1.6 arrives in 0.92 s < stomp 0.9 + 0.35 = 1.25 s; the downed one
+    -- needs 2 s to get up, which is less than 0.92 + 1.30, so the move is to step back.
+    T.eq(Combat.choose(me, { zed(0.8, 0, { down = true }), zed(-1.6, 0) }, axe).kind, "retreat", "kind")
+end)
+
+T.case("single approaching zombie: let it walk into range", function()
+    T.eq(Combat.choose(me, { zed(4, 0) }, axe).kind, "wait", "kind")
+end)
+
+T.case("two arriving from both sides at once: step back to split them", function()
+    T.eq(Combat.choose(me, { zed(3, 0), zed(-3, 0) }, axe).kind, "retreat", "kind")
+end)
+
+T.case("a crawler in reach takes a floor blow", function()
+    T.eq(Combat.choose(me, { zed(0.7, 0.3, { crawling = true, class = Model.CRAWLER, speed = 0.35 }) }, axe).kind, "swing", "kind")
+end)
+
+T.case("tired blows are weaker: kills take longer", function()
+    -- Endurance 0.6 is moodle level 1: the game halves melee damage, so ceil(1.8 / 0.21) = 9.
+    T.eq(Combat.swingsToKill(axe, nil, 0.6), 9, "swings")
+    T.eq(Combat.swingsToKill(axe, nil, 1), 5, "fresh swings")
+end)
+
+local function summary(zeds, enclosure)
+    for _, z in ipairs(zeds) do z.dist = math.sqrt(z.x * z.x + z.y * z.y) end
+    return { engaged = zeds, enclosure = enclosure or 0 }
+end
+
+T.case("one shambler with an axe is a winnable fight", function()
+    T.truthy((Combat.viable(summary({ zed(6, 0) }), me, axe, Combat.WINNABLE, false)), "viable")
+end)
+
+T.case("fighting off means never", function()
+    T.eq((Combat.viable(summary({ zed(6, 0) }), me, axe, Combat.NEVER, true)), false, "viable")
+end)
+
+T.case("cornered survivors fight at the cornered level", function()
+    T.truthy((Combat.viable(summary({ zed(6, 0), zed(-6, 0), zed(0, 6) }), me, axe, Combat.CORNERED, true)), "viable")
+end)
+
+T.case("two sprinters are never a fight", function()
+    local s = summary({ zed(8, 0, { class = Model.SPRINTER, speed = 4.1 }), zed(-9, 0, { class = Model.SPRINTER, speed = 4.1 }) })
+    T.eq((Combat.viable(s, me, axe, Combat.WINNABLE, false)), false, "viable")
+end)
+
+T.case("a sprinter with bare hands is not a fight", function()
+    local s = summary({ zed(8, 0, { class = Model.SPRINTER, speed = 4.1 }) })
+    T.eq((Combat.viable(s, me, hands, Combat.WINNABLE, false)), false, "viable")
+end)
+
+T.case("five fast shamblers arriving together are too many", function()
+    -- Kill = ceil(1.8 / 0.42) = 5 swings * 0.95 = 4.75 s. The second arrives in
+    -- (6 - 1.05) / 1.3 = 3.8 s < 4.75 * 0.85 = 4.04 s.
+    local zeds = {}
+    for i = 1, 5 do
+        local a = i * 2 * math.pi / 5
+        zeds[i] = zed(6 * math.cos(a), 6 * math.sin(a), { class = Model.FAST, speed = 1.3 })
+    end
+    T.eq((Combat.viable(summary(zeds), me, axe, Combat.WINNABLE, false)), false, "viable")
+end)
+
+T.case("a strung-out pair of shamblers is winnable", function()
+    -- Second arrives in (12 - 1.05) / 0.6 = 18.3 s >= 4.75 * 0.5.
+    T.truthy((Combat.viable(summary({ zed(5, 0), zed(12, 0) }), me, axe, Combat.WINNABLE, false)), "viable")
+end)
+
+T.case("an exhausted survivor does not start a fight", function()
+    T.eq((Combat.viable(summary({ zed(6, 0) }), { x = 0, y = 0, endurance = 0.1 }, axe, Combat.WINNABLE, false)), false, "viable")
+end)
+
+T.case("any weapon beats bare hands; a nearly broken one counts less", function()
+    T.eq(Combat.score(hands), 0, "hands")
+    local worn = {}
+    for k, v in pairs(axe) do worn[k] = v end
+    worn.condition = 1
+    T.truthy(Combat.score(axe) > Combat.score(worn) and Combat.score(worn) > 0, "worn axe")
+    T.eq((Combat.best({ worn, axe })), axe, "best")
+end)
+
+T.case("learned blows per kill replace the prior", function()
+    local st = Combat.newStats()
+    Combat.observeKill(st, 4)
+    T.eq(st.perKill, 4, "first kill")
+    Combat.observeKill(st, 4, 0.6)   -- 4 tired blows = 2 fresh ones
+    T.near(st.perKill, 3.4, 1e-6, "smoothed")
+    T.near(Combat.killSeconds(axe, st.perKill), 3.4 * 0.95, 1e-6, "kill seconds")
+end)

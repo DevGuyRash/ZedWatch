@@ -365,7 +365,6 @@ function Tactics.organize(ctl, player, t, budget)
     if maxItems < 1 then return false end
     ctl.organizeRetryT = t + 30
     local bags = wornBags(player)
-    if #bags == 0 then return false end
     local inv = player:getInventory()
     local loose = {}
     local items = inv:getItems()
@@ -390,11 +389,23 @@ function Tactics.organize(ctl, player, t, budget)
             end
         end
     end
-    if not last then return false end
+    -- No room in bags: an item held in a hand weighs 30% (the game's equipped-weight rule), so
+    -- the heaviest loose item goes into a free second hand when the weapon leaves one free.
+    if not last then
+        local primary, secondary = player:getPrimaryHandItem(), player:getSecondaryHandItem()
+        local item = loose[1]
+        if secondary or (primary and primary:isTwoHandWeapon()) or not item or item:getUnequippedWeight() < 1 then
+            return false
+        end
+        last = ISEquipWeaponAction:new(player, item, 50, false, false)
+        last.zedwatch = true
+        ISTimedActionQueue.add(last)
+        log(string.format("holding %s in the free hand (%.1f kg loose)", item:getType(), item:getUnequippedWeight()))
+    end
     stopMoving(ctl, player)
     ctl.motor.action = { action = last, label = "organize" }
     ctl.tactic = "organize"
-    log("moving " .. queued .. " loose item(s) into bags")
+    if queued > 0 then log("moving " .. queued .. " loose item(s) into bags") end
     return true
 end
 
@@ -447,9 +458,10 @@ end
 -- push toward the most open neighbouring square.
 function Tactics.unstick(ctl, player, snap, s, t)
     if player:isSprinting() then
-        -- Climbing is refused while sprinting; hold a jog for a moment and climb next step.
+        -- Climbing is refused while sprinting, and a running vault can trip: slow to a walk
+        -- for a moment and climb next step.
         ctl.climbPending = t + 2.5
-        ctl.holdGait = "run"
+        ctl.holdGait = "walk"
         stopMoving(ctl, player)
         return true
     end
@@ -457,6 +469,9 @@ function Tactics.unstick(ctl, player, snap, s, t)
         local dir = IsoDirections[o.dir]
         if o.score > 0 and player:hopFence(dir, true) then
             stopMoving(ctl, player)
+            -- Vault at a walk: only running or sprinting vaults can trip.
+            ctl.holdGait = "walk"
+            Motor.releaseGait(player)
             player:hopFence(dir, false)
             ctl.unstickGraceT = t + 2.5
             log("vaulting a fence to get unstuck (" .. o.dir .. ")")
@@ -529,7 +544,7 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- Fight when the fight can be won, or when there is no way out.
     -- Sheltering behind closed doors beats fighting in the open; once a zombie is inside or
     -- at the window, it is fought where it comes in.
-    if s.level >= Threat.THREAT then
+    if s.level >= Threat.THREAT or Fight.downedNear(s) then
         local cornered = (s.coverage or 0) > 0.75 or (ctl.trappedT or -1e9) > t - 2
         local sheltered = Tactics.shelterViable(ctl, player, snap, s, t)
         if (not sheltered or s.nearest < 2.5) and Fight.step(ctl, player, snap, s, t, cornered) then return end
