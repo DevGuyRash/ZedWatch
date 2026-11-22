@@ -55,6 +55,7 @@ Combat.FLOOR_BONUS = 5          -- weapon blows on a downed zombie deal at least
 Combat.REST_ENDURANCE = 0.75    -- below this the game halves melee damage: rest when safe
 Combat.MIN_FIGHT_ENDURANCE = 0.3
 Combat.QUEUE_RADIUS = 25        -- pursuers this close count in the "can we win" queue test
+Combat.JOIN_RADIUS = 8          -- idle zombies this close join a fight in moments
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1).
 function Combat.damageFactor(endurance)
@@ -144,6 +145,12 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     local threats = {}
     for _, z in ipairs(s.engaged) do
         if not z.otherFloor then threats[#threats + 1] = z end
+    end
+    -- Zombies close by that have not noticed us yet will in a moment: they join the fight.
+    if #threats > 0 then
+        for _, z in ipairs(s.idle or {}) do
+            if not z.down and z.dist < Combat.JOIN_RADIUS then threats[#threats + 1] = z end
+        end
     end
     if #threats == 0 then
         -- Knocked-down zombies close by get up again in seconds: finish them while it is safe.

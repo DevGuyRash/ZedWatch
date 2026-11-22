@@ -236,3 +236,13 @@ T.case("a tired survivor shoves first and finishes on the floor", function()
     T.eq(Combat.choose(tired, { zed(1.2, 0) }, axe).kind, "shove", "tired")
     T.eq(Combat.choose(me, { zed(1.2, 0) }, axe).kind, "swing", "fresh")
 end)
+
+T.case("idle zombies close by count as joining the fight", function()
+    -- Bare hands, Strength 5: kill = (1 / 0.45) * 0.7 + 1 + 4 * 0.9 = 6.16 s. An idle fast
+    -- shambler 3.2 tiles away arrives in 1.2 + (3.2 - 1.05) / 1.3 = 2.85 s < 6.16 * 0.85.
+    local fast = function(x, y, engaged) return zed(x, y, { class = Model.FAST, speed = 1.3, engaged = engaged, dist = math.sqrt(x * x + y * y) }) end
+    local s = { engaged = { fast(3, 0, true) }, idle = { fast(-2, 2.5, false), fast(0, -3, false) }, enclosure = 0 }
+    T.eq((Combat.viable(s, { x = 0, y = 0, endurance = 1, strength = 5 }, hands, Combat.WINNABLE, false)), false, "viable")
+    s.idle = {}
+    T.truthy((Combat.viable(s, { x = 0, y = 0, endurance = 1, strength = 5 }, hands, Combat.WINNABLE, false)), "alone it is winnable")
+end)
