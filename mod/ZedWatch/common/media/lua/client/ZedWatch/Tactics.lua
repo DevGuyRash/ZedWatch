@@ -4,6 +4,8 @@
 --   lurk     zombies nearby cannot see us: stay still and low
 --   standby  nothing around: hold position; tidy the inventory if over-encumbered
 --   window   a window is the best way out: approach, open or break, clear glass, climb
+--   shelter  inside a building the pursuers have not entered: close and lock its doors from
+--            inside, then wait somewhere no pursuer can see; leave if the building is breached
 -- Tactics.decide is called from the controller's think step.
 
 local Model = require "ZedWatch/Model"
@@ -192,6 +194,118 @@ function Tactics.windowStep(ctl, player, snap, s, t)
     return false
 end
 
+-- Shelter ----------------------------------------------------------------------------------
+
+local function breached(s)
+    for _, z in ipairs(s.engaged) do
+        if z.inside then return true end
+    end
+    return false
+end
+
+-- Doors of our building that are open or unlocked, with whether we can reach each before
+-- the first zombie reaches its outside.
+local function doorWork(ctl, player, snap, s, t)
+    local me = snap.me
+    local runSpeed = ctl.model:playerSpeed("run")
+    local work = {}
+    for _, e in ipairs(Tactics.entries(ctl, player, t)) do
+        if e.kind == "door" and e.building == me.building then
+            local door = e.obj
+            local open = door:isOpen()
+            local unlocked = not open and not door:isLockedByKey() and not door:isLocked()
+            if open or (unlocked and ctl.opts.closeDoors) then
+                local mine = Planner.dist(me.x, me.y, e.x, e.y) / runSpeed + 0.8
+                local theirs = arrival(s, e.outX, e.outY)
+                work[#work + 1] = { entry = e, open = open, mine = mine, theirs = theirs, reachable = mine + 1.0 < theirs }
+            end
+        end
+    end
+    table.sort(work, function(a, b) return a.theirs < b.theirs end)
+    return work
+end
+
+-- Sheltering makes sense unless an open door will let a pursuer in before we can shut it.
+function Tactics.shelterViable(ctl, player, snap, s, t)
+    if not snap.me.building or breached(s) then return false end
+    for _, w in ipairs(doorWork(ctl, player, snap, s, t)) do
+        if w.open and not w.reachable and w.theirs < 10 then return false end
+    end
+    return true
+end
+
+-- The interior square farthest from pursuers that none of them can see.
+function Tactics.hideSpot(ctl, snap, s)
+    local me = snap.me
+    local world = Sense.world()
+    local best, bestScore
+    for dy = -8, 8, 2 do
+        for dx = -8, 8, 2 do
+            local x, y = math.floor(me.x) + dx + 0.5, math.floor(me.y) + dy + 0.5
+            local sq = Sense.squareAt(x, y, me.z)
+            if sq and sq:getBuilding() == me.building and world:walkable(x, y, me.z) then
+                local seen, nearest = 0, 1e9
+                for _, z in ipairs(s.engaged) do
+                    local d = Planner.dist(z.x, z.y, x, y)
+                    if d < nearest then nearest = d end
+                    if d < 25 and world:losClear(z.x, z.y, x, y, me.z) then seen = seen + 1 end
+                end
+                local score = -10 * seen + math.min(nearest, 15) - 0.15 * Planner.dist(me.x, me.y, x, y)
+                if not bestScore or score > bestScore then best, bestScore = { x = x, y = y, z = me.z }, score end
+            end
+        end
+    end
+    return best
+end
+
+function Tactics.shelter(ctl, player, snap, s, t)
+    ctl.tactic = "shelter"
+    local me = snap.me
+    local sec = ctl.secure
+    if sec and t - sec.started > 10 then sec, ctl.secure = nil, nil end
+    if sec then
+        local e = sec.entry
+        if Planner.dist(me.x, me.y, e.x, e.y) < 1.4 then
+            stopMoving(ctl, player)
+            local door = e.obj
+            if door:isOpen() then
+                Motor.closeDoor(player, door)
+                log("closed a door of our shelter")
+            end
+            if not door:isOpen() and not door:isLockedByKey() and ctl.opts.closeDoors then
+                Motor.queue(ctl.motor, player, ISLockDoor:new(player, door, true), "lock")
+                log("locking a door of our shelter")
+            end
+            ctl.secure = nil
+            ctl.entriesT = -1e9
+        elseif ctl.motor.status ~= "working" then
+            go(ctl, player, { x = e.x, y = e.y, z = me.z, why = "securing door" }, t)
+        end
+        return
+    end
+    for _, w in ipairs(doorWork(ctl, player, snap, s, t)) do
+        if w.reachable then
+            ctl.secure = { entry = w.entry, started = t }
+            ctl.gait = (w.theirs - w.mine < 3) and "run" or "walk"
+            go(ctl, player, { x = w.entry.x, y = w.entry.y, z = me.z, why = "securing door" }, t)
+            return
+        end
+    end
+    if not ctl.hideGoal or t - (ctl.hideT or -1e9) > 3 then
+        ctl.hideGoal, ctl.hideT = Tactics.hideSpot(ctl, snap, s), t
+    end
+    local h = ctl.hideGoal
+    if h and Planner.dist(me.x, me.y, h.x, h.y) > 0.8 then
+        ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
+        if ctl.motor.status ~= "working" or not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, h.x, h.y) > 0.5 then
+            go(ctl, player, { x = h.x, y = h.y, z = h.z, why = "hiding inside" }, t)
+        end
+    else
+        stopMoving(ctl, player)
+        ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
+    end
+end
+
 -- Inventory ---------------------------------------------------------------------------------
 
 local function wornBags(player)
@@ -267,7 +381,10 @@ function Tactics.decide(ctl, player, snap, s, t)
     end
     if ctl.window and Tactics.windowStep(ctl, player, snap, s, t) then return end
 
-    if s.level >= Threat.THREAT then
+    if s.level >= Threat.THREAT and Tactics.shelterViable(ctl, player, snap, s, t) then
+        Tactics.shelter(ctl, player, snap, s, t)
+    elseif s.level >= Threat.THREAT then
+        ctl.secure, ctl.hideGoal = nil, nil
         ctl.tactic = "evade"
         local wantSneak = ctl.opts.allowSneak and not s.seen and s.sinceSeen > 3 and s.nearestEngaged > 12
         ctl.gait, ctl.gaitReason = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)

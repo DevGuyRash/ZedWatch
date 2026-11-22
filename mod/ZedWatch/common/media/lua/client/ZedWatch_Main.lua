@@ -23,7 +23,9 @@ end
 
 Events.OnPlayerUpdate.Add(function(player)
     if not player:isLocalPlayer() or player:isDead() then return end
-    Controller.update(controllerFor(player), player)
+    local ctl = controllerFor(player)
+    Controller.update(ctl, player)
+    Hud.refresh(ctl, player)
 end)
 
 local function noteInput()
@@ -49,10 +51,11 @@ Events.OnWeaponSwing.Add(function(character)
 end)
 
 Events.OnPlayerDeath.Add(function(player)
-    if player:isLocalPlayer() then ZedWatch.controllers[player:getPlayerNum()] = nil end
+    if player:isLocalPlayer() then
+        ZedWatch.controllers[player:getPlayerNum()] = nil
+        Hud.remove(player:getPlayerNum())
+    end
 end)
-
-Events.OnGameStart.Add(Hud.install)
 
 -- Status for the HUD, other mods and the test lab.
 function ZedWatch.status(player)

@@ -220,6 +220,27 @@ function commands.cleanup(args)
     return n
 end
 
+-- Terrain within `radius` of the player: share of tree, bush, building and loaded squares.
+function commands.terrain(args)
+    local p = Lab.player()
+    local r = tonumber(args[1] or 10)
+    local cx, cy, cz = math.floor(p:getX()), math.floor(p:getY()), math.floor(p:getZ())
+    local total, trees, bushes, inside, loaded = 0, 0, 0, 0, 0
+    for dy = -r, r do
+        for dx = -r, r do
+            total = total + 1
+            local sq = getCell():getGridSquare(cx + dx, cy + dy, cz)
+            if sq then
+                loaded = loaded + 1
+                if sq:HasTree() then trees = trees + 1 elseif sq:hasBush() then bushes = bushes + 1 end
+                if sq:getBuilding() then inside = inside + 1 end
+            end
+        end
+    end
+    return string.format("trees=%.0f%% bushes=%.0f%% buildings=%.0f%% loaded=%.0f%% here=%s", 100 * trees / total,
+        100 * bushes / total, 100 * inside / total, 100 * loaded / total, p:getCurrentBuilding() and "indoors" or "outdoors")
+end
+
 function commands.zw(args)
     if not (ZedWatch and ZedWatch.labCommand) then return "ZedWatch missing" end
     return tostring(ZedWatch.labCommand(Lab.player(), args))

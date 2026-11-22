@@ -124,6 +124,7 @@ function Sense.snapshot(player, ctl)
         canRun = player:isAllowRun(),
         sneaking = player:isSneaking(),
         indoors = player:getCurrentBuilding() ~= nil,
+        building = player:getCurrentBuilding(),
     }
     local prev = ctl.prevZeds or {}
     local nextPrev = {}
@@ -138,6 +139,10 @@ function Sense.snapshot(player, ctl)
         if d <= Threat.RELEVANT_RADIUS and not z:isDead() then
             local zz = math.floor(z:getZ())
             local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z) }
+            if me.building then
+                local zsq = z:getCurrentSquare()
+                entry.inside = zsq ~= nil and zsq:getBuilding() == me.building
+            end
             local p = prev[z]
             local window = { x = zx, y = zy, t = t }
             if p and t > p.t then
@@ -148,6 +153,7 @@ function Sense.snapshot(player, ctl)
             end
             nextPrev[z] = { x = zx, y = zy, t = t, window = window }
             entry.targetsMe = z:getTarget() == player
+            entry.remote = z:isRemoteZombie()
             if entry.targetsMe and zz == me.z and d < 30 then
                 entry.sees = Sense.sightClear(cell, zx, zy, me.x, me.y, me.z)
             end

@@ -128,7 +128,7 @@ local function think(ctl, player, t)
         }, ctl.opts)
         ctl.assist, ctl.reason = d.assist, d.reason
         if d.engage then Controller.engage(ctl, player, d.reason) end
-        if ctl.assist and t - (ctl.adviceT or -1e9) > 1.0 then
+        if ctl.assist and ctl.opts.hud and t - (ctl.adviceT or -1e9) > 1.0 then
             ctl.advice = Tactics.plan(ctl, player, snap, s, t, false)
             ctl.adviceT = t
         end

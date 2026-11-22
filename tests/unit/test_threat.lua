@@ -14,10 +14,16 @@ T.case("targeting zombie is engaged and timed", function()
     T.eq(s.level, Threat.DANGER, "level")
 end)
 
-T.case("approaching zombie counts as a pursuer", function()
-    local s = assess({ T.zed(1, 10, 0, Model.SHAMBLER, { approach = 0.5 }) })
+T.case("approaching remote zombie counts as a pursuer", function()
+    local s = assess({ T.zed(1, 10, 0, Model.SHAMBLER, { approach = 0.5, remote = true }) })
     T.eq(#s.engaged, 1, "engaged")
     T.eq(s.level, Threat.THREAT, "level")
+end)
+
+T.case("a locally simulated zombie wandering closer is not a pursuer", function()
+    local s = assess({ T.zed(1, 10, 0, Model.SHAMBLER, { approach = 0.5 }) })
+    T.eq(#s.engaged, 0, "engaged")
+    T.eq(s.level, Threat.AWARE, "level")
 end)
 
 T.case("idle nearby zombie makes the area aware only", function()

@@ -23,10 +23,13 @@ function Threat.newMemory()
     return { engagedUntil = {}, lastSeen = nil, lastSeenT = -1e9 }
 end
 
+-- A zombie whose AI this client runs reports its target reliably, so wandering toward us is
+-- not pursuit. For zombies simulated elsewhere (remote) the target may not be replicated and
+-- closing speed is the evidence instead.
 local function engagedEvidence(z)
     if z.down then return false end
     if z.targetsMe or z.sees then return true end
-    return z.approach ~= nil and z.approach > 0.35 and z.dist < 25
+    return z.remote and z.approach ~= nil and z.approach > 0.35 and z.dist < 25 or false
 end
 
 local function angleOf(dx, dy)

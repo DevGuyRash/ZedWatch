@@ -149,6 +149,7 @@ struct Outcome {
     tactics: Vec<String>,
     end_endurance: f32,
     samples: u32,
+    terrain: String,
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -174,6 +175,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     session.client("idle")?;
     session.client(&format!("tp {} {} 0", sc.place.0, sc.place.1))?;
     std::thread::sleep(Duration::from_secs(3));
+    out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
     session.server("clear 150")?;
     session.client("cleanup 150")?;
     session.server("heal")?;
@@ -260,13 +262,13 @@ fn write_report(dir: &Path, outcomes: &[Outcome]) -> Result<()> {
     std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(outcomes)? + "\n")?;
     let passed = outcomes.iter().filter(|o| o.passed).count();
     let mut md = format!("# ZedWatch scenario report\n\n{passed}/{} runs survived without zombie damage.\n\n", outcomes.len());
-    md.push_str("| Scenario | Round | Result | Hits | Closest | Took control after | Gaits | Tactics | End endurance |\n");
-    md.push_str("|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("| Scenario | Round | Result | Hits | Closest | Took control after | Gaits | Tactics | End endurance | Terrain (r=10) |\n");
+    md.push_str("|---|---|---|---|---|---|---|---|---|---|\n");
     for o in outcomes {
-        let _ = writeln!(md, "| {} | {} | {} {} | {} | {:.1} | {} | {} | {} | {:.2} |", o.scenario, o.round,
+        let _ = writeln!(md, "| {} | {} | {} {} | {} | {:.1} | {} | {} | {} | {:.2} | {} |", o.scenario, o.round,
             if o.passed { "PASS" } else { "FAIL" }, o.verdict, o.hits, o.min_closest,
             o.engaged_after_s.map(|s| format!("{s:.1}s")).unwrap_or_else(|| "-".into()),
-            o.gaits.join(", "), o.tactics.join(", "), o.end_endurance);
+            o.gaits.join(", "), o.tactics.join(", "), o.end_endurance, o.terrain);
     }
     std::fs::write(dir.join("report.md"), md)?;
     Ok(())
