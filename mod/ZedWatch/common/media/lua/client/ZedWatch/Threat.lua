@@ -100,6 +100,8 @@ function Threat.assess(snap, model, memory)
         memory.lastSeenT = now
     end
     s.coverage = Threat.coverage(me, s.all, 6)
+    -- Encirclement at a wider radius: a ring forming at 8-12 tiles is the moment to leave.
+    s.enclosure = Threat.coverage(me, s.engaged, 12)
     if s.adjacent > 0 or s.minTtc < 1.5 then
         s.level = Threat.CRITICAL
     elseif s.minTtc < 4.5 then

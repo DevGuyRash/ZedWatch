@@ -57,3 +57,9 @@ end)
 T.case("calm never engages", function()
     T.eq(Trigger.evaluate(input("asleep", { level = Threat.AWARE }), opts(3)).engage, false, "engage")
 end)
+
+T.case("encirclement stretches the lead time", function()
+    -- idle lead 7 s; at enclosure 0.5 it becomes 7 * (1 + 2 * 0.5) = 14 s >= 12 s.
+    T.eq(Trigger.evaluate(input("idle", { minTtc = 12 }), opts(2)).engage, false, "open ground")
+    T.eq(Trigger.evaluate(input("idle", { minTtc = 12, enclosure = 0.5 }), opts(2)).engage, true, "encircled")
+end)

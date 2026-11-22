@@ -50,6 +50,8 @@ pub struct Scenario {
     pub options: Vec<(&'static str, &'static str)>,
     /// The scenario only counts if ZedWatch actually took control.
     pub expect_engage: bool,
+    /// Inverted check: ZedWatch must never take control (survival is not scored).
+    pub expect_hands_off: bool,
 }
 
 /// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
@@ -64,6 +66,7 @@ fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<S
     Scenario {
         name, summary, place: at, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
+        expect_hands_off: false,
     }
 }
 
@@ -130,7 +133,16 @@ pub fn catalog() -> Vec<Scenario> {
     let mut tired = base("low-endurance-sprinters", "Exhausted survivor against two sprinters",
         FIELD, vec![s(22.0, 0.0, 2, "sprinter", 2.0)]);
     tired.setup = vec!["endurance 0.15"];
-    list.extend([busy, sitting, away, stealth, heavy, tired]);
+    let breach = base("indoor-breach", "Inside a house that fast shamblers have already entered",
+        INDOOR, vec![s(2.0, 1.0, 2, "fast", 0.5), s(-11.0, 0.0, 6, "fast", 3.0)]);
+    let mut fighting = base("fighting-stays-manual", "Aiming at approaching zombies: ZedWatch only warns",
+        FIELD, vec![s(12.0, 0.0, 3, "shambler", 2.0)]);
+    fighting.start = Start::Away;
+    fighting.setup = vec!["aim on"];
+    fighting.expect_engage = false;
+    fighting.expect_hands_off = true;
+    fighting.seconds = 30;
+    list.extend([busy, sitting, away, stealth, heavy, tired, breach, fighting]);
     list
 }
 
@@ -238,7 +250,15 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         last_status = line;
         if dead { out.died = true; break; }
     }
-    out.passed = out.verdict.is_empty() && out.hits == 0 && !out.died && (out.engaged || !sc.expect_engage);
+    session.client("aim off").ok();
+    out.passed = if sc.expect_hands_off {
+        out.verdict.is_empty() && !out.engaged
+    } else {
+        out.verdict.is_empty() && out.hits == 0 && !out.died && (out.engaged || !sc.expect_engage)
+    };
+    if out.verdict.is_empty() && sc.expect_hands_off {
+        out.verdict = if out.passed { "stayed hands-off while fighting".into() } else { "took control from a fighter".into() };
+    }
     if out.verdict.is_empty() {
         out.verdict = if out.passed { "survived untouched".into() }
             else if out.died { "died".into() }

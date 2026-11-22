@@ -355,6 +355,86 @@ function Tactics.organize(ctl, player, t)
     return true
 end
 
+-- Getting unstuck ----------------------------------------------------------------------------
+
+Tactics.STUCK_SECONDS = 1.6
+Tactics.STUCK_DISTANCE = 0.4
+
+local CARDINALS = {
+    { dir = "N", dx = 0, dy = -1 }, { dir = "S", dx = 0, dy = 1 },
+    { dir = "E", dx = 1, dy = 0 }, { dir = "W", dx = -1, dy = 0 },
+}
+
+-- True when we mean to move but have barely moved, or the path finder keeps failing.
+local function stuck(ctl, snap, t)
+    local me = snap.me
+    local p = ctl.progress
+    if not p or Planner.dist(me.x, me.y, p.x, p.y) >= Tactics.STUCK_DISTANCE then
+        ctl.progress = { x = me.x, y = me.y, t = t }
+        return false
+    end
+    local failures = 0
+    for _, g in ipairs(ctl.badGoals or {}) do
+        if g.until_ > t + Tactics.BAD_GOAL_SECONDS - 4 then failures = failures + 1 end
+    end
+    return t - p.t >= Tactics.STUCK_SECONDS or failures >= 2
+end
+
+-- Directions ordered by how directly they lead away from the pursuers.
+local function awayOrder(snap, s)
+    local me = snap.me
+    local ax, ay = 0, 0
+    for _, z in ipairs(s.engaged) do
+        local dx, dy = me.x - z.x, me.y - z.y
+        local d = math.max(0.5, math.sqrt(dx * dx + dy * dy))
+        ax, ay = ax + dx / (d * d), ay + dy / (d * d)
+    end
+    local order = {}
+    for _, c in ipairs(CARDINALS) do
+        order[#order + 1] = { dir = c.dir, dx = c.dx, dy = c.dy, score = c.dx * ax + c.dy * ay }
+    end
+    table.sort(order, function(a, b) return a.score > b.score end)
+    return order
+end
+
+-- Vault a low fence or climb a tall one (the moves the path finder will not plan), else
+-- push toward the most open neighbouring square.
+function Tactics.unstick(ctl, player, snap, s, t)
+    if player:isSprinting() then
+        -- Climbing is refused while sprinting; slow down this step and climb on the next.
+        ctl.holdGait = "run"
+        stopMoving(ctl, player)
+        return true
+    end
+    for _, o in ipairs(awayOrder(snap, s)) do
+        local dir = IsoDirections[o.dir]
+        if player:hopFence(dir, true) then
+            stopMoving(ctl, player)
+            player:hopFence(dir, false)
+            log("vaulting a fence to get unstuck (" .. o.dir .. ")")
+            ctl.progress = nil
+            return true
+        end
+        if o.score > -0.05 and player:canClimbOverWall(dir) then
+            stopMoving(ctl, player)
+            player:climbOverWall(dir)
+            log("climbing over a wall to get unstuck (" .. o.dir .. ")")
+            ctl.progress = nil
+            return true
+        end
+    end
+    local world = Sense.world()
+    for _, o in ipairs(awayOrder(snap, s)) do
+        local x, y = snap.me.x + o.dx * 2, snap.me.y + o.dy * 2
+        if world:walkable(x, y, snap.me.z) and Motor.lineClear(snap.me.x, snap.me.y, x, y, snap.me.z) then
+            go(ctl, player, { x = x, y = y, z = snap.me.z, why = "unsticking" }, t)
+            ctl.progress = nil
+            return true
+        end
+    end
+    return false
+end
+
 -- Decision -----------------------------------------------------------------------------------
 
 local function exposedTo(s, snap)
@@ -383,6 +463,9 @@ function Tactics.decide(ctl, player, snap, s, t)
 
     if s.level >= Threat.THREAT and Tactics.shelterViable(ctl, player, snap, s, t) then
         Tactics.shelter(ctl, player, snap, s, t)
+    elseif s.level >= Threat.THREAT and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t)
+        and Tactics.unstick(ctl, player, snap, s, t) then
+        ctl.tactic = "evade"
     elseif s.level >= Threat.THREAT then
         ctl.secure, ctl.hideGoal = nil, nil
         ctl.tactic = "evade"

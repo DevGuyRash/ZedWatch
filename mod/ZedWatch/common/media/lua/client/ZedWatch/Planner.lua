@@ -35,7 +35,11 @@ Planner.W = {
     stick = 2.0,        -- keep the current goal unless something is clearly better
     detour = 1.0,       -- straight line blocked: the real path is longer and less certain
     entry = 2.5,        -- a door or window that can be put between us and pursuers
+    enclosure = 5.0,    -- share of directions around the destination blocked by zombies
 }
+
+Planner.ENCLOSURE_RADIUS = 9
+Planner.ENCLOSURE_CANDIDATES = 24
 
 local function dist(ax, ay, bx, by)
     local dx, dy = ax - bx, ay - by
@@ -129,6 +133,26 @@ function Planner.routeCover(me, c, world)
     return total / steps, blocked
 end
 
+-- Share of the circle around (x, y) blocked by non-downed zombies within `radius`, each
+-- covering +-35 degrees (36 bins of 10 degrees). A destination still inside a closing ring
+-- scores high; one at the ring's gap scores low.
+function Planner.enclosure(x, y, zeds, radius)
+    local bins, blocked = {}, 0
+    for _, z in ipairs(zeds) do
+        if not z.down then
+            local dx, dy = z.x - x, z.y - y
+            if dx * dx + dy * dy <= radius * radius then
+                local centre = math.floor((math.atan2(dy, dx) + math.pi) / (2 * math.pi) * 36)
+                for k = centre - 3, centre + 3 do
+                    local b = k % 36
+                    if not bins[b] then bins[b] = true; blocked = blocked + 1 end
+                end
+            end
+        end
+    end
+    return blocked / 36
+end
+
 function Planner.openness(c, world)
     local free = 0
     for i = 0, 7 do
@@ -160,7 +184,7 @@ function Planner.plan(ctx)
             travel = travel / mySpeed,
             detour = blocked and 1 or 0,
             stick = (ctx.current and dist(c.x, c.y, ctx.current.x, ctx.current.y) < 2.5) and 1 or 0,
-            entry = (c.poi and c.poi.entry) and 1 or 0,
+            entry = (c.poi and c.poi.entry) and (c.poi.safehouse and 2 or 1) or 0,
         }
         local t = c.terms
         -- Trees cost less when they are the way to break sight of slow pursuers.
@@ -174,6 +198,15 @@ function Planner.plan(ctx)
         end
     end
     table.sort(list, function(a, b) return a.score > b.score end)
+    -- Enclosure needs every zombie per candidate; refine the leading candidates only.
+    if #summary.engaged > 0 then
+        for i = 1, math.min(Planner.ENCLOSURE_CANDIDATES, #list) do
+            local c = list[i]
+            c.terms.enclosure = Planner.enclosure(c.x, c.y, summary.all, Planner.ENCLOSURE_RADIUS)
+            c.score = c.score - W.enclosure * c.terms.enclosure
+        end
+        table.sort(list, function(a, b) return a.score > b.score end)
+    end
     -- Line of sight is expensive; refine only the leading candidates. While hiding from
     -- zombies that have not noticed us, every nearby zombie is a potential watcher.
     local lastSeen = summary.lastSeen
@@ -202,8 +235,8 @@ function Planner.plan(ctx)
     local best = list[1]
     if best then
         local t = best.terms
-        best.why = string.format("prog=%.2f int=%.2f crowd=%.2f tree=%.2f hid=%s open=%.2f",
-            t.progress, t.intercept, t.crowd, t.tree, tostring(t.hidden), t.open)
+        best.why = string.format("to=%.0f,%.0f prog=%.2f int=%.2f crowd=%.2f encl=%.2f tree=%.2f hid=%s open=%.2f",
+            best.x, best.y, t.progress, t.intercept, t.crowd, t.enclosure or 0, t.tree, tostring(t.hidden), t.open)
     end
     return best, list
 end

@@ -1,0 +1,23 @@
+[h1]ZedWatch: zombie-avoidance autopilot[/h1]
+
+ZedWatch watches every zombie around you. It steps in when you are stuck in a stationary task, sitting, asleep or away from the keyboard, and gets you clear using only as much speed as the situation needs. Client Lua only: no server code, no server commands, no other mods required.
+
+[h2]How it thinks[/h2]
+[list]
+[*][b]Knows each zombie.[/b] Reads sprinters, fast shamblers, shamblers and crawlers from the game itself. Remembers pursuers after they lose sight of you, because zombies head for where they last saw you.
+[*][b]Only as fast as needed.[/b] Walks from shamblers, walks from fast shamblers while the gap holds, jogs from distant sprinters and sprints only when the gap is closing. Endurance is budgeted, and speeds are re-measured as you play, so traits, injuries and encumbrance count.
+[*][b]Plans where to go.[/b] Never takes a route a zombie could cut off, even one that has not noticed you yet. Avoids crowds and dead ends, stays out of deep woods unless their cover is worth it, and prefers places pursuers cannot see.
+[*][b]Uses the world.[/b] Opens doors and closes them behind you. Shelters inside buildings, locking the doors from inside. Escapes through windows, opening or breaking them and clearing the glass when there is time.
+[*][b]Stays hidden.[/b] Sneaks out of sight of zombies that have not noticed you, and keeps still when they cannot see you.
+[*][b]Lightens the load.[/b] When safe and over-encumbered, moves loose items into your worn bags.
+[*][b]Keeps control until you take it back.[/b] Accidental key presses do not cancel it. Press the key again, hold a movement key or aim to take over.
+[*][b]Assists in fights.[/b] While you fight it only warns: how many are pursuing, how many are behind you, and the safest way out.
+[/list]
+
+[h2]Use[/h2]
+Press [b]Insert[/b] (rebindable) to let ZedWatch take over. Under [b]Options > Mods > ZedWatch[/b], choose when it may take over by itself: never, only when asleep or away, when busy, sitting or idle (default), or whenever danger is imminent. It never takes over while you drive.
+
+Multiplayer servers must list ZedWatch like any client mod. It adds no server code.
+
+[h2]Limits[/h2]
+ZedWatch protects you from zombies only. It does not drive vehicles, open locked doors without keys or pass barricades. A survivor who is truly cornered can still be caught; ZedWatch then takes the least bad option.

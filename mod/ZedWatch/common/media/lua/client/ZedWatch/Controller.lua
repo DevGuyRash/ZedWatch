@@ -123,6 +123,7 @@ local function think(ctl, player, t)
     if ctl.mode == "armed" then
         local d = Trigger.evaluate({
             level = s.level, minTtc = s.minTtc, engaged = #s.engaged, coverage = s.coverage,
+            enclosure = s.enclosure,
             endurance = snap.me.endurance, activity = ctl.activity,
             sinceReclaim = ctl.reclaimT and (t - ctl.reclaimT) or nil,
         }, ctl.opts)

@@ -75,3 +75,16 @@ T.case("recently failed goals are avoided", function()
     local second = plan(T.world(), zeds, { avoid = { { x = first.x, y = first.y } } })
     T.truthy(Planner.dist(first.x, first.y, second.x, second.y) >= 2, "picked a different destination")
 end)
+
+T.case("the centre of a ring is enclosed, its outside is not", function()
+    -- Eight zombies at radius 5, 45 degrees apart, each blocking +-35 degrees: no gap at the
+    -- centre. From (8, 0) only three are within 9 tiles, all to the west: about 147 degrees.
+    local zeds = {}
+    for i = 0, 7 do
+        local a = i * math.pi / 4
+        zeds[#zeds + 1] = { x = 5 * math.cos(a), y = 5 * math.sin(a) }
+    end
+    T.truthy(Planner.enclosure(0, 0, zeds, 9) >= 0.95, "centre fully enclosed")
+    local outside = Planner.enclosure(8, 0, zeds, 9)
+    T.truthy(outside > 0.3 and outside < 0.5, "outside about 0.41, got " .. outside)
+end)

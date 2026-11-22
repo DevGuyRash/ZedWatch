@@ -192,16 +192,28 @@ function Sense.entries(player, radius)
                         local obj = door or window
                         if obj and not seen[obj] then
                             seen[obj] = true
+                            local house = SafeHouse.getSafeHouse(sq)
                             out[#out + 1] = {
                                 kind = door and "door" or "window", obj = obj,
                                 x = sq:getX() + 0.5, y = sq:getY() + 0.5, z = pz,
                                 outX = other:getX() + 0.5, outY = other:getY() + 0.5,
                                 building = sq:getBuilding(), entry = true,
+                                safehouse = house ~= nil and house:playerAllowed(player),
                             }
                         end
                     end
                 end
             end
+        end
+    end
+    -- The player's own multiplayer safehouse, when it is within reach, is a destination too.
+    local own = SafeHouse.hasSafehouse(player)
+    if own then
+        local hx, hy = own:getX() + own:getW() / 2, own:getY() + own:getH() / 2
+        local dx, dy = hx - player:getX(), hy - player:getY()
+        if dx * dx + dy * dy < 60 * 60 and dx * dx + dy * dy > radius * radius then
+            out[#out + 1] = { kind = "safehouse", x = math.floor(hx) + 0.5, y = math.floor(hy) + 0.5, z = pz,
+                entry = true, safehouse = true }
         end
     end
     return out

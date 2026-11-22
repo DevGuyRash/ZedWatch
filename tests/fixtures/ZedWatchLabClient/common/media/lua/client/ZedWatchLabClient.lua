@@ -184,6 +184,13 @@ function commands.activity()
     return string.format("sit=%s action=%s", tostring(p:isSitOnGround()), tostring(q[1] and q[1].Type))
 end
 
+-- Hold aim (as a player readying a weapon does) so ZedWatch sees the survivor fighting.
+function commands.aim(args)
+    local on = args[1] ~= "off"
+    Lab.player():setForceAim(on)
+    return tostring(on)
+end
+
 function commands.endurance(args)
     Lab.player():getStats():set(CharacterStat.ENDURANCE, tonumber(args[1]))
     return args[1]
@@ -284,6 +291,9 @@ Events.OnPlayerUpdate.Add(function(player)
     if player ~= getSpecificPlayer(0) then return end
     if not ready then
         ready = true
+        -- The lab's click-to-start press can open the character panel; keep the view clear.
+        local info = getPlayerInfoPanel and getPlayerInfoPanel(0)
+        if info and info:isVisible() then info:setVisible(false) end
         say("READY", Lab.status())
     end
     Lab.trackHealth(player)

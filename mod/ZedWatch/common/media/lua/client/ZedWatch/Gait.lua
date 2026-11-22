@@ -76,6 +76,11 @@ function Gait.choose(state, summary, me, model, opts, now, wantSneak)
         if summary.level >= 4 and Model.GAIT_RANK[chosen] < Model.GAIT_RANK.run and canRun then
             chosen, reason = "run", "critical"
         end
+        -- A ring is forming: get through the gap before it closes.
+        if (summary.enclosure or 0) >= 0.5 and summary.nearestEngaged < 10
+            and Model.GAIT_RANK[chosen] < Model.GAIT_RANK.run and canRun then
+            chosen, reason = "run", "encircled"
+        end
     end
     -- Hysteresis: speed up immediately; step down from a jog or sprint only after the slower
     -- gait has stayed sufficient for a moment.

@@ -58,7 +58,8 @@ function Trigger.evaluate(input, opts)
         result.reason = "player recently took control"
         return result
     end
-    local lead = Trigger.LEAD[activity] or 7
+    -- Being encircled leaves fewer ways out the longer we wait: stretch the lead time.
+    local lead = (Trigger.LEAD[activity] or 7) * (1 + 2 * (input.enclosure or 0))
     if input.minTtc <= lead or (activity == "moving" and input.level >= Threat.DANGER) then
         result.engage = true
         result.reason = string.format("%s with threat %.1fs away", activity, math.min(input.minTtc, 999))
