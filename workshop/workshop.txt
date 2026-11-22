@@ -12,8 +12,8 @@ ZedWatch watches every zombie around you. It steps in when you are stuck in a st
 [*][b]Lightens the load.[/b] When over-encumbered and there is time, moves the heaviest loose items into your worn bags.
 [*][b]Keeps control until you take it back.[/b] Accidental key presses do not cancel it. Press the key again, hold a movement key or aim to take over.
 [*][b]Fights back when it can win.[/b] Swings, shoves and stomps one zombie at a time, only when no second zombie can reach you mid-move. Shoves off any zombie about to bite, finishes downed zombies, splits pairs by stepping back, and leaves when a crowd is too much. Learns your real swing speed and blows per kill.
-[*][b]Rests and arms itself.[/b] Sits down to recover endurance when nothing is close, and equips the best weapon you carry.
-[*][b]Does not trip.[/b] Steers around zombies, and vaults fences at a walk when a running vault could make you fall.
+[*][b]Rests, arms itself and bandages wounds.[/b] Sits down to recover endurance when nothing is close, equips the best weapon you carry, and bandages open wounds when it is safe.
+[*][b]Does not trip.[/b] Steers around zombies, never sprints into trees, vaults fences at a walk when a running vault could make you fall, and keeps clear of zombies climbing in through windows.
 [*][b]Assists in your fights.[/b] While you fight it only warns: how many are pursuing, how many are behind you, and the safest way out.
 [/list]
 
