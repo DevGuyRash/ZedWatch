@@ -207,6 +207,7 @@ fn rotation(name: &str, round: u32) -> f32 {
 
 fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> {
     let mut out = Outcome { scenario: sc.name.into(), round, min_closest: 999.0, ..Default::default() };
+    let mut saw_zombies = false;
     session.client("zw reset")?;
     session.client("idle")?;
     session.client("unencumber")?;
@@ -215,7 +216,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
     session.server("clear 150")?;
     session.client("cleanup 150")?;
+    // Heal on both sides: body damage is server-authoritative, but bleeding is also tracked
+    // by the client, and a survivor left bleeding dies during the next scenario.
     session.server("heal")?;
+    session.client("heal")?;
     session.client("endurance 1")?;
     session.client("zw opt debug true")?;
     for (k, v) in &sc.options {
@@ -272,6 +276,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         out.end_endurance = field(&line, "end").and_then(|v| v.parse().ok()).unwrap_or(0.0);
         out.hits = out.hits.max(hits);
         out.min_closest = out.min_closest.min(closest);
+        if closest < 30.0 { saw_zombies = true; }
         if mode == "engaged" && !out.engaged {
             out.engaged = true;
             out.engaged_after_s = Some(started.elapsed().as_secs_f32());
@@ -285,6 +290,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     }
     session.client("aim off").ok();
     session.client("fight off").ok();
+    // A survival run with no zombie anywhere near tested nothing: count it as a lab error.
+    if !sc.spawns.is_empty() && !saw_zombies && out.verdict.is_empty() {
+        out.verdict = "lab error: no zombies reached the survivor's area".into();
+    }
     let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
     if !final_ok && out.verdict.is_empty() {
         out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));
@@ -332,12 +341,12 @@ fn write_report(dir: &Path, outcomes: &[Outcome]) -> Result<()> {
     Ok(())
 }
 
-pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scenario], rounds: u32) -> Result<()> {
+pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scenario], rounds: u32, start_round: u32) -> Result<()> {
     let mut session = Session::start(game, evidence, fixtures)?;
     session.wait_ready(Duration::from_secs(900))?;
     session.server("lua SandboxOptions.instance:getOptionByName(\"Zombies\"):setValue(4); return 1").ok();
     let mut outcomes = Vec::new();
-    for round in 1..=rounds {
+    for round in start_round..start_round + rounds {
         for sc in scenarios {
             println!("scenario {} (round {round}): {}", sc.name, sc.summary);
             let outcome = run_one(&mut session, sc, round).unwrap_or_else(|e| Outcome {

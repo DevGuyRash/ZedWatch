@@ -13,9 +13,15 @@ local function say(...)
     print("[ZWLAB-S] " .. table.concat(parts, " "))
 end
 
+-- The first living online player: after a death and respawn the list can still hold the
+-- dead character, which would make spawns and heals land in the wrong place.
 function Lab.player()
     local players = getOnlinePlayers()
-    if players and players:size() > 0 then return players:get(0) end
+    if not players then return nil end
+    for i = 0, players:size() - 1 do
+        local p = players:get(i)
+        if p and not p:isDead() then return p end
+    end
 end
 
 local speedSetters = {

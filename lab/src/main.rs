@@ -63,6 +63,9 @@ enum Cmd {
         /// List scenarios without running them.
         #[arg(long)]
         list: bool,
+        /// First round number (layouts rotate per round; 1 is the canonical layout).
+        #[arg(long, default_value_t = 1)]
+        start_round: u32,
     },
 }
 
@@ -116,7 +119,7 @@ fn main() -> Result<()> {
         }
         Cmd::Send { evidence, side, line } => println!("{}", send(&evidence, side, &line)?),
         Cmd::Stop { evidence } => session::stop_recorded(&evidence)?,
-        Cmd::Scenario { evidence, only, rounds, list } => {
+        Cmd::Scenario { evidence, only, rounds, list, start_round } => {
             let catalog = scenario::catalog();
             let chosen: Vec<_> = catalog
                 .into_iter()
@@ -132,7 +135,7 @@ fn main() -> Result<()> {
                 bail!("no scenarios matched");
             }
             let game_dir = game::game_dir(cli.game.as_deref())?;
-            scenario::run(&game_dir, &evidence, &fixtures(), &chosen, rounds)?;
+            scenario::run(&game_dir, &evidence, &fixtures(), &chosen, rounds, start_round)?;
         }
     }
     Ok(())
