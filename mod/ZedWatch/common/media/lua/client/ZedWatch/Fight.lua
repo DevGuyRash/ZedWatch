@@ -316,7 +316,9 @@ function Fight.hunt(ctl, player, snap, s, t)
     ctl.tactic = "fight"
     Motor.standUp(player)
     local prof = Fight.profile(ctl, player)
-    if target.dist <= prof.range then
+    -- The first blow must land: strike well inside weapon range, not at its edge.
+    local reach = math.max(0.6, prof.range - 0.3)
+    if target.dist <= reach then
         if Sense.canStrike(player) then
             ctl.fight.last = { kind = "hunt" }
             Fight.strike(ctl, player, target.id, prof.name, t)
@@ -328,10 +330,10 @@ function Fight.hunt(ctl, player, snap, s, t)
     ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
     if not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, target.x, target.y) > 1.0 or ctl.motor.status ~= "working" then
         ctl.goal = { x = target.x, y = target.y, z = me.z, why = "clearing a lone zombie" }
-        Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, math.max(0.6, prof.range - 0.2))
+        Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, math.max(0.5, reach - 0.1))
         ctl.moving = true
     end
-    ctl.fight.waitFor = { target = target.id, range = prof.range, name = prof.name, untilT = t + 0.6 }
+    ctl.fight.waitFor = { target = target.id, range = reach, name = prof.name, untilT = t + 0.6 }
     return true
 end
 
