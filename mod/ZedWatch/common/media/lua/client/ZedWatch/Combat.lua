@@ -56,7 +56,6 @@ Combat.REST_ENDURANCE = 0.75    -- below this the game halves melee damage: rest
 Combat.MIN_FIGHT_ENDURANCE = 0.3
 Combat.QUEUE_RADIUS = 25        -- pursuers this close count in the "can we win" queue test
 Combat.JOIN_RADIUS = 8          -- idle zombies this close join a fight in moments
-Combat.SPREAD = 0.35            -- share of directions covered by pursuers that counts as "around us"
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1).
 function Combat.damageFactor(endurance)
@@ -186,14 +185,12 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     -- The k-th arrival must not come before k-1 kills are done (a little slack for kiting,
     -- which spaces a crowd out; more when the crowd is slow).
     for k, z in ipairs(near) do
-        local slack = (z.speed or 1) < 1.2 and 0.75 or 1.0
+        local slack = (z.speed or 1) < 1.2 and 0.5 or 0.85
         if k > 1 and Combat.reachTime(me, z) < (k - 1) * kill * slack then
             return false, string.format("%d arrive faster than %.1fs per kill", #near, kill)
         end
     end
-    -- Three or more closing from different sides arrive together however we wait. Leave, and
-    -- fight again once running has strung them out behind us (the line has one end).
-    if (s.enclosure or 0) > Combat.SPREAD and #near >= 3 then return false, "closing from several sides" end
+    if (s.enclosure or 0) > 0.6 and #near > 2 then return false, "surrounded" end
     return true, string.format("%d manageable", #near)
 end
 
