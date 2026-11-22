@@ -124,16 +124,27 @@ function Motor.fenceAhead(player)
     return ahead ~= nil and ahead ~= sq and sq:getHoppableTo(ahead) ~= nil
 end
 
--- A tree on the survivor's square or just ahead: sprinting into a tree square makes the
--- engine knock the survivor over ("BumpFall", obstacle "tree").
+-- Squares the engine counts as "in trees" for a sprinting survivor (IsoGameCharacter
+-- isInTreesNoBush): a tree, or a low or high hedge. Sprinting into one knocks the survivor
+-- over ("BumpFall", obstacle "tree").
+local function sprintTrips(sq)
+    if sq:HasTree() then return true end
+    local props = sq:getProperties()
+    local movement = props and props:get("Movement")
+    return movement == "HedgeLow" or movement == "HedgeHigh"
+end
+
+-- A tree or hedge on the survivor's square or just ahead.
 function Motor.treeAhead(player)
     local sq = player:getCurrentSquare()
     if not sq then return false end
-    if sq:HasTree() then return true end
-    local x = player:getX() + player:getForwardDirectionX() * 1.0
-    local y = player:getY() + player:getForwardDirectionY() * 1.0
-    local ahead = getCell():getGridSquare(math.floor(x), math.floor(y), sq:getZ())
-    return ahead ~= nil and ahead:HasTree()
+    if sprintTrips(sq) then return true end
+    local fx, fy = player:getForwardDirectionX(), player:getForwardDirectionY()
+    for _, d in ipairs({ 0.7, 1.4 }) do
+        local ahead = getCell():getGridSquare(math.floor(player:getX() + fx * d), math.floor(player:getY() + fy * d), sq:getZ())
+        if ahead and ahead ~= sq and sprintTrips(ahead) then return true end
+    end
+    return false
 end
 
 -- Called every OnPlayerUpdate while ZedWatch is in control.

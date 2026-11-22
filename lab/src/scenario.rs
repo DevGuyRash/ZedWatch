@@ -227,6 +227,8 @@ fn fights() -> Vec<Scenario> {
     let wave = |name, summary, at, weapon, kills| {
         let mut sc = fight(name, summary, at, vec![s(12.0, 0.0, 3, "shambler", 2.0)], Some(weapon), kills, 300);
         sc.waves = waves(25.0, 25.0, 10, 17.0, 3);
+        // A survivor out for minutes carries a few bandages.
+        sc.items.push(("Base.Bandage", 3, "carry"));
         sc
     };
     list.extend([
