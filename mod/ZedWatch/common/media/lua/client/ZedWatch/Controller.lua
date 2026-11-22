@@ -45,7 +45,7 @@ local function clearTransient(ctl)
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.trappedT = nil, nil
-    ctl.fight.struck, ctl.fight.struckT = {}, {}
+    ctl.fight.struck, ctl.fight.struckT, ctl.fight.shovedT = {}, {}, {}
 end
 
 function Controller.engage(ctl, player, reason)

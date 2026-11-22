@@ -402,6 +402,9 @@ function Tactics.organize(ctl, player, t, budget)
         ISTimedActionQueue.add(last)
         log(string.format("holding %s in the free hand (%.1f kg loose)", item:getType(), item:getUnequippedWeight()))
     end
+    -- Bags may fill before the load is light enough: look again soon, and the free hand is
+    -- used once no bag has room.
+    if queued > 0 then ctl.organizeRetryT = t + 5 end
     stopMoving(ctl, player)
     ctl.motor.action = { action = last, label = "organize" }
     ctl.tactic = "organize"

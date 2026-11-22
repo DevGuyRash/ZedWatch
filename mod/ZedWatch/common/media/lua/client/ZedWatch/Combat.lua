@@ -183,7 +183,9 @@ function Combat.viable(s, me, prof, level, cornered, learned)
 end
 
 -- One combat decision. Returns a table:
---   { kind = "swing"|"shove"|"stomp"|"retreat"|"wait"|"advance"|"approach"|"none", target = z, why }
+--   { kind = "swing"|"shove"|"stomp"|"retreat"|"break"|"wait"|"advance"|"approach"|"none", target = z, why }
+--   break = get away now at speed (several at arm's length, or a shove that did not work)
+-- opts.shovedRecently(z) = true when z was shoved within the last second.
 -- opts.kill = seconds one kill takes (enables advancing); opts.walk = walking speed.
 -- `zeds` are the non-dead zombies near us (engaged and idle), each with x, y, speed, down,
 -- engaged, crawling and climbing flags. Facing is the motor's job.
@@ -201,8 +203,19 @@ function Combat.choose(me, zeds, prof, opts)
     table.sort(downed, function(a, b) return a.d < b.d end)
     local first = standing[1]
 
-    -- 1. A standing zombie at grab range must be dealt with now.
+    -- 1. A standing zombie at grab range must be dealt with now. One zombie: shove it off.
+    -- Two or more at arm's length, or a shove that just failed to move it: standing still to
+    -- shove lets the others bite from the sides (and three around drag the survivor down),
+    -- so break away instead.
     if first and first.d <= Combat.GRAB then
+        local close = 0
+        for _, z in ipairs(standing) do
+            if z.d <= Model.REACH + 0.45 then close = close + 1 end
+        end
+        if close >= 2 then return { kind = "break", target = first, why = "several at arm's length" } end
+        if opts.shovedRecently and opts.shovedRecently(first) then
+            return { kind = "break", target = first, why = "the shove did not push it off" }
+        end
         return { kind = "shove", target = first, why = "about to bite" }
     end
     if first and first.d <= Model.REACH + 0.25 then

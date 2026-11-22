@@ -90,8 +90,19 @@ function Fight.frame(ctl, player, t)
     end
 end
 
+-- Predicate for Combat: was zombie z shoved within the last second (and is still close)?
+function Fight.shovedRecently(f, t)
+    return function(z)
+        return (f.shovedT and f.shovedT[z.id] or -1e9) > t - 1.0
+    end
+end
+
 function Fight.strike(ctl, player, z, name, t)
     local f = ctl.fight
+    if f.last and f.last.kind == "shove" then
+        f.shovedT = f.shovedT or {}
+        f.shovedT[z] = t
+    end
     Motor.strike(ctl.motor, player, z)
     ctl.moving = false
     f.swingStart, f.swingName = t, name
@@ -181,6 +192,7 @@ local function act(ctl, player, snap, s, t, prof, zeds, learned)
     local d = Combat.choose(me, zeds, prof, {
         kill = level >= Combat.WINNABLE and Combat.killSeconds(prof, learned, me.endurance, me) or nil,
         walk = ctl.model:playerSpeed("walk"),
+        shovedRecently = Fight.shovedRecently(f, t),
     })
     f.last = d
     if d.kind == "swing" or d.kind == "shove" or d.kind == "stomp" then
@@ -203,10 +215,10 @@ local function act(ctl, player, snap, s, t, prof, zeds, learned)
         ctl.moving = true
         -- Strike the moment it is in reach, without waiting for the next think step.
         f.waitFor = { target = d.target.id, range = d.reach + 0.05, name = prof.name, untilT = t + 0.6 }
-    elseif d.kind == "retreat" then
+    elseif d.kind == "retreat" or d.kind == "break" then
         local p = Fight.retreatPoint(me, zeds, Sense.world())
         if p then
-            local fast = false
+            local fast = d.kind == "break"
             for _, z in ipairs(zeds) do
                 if not z.down and z.class == Model.FAST and z.d and z.d < 5 then fast = true end
                 if not z.down and z.class == Model.SPRINTER and z.d and z.d < 12 then fast = true end
@@ -255,7 +267,9 @@ function Fight.opportunity(ctl, player, snap, s, t)
     if not Sense.canStrike(player) then return false end
     local prof = Fight.profile(ctl, player)
     local zeds = nearby(s)
-    local d = Combat.choose(snap.me, zeds, prof)
+    local d = Combat.choose(snap.me, zeds, prof, { shovedRecently = Fight.shovedRecently(ctl.fight, t) })
+    ctl.fight.last = d
+    -- "break" and everything else: keep running; the planner picks the way out.
     if d.kind ~= "swing" and d.kind ~= "shove" then return false end
     -- A shove at bite range is self-defence, made even when fighting is switched off.
     if level == Combat.NEVER and not (d.kind == "shove" and d.target.d <= Combat.GRAB) then return false end

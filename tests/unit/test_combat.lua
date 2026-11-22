@@ -178,9 +178,20 @@ T.case("advance ignores zombies far behind", function()
     T.eq(Combat.choose(me, { zed(8, 0), zed(-6, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "kind")
 end)
 
-T.case("a zombie inside bite range is shoved even with another close by", function()
+T.case("a zombie inside bite range is shoved even with another on its way", function()
     -- Stepping back does not shake a zombie at 0.6 tiles; a shove cancels the frontal bite.
-    T.eq(Combat.choose(me, { zed(0.6, 0), zed(-1.2, 0) }, axe).kind, "shove", "kind")
+    T.eq(Combat.choose(me, { zed(0.6, 0), zed(-2.0, 0) }, axe).kind, "shove", "kind")
+end)
+
+T.case("two at arm's length: break away rather than stand and shove", function()
+    -- Second at 1.2 <= reach 1.05 + 0.45: while shoving one, the other bites from the side.
+    T.eq(Combat.choose(me, { zed(0.6, 0), zed(-1.2, 0) }, axe).kind, "break", "kind")
+end)
+
+T.case("a shove that did not push it off is not repeated", function()
+    local z = zed(0.5, 0)
+    local d = Combat.choose(me, { z }, axe, { shovedRecently = function(x) return x == z end })
+    T.eq(d.kind, "break", "kind")
 end)
 
 local Motor = require "ZedWatch/Motor"
