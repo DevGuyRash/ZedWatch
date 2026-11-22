@@ -1,0 +1,5 @@
+name=ZedWatch Lab Client (test fixture)
+id=ZedWatchLabClient
+description=Development-only fixture for the ZedWatch headless lab. Never shipped.
+modversion=0.1.0
+versionMin=42.22

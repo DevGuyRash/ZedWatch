@@ -1,0 +1,5 @@
+name=ZedWatch Lab Server (test fixture)
+id=ZedWatchLabServer
+description=Development-only server fixture that places zombies for ZedWatch scenarios. Never shipped.
+modversion=0.1.0
+versionMin=42.22

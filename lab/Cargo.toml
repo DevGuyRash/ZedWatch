@@ -1,0 +1,17 @@
+[package]
+name = "zedwatch-lab"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Build, package, and headless multiplayer scenario lab for the ZedWatch Project Zomboid mod"
+publish = false
+
+[[bin]]
+name = "zw-lab"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.9", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

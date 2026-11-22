@@ -1,0 +1,139 @@
+//! `zw-lab`: build, test, and exercise ZedWatch against a real headless multiplayer game.
+
+mod game;
+mod kahlua;
+mod package;
+mod scenario;
+mod session;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+#[command(name = "zw-lab", about = "ZedWatch build and headless multiplayer lab")]
+struct Cli {
+    /// Folder containing projectzomboid.jar (defaults to $PZ_GAME_DIR or the Steam library).
+    #[arg(long, global = true)]
+    game: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Build the Workshop-layout package (Contents/mods/ZedWatch).
+    Build {
+        #[arg(long, default_value = "dist/ZedWatch")]
+        out: PathBuf,
+    },
+    /// Run the pure-logic Lua unit tests inside the game's Kahlua interpreter.
+    Unit {
+        /// Only run test files whose name contains this text.
+        filter: Option<String>,
+    },
+    /// Start a disposable server + headless client session and keep it running.
+    Session {
+        #[arg(long)]
+        evidence: PathBuf,
+    },
+    /// Send one fixture command to a running session and print its acknowledgement.
+    Send {
+        #[arg(long)]
+        evidence: PathBuf,
+        side: Side,
+        line: String,
+    },
+    /// Stop a session recorded in <evidence>/session.json.
+    Stop {
+        #[arg(long)]
+        evidence: PathBuf,
+    },
+    /// Run scenario rounds against a fresh session and write report.json / report.md.
+    Scenario {
+        #[arg(long)]
+        evidence: PathBuf,
+        /// Only scenarios whose name contains one of these filters.
+        #[arg(long)]
+        only: Vec<String>,
+        /// Repeat every scenario this many times with different seeds.
+        #[arg(long, default_value_t = 1)]
+        rounds: u32,
+        /// List scenarios without running them.
+        #[arg(long)]
+        list: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Side {
+    Client,
+    Server,
+}
+
+fn fixtures() -> Vec<PathBuf> {
+    let root = package::repo_root().join("tests/fixtures");
+    vec![root.join(session::CLIENT_FIXTURE), root.join(session::SERVER_FIXTURE)]
+}
+
+fn send(evidence: &std::path::Path, side: Side, line: &str) -> Result<String> {
+    let (file, log, prefix) = match side {
+        Side::Client => (evidence.join("client-cache/Lua/zwlab-client-cmd.txt"), evidence.join("client.log"), "[ZWLAB] ACK"),
+        Side::Server => (evidence.join("server-cache/Lua/zwlab-server-cmd.txt"), evidence.join("server.log"), "[ZWLAB-S] ACK"),
+    };
+    let start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    let seq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
+    session::Session::write_command(&file, seq, line)?;
+    let marker = format!("{prefix} {seq} ");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = std::fs::read(&log).context("read session log")?;
+        let tail = String::from_utf8_lossy(&text[start.min(text.len() as u64) as usize..]).into_owned();
+        if let Some(line) = tail.lines().find(|l| l.contains(&marker)) {
+            return Ok(line.to_string());
+        }
+        if Instant::now() > deadline {
+            bail!("no acknowledgement for `{line}`");
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Cmd::Build { out } => {
+            let root = package::build(&out)?;
+            println!("built {}", root.display());
+        }
+        Cmd::Unit { filter } => kahlua::run(&game::game_dir(cli.game.as_deref())?, filter.as_deref())?,
+        Cmd::Session { evidence } => {
+            let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
+            let ready = session.wait_ready(Duration::from_secs(900))?;
+            println!("{ready}");
+            session.wait_forever()?;
+        }
+        Cmd::Send { evidence, side, line } => println!("{}", send(&evidence, side, &line)?),
+        Cmd::Stop { evidence } => session::stop_recorded(&evidence)?,
+        Cmd::Scenario { evidence, only, rounds, list } => {
+            let catalog = scenario::catalog();
+            let chosen: Vec<_> = catalog
+                .into_iter()
+                .filter(|s| only.is_empty() || only.iter().any(|f| s.name.contains(f.as_str())))
+                .collect();
+            if list {
+                for s in &chosen {
+                    println!("{:<34} {}", s.name, s.summary);
+                }
+                return Ok(());
+            }
+            if chosen.is_empty() {
+                bail!("no scenarios matched");
+            }
+            let game_dir = game::game_dir(cli.game.as_deref())?;
+            scenario::run(&game_dir, &evidence, &fixtures(), &chosen, rounds)?;
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,190 @@
+-- ZedWatch lab client fixture. Development only: never shipped in the ZedWatch package.
+-- Joins the lab's loopback server, creates a character, then executes sequence-numbered
+-- commands from Lua/zwlab-client-cmd.txt and prints [ZWLAB] lines for the Rust lab.
+
+ZWLab = ZWLab or { lastSeq = 0, telemetry = false, nextTelemetry = 0, hits = 0, events = {} }
+local Lab = ZWLab
+
+local function say(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+    print("[ZWLAB] " .. table.concat(parts, " "))
+end
+Lab.say = say
+
+local function readLines(name)
+    local reader = getFileReader(name, false)
+    if not reader then return nil end
+    local lines = {}
+    while true do
+        local line = reader:readLine()
+        if not line then break end
+        lines[#lines + 1] = line
+    end
+    reader:close()
+    return lines
+end
+
+-- Connection and character creation -------------------------------------------------
+
+local connecting = false
+Events.OnMainMenuEnter.Add(function()
+    if connecting then return end
+    local lines = readLines("zwlab-connect.txt")
+    if not lines or #lines < 4 then return end
+    connecting = true
+    say("CONNECTING", lines[1], lines[2])
+    ConnectToServer.instance:connect(MainScreen.instance.bottomPanel, "", lines[3], lines[4],
+        lines[1], lines[1], lines[2], "", false, true, 1)
+end)
+
+local lastScreen
+Events.OnFETick.Add(function()
+    local main = MainScreen.instance
+    if not main then return end
+    local screen
+    if MapSpawnSelect.instance and MapSpawnSelect.instance:isVisible() then
+        screen = "spawn"
+        MapSpawnSelect.instance:useDefaultSpawnRegion()
+        MapSpawnSelect.instance:onOptionMouseDown({ internal = "NEXT" })
+    elseif WorldSelect.instance and WorldSelect.instance:isVisible() then
+        screen = "world"
+        WorldSelect.instance:onOptionMouseDown({ internal = "NEXT" })
+    elseif main.charCreationProfession and main.charCreationProfession:isVisible() then
+        screen = "profession"
+        main.charCreationProfession:onOptionMouseDown({ internal = "NEXT" })
+    elseif main.charCreationMain and main.charCreationMain:isVisible() then
+        screen = "character"
+        main.charCreationMain:onOptionMouseDown({ internal = "RANDOM" })
+        main.charCreationMain:onOptionMouseDown({ internal = "NEXT" })
+    end
+    if screen and screen ~= lastScreen then say("SCREEN", screen) end
+    lastScreen = screen or lastScreen
+end)
+
+-- Helpers available to `lua` commands ---------------------------------------------------
+
+function Lab.player() return getSpecificPlayer(0) end
+
+function Lab.zombiesNear(radius)
+    local p = Lab.player()
+    local list = getCell():getZombieList()
+    local out = {}
+    for i = 0, list:size() - 1 do
+        local z = list:get(i)
+        local d = IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY())
+        if d <= radius and not z:isDead() then out[#out + 1] = z end
+    end
+    return out
+end
+
+local function healthSummary(p)
+    local body = p:getBodyDamage()
+    return string.format("hp=%.1f wounds=%d", body:getOverallBodyHealth(), body:getNumPartsScratched()
+        + body:getNumPartsBitten() + body:getNumPartsBleeding())
+end
+
+function Lab.status()
+    local p = Lab.player()
+    if not p then return "noplayer" end
+    local zs = Lab.zombiesNear(60)
+    local near, close = 0, 999
+    for _, z in ipairs(zs) do
+        local d = IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY())
+        if d < 10 then near = near + 1 end
+        if d < close then close = d end
+    end
+    local zw = ZedWatch and ZedWatch.status and ZedWatch.status(p) or {}
+    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d dead=%s zw=%s gait=%s tactic=%s",
+        p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
+        p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, tostring(p:isDead()),
+        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic))
+end
+
+-- Commands ------------------------------------------------------------------------------
+
+local commands = {}
+
+function commands.ping() return "pong" end
+
+function commands.status() return Lab.status() end
+
+function commands.telemetry(args) Lab.telemetry = args[1] ~= "off"; return tostring(Lab.telemetry) end
+
+function commands.tp(args)
+    local p = Lab.player()
+    local x, y, z = tonumber(args[1]), tonumber(args[2]), tonumber(args[3] or 0)
+    p:teleportTo(x, y, z)
+    return string.format("%.1f,%.1f,%d", x, y, z)
+end
+
+function commands.heal()
+    local p = Lab.player()
+    p:getBodyDamage():RestoreToFullHealth()
+    p:getStats():set(CharacterStat.ENDURANCE, 1.0)
+    Lab.hits = 0
+    return healthSummary(p)
+end
+
+function commands.resetHits() Lab.hits = 0; return "0" end
+
+function commands.zw(args)
+    if not (ZedWatch and ZedWatch.labCommand) then return "ZedWatch missing" end
+    return tostring(ZedWatch.labCommand(Lab.player(), args))
+end
+
+function commands.lua(_, rest)
+    local chunk, err = loadstring(rest)
+    if not chunk then return "compile error: " .. tostring(err) end
+    local ok, result = pcall(chunk)
+    if not ok then return "error: " .. tostring(result) end
+    return tostring(result)
+end
+
+local function execute(line)
+    local seq, verb, rest = line:match("^(%d+)%s+(%S+)%s*(.*)$")
+    seq = tonumber(seq)
+    if not seq or seq <= Lab.lastSeq then return end
+    Lab.lastSeq = seq
+    local args = {}
+    for word in rest:gmatch("%S+") do args[#args + 1] = word end
+    local handler = commands[verb]
+    local ok, result
+    if handler then ok, result = pcall(handler, args, rest) else ok, result = false, "unknown command" end
+    say("ACK", seq, ok and "ok" or "fail", verb, tostring(result))
+end
+
+local ready = false
+Events.OnPlayerUpdate.Add(function(player)
+    if player ~= getSpecificPlayer(0) then return end
+    if not ready then
+        ready = true
+        say("READY", Lab.status())
+    end
+    local now = getTimestampMs()
+    if now >= (Lab.nextPoll or 0) then
+        Lab.nextPoll = now + 100
+        local lines = readLines("zwlab-client-cmd.txt")
+        if lines and lines[1] then execute(lines[1]) end
+    end
+    if Lab.telemetry and now >= Lab.nextTelemetry then
+        Lab.nextTelemetry = now + 500
+        say("T", now, Lab.status())
+    end
+end)
+
+Events.OnPlayerGetDamage.Add(function(character, damageType, damage)
+    if character ~= getSpecificPlayer(0) then return end
+    if damageType == "ZOMBIE" or damageType == "Zombie" or tostring(damageType):upper():find("ZOMBIE") then
+        Lab.hits = Lab.hits + 1
+    end
+    say("DAMAGE", tostring(damageType), string.format("%.2f", damage or 0))
+end)
+
+Events.OnBeingHitByZombie.Add(function(character)
+    if character == getSpecificPlayer(0) then say("ZOMBIEHIT", Lab.status()) end
+end)
+
+Events.OnPlayerDeath.Add(function(player)
+    if player == getSpecificPlayer(0) then say("DEATH", Lab.status()) end
+end)

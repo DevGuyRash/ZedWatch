@@ -1,0 +1,107 @@
+-- ZedWatch lab server fixture. Development only: never shipped in the ZedWatch package.
+-- Executes sequence-numbered commands from the server cache's Lua/zwlab-server-cmd.txt.
+-- ZedWatch itself has no server code; this fixture only stages scenarios.
+
+if not isServer() then return end
+
+ZWLabServer = ZWLabServer or { lastSeq = 0, nextPoll = 0 }
+local Lab = ZWLabServer
+
+local function say(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+    print("[ZWLAB-S] " .. table.concat(parts, " "))
+end
+
+function Lab.player()
+    local players = getOnlinePlayers()
+    if players and players:size() > 0 then return players:get(0) end
+end
+
+local speedSetters = {
+    sprinter = function(z) z:doSprinter() end,
+    fast = function(z) z:doFastShambler() end,
+    shambler = function(z) z:doFakeShambler(3) end,
+}
+
+-- spawn <dx> <dy> <count> <speed> [spread] [crawler]
+-- Places zombies at an offset from the first online player, on that player's floor.
+function Lab.spawn(dx, dy, count, speed, spread, crawler)
+    local p = Lab.player()
+    if not p then return "no player" end
+    local placed = 0
+    for _ = 1, count do
+        local x = math.floor(p:getX() + dx + (spread > 0 and ZombRandFloat(-spread, spread) or 0))
+        local y = math.floor(p:getY() + dy + (spread > 0 and ZombRandFloat(-spread, spread) or 0))
+        local list = addZombiesInOutfit(x, y, p:getZ(), 1, nil, 50, crawler, false, false, false, false, false, 1.0)
+        if list then
+            for i = 0, list:size() - 1 do
+                local z = list:get(i)
+                local setter = speedSetters[speed]
+                if setter and not crawler then setter(z) end
+                placed = placed + 1
+            end
+        end
+    end
+    return placed
+end
+
+function Lab.clear(radius)
+    local p = Lab.player()
+    local list = getCell():getZombieList()
+    local removed = 0
+    for i = list:size() - 1, 0, -1 do
+        local z = list:get(i)
+        if not p or IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY()) <= radius then
+            z:removeFromWorld()
+            z:removeFromSquare()
+            removed = removed + 1
+        end
+    end
+    return removed
+end
+
+local commands = {}
+
+function commands.ping() return "pong" end
+
+function commands.spawn(a)
+    return Lab.spawn(tonumber(a[1]), tonumber(a[2]), tonumber(a[3] or 1), a[4] or "shambler",
+        tonumber(a[5] or 0), a[6] == "crawler")
+end
+
+function commands.clear(a) return Lab.clear(tonumber(a[1] or 200)) end
+
+function commands.lua(_, rest)
+    local chunk, err = loadstring(rest)
+    if not chunk then return "compile error: " .. tostring(err) end
+    local ok, result = pcall(chunk)
+    if not ok then return "error: " .. tostring(result) end
+    return tostring(result)
+end
+
+local function execute(line)
+    local seq, verb, rest = line:match("^(%d+)%s+(%S+)%s*(.*)$")
+    seq = tonumber(seq)
+    if not seq or seq <= Lab.lastSeq then return end
+    Lab.lastSeq = seq
+    local args = {}
+    for word in rest:gmatch("%S+") do args[#args + 1] = word end
+    local handler = commands[verb]
+    local ok, result
+    if handler then ok, result = pcall(handler, args, rest) else ok, result = false, "unknown command" end
+    say("ACK", seq, ok and "ok" or "fail", verb, tostring(result))
+end
+
+Events.OnTick.Add(function()
+    local now = getTimestampMs()
+    if now < Lab.nextPoll then return end
+    Lab.nextPoll = now + 100
+    local reader = getFileReader("zwlab-server-cmd.txt", false)
+    if not reader then return end
+    local line = reader:readLine()
+    reader:close()
+    if line then execute(line) end
+end)
+
+say("LOADED")

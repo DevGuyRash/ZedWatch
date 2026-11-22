@@ -1,0 +1,433 @@
+//! A disposable loopback multiplayer session: dedicated server, private Xvfb display, and a
+//! headless game client, each with its own cache. Fixture mods inside the caches read
+//! sequence-numbered command files and print `[ZWLAB]` lines that the lab parses.
+
+use crate::{game, package};
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::UdpSocket;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const CLIENT_FIXTURE: &str = "ZedWatchLabClient";
+pub const SERVER_FIXTURE: &str = "ZedWatchLabServer";
+
+/// Sandbox for scenarios: no natural population (scenarios place every zombie), no infection
+/// so a scenario failure is measured as damage instead of ending the character, daylight start.
+const SANDBOX: &str = "SandboxVars = { VERSION = 6, Zombies = 6, StartTime = 2, StarterKit = false,\n\
+  ZombieLore = { Speed = 2, Transmission = 4, Mortality = 7, Reanimate = 1 },\n\
+  ZombieConfig = { PopulationMultiplier = 0.0, PopulationStartMultiplier = 0.0,\n\
+    PopulationPeakMultiplier = 0.0, RespawnHours = 0.0, RedistributeHours = 0.0 } }\n";
+
+#[derive(Serialize)]
+struct State {
+    owner_pid: u32,
+    server_pid: u32,
+    display_pid: u32,
+    client_pid: u32,
+    display: String,
+    port: u16,
+    evidence: PathBuf,
+}
+
+pub struct Session {
+    pub dir: PathBuf,
+    server: Child,
+    server_stdin: Option<ChildStdin>,
+    display: Child,
+    client: Option<Child>,
+    pub client_log: PathBuf,
+    pub server_log: PathBuf,
+    client_seq: u64,
+    server_seq: u64,
+    client_offset: u64,
+    display_name: String,
+}
+
+fn free_port() -> Result<u16> {
+    Ok(UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn token() -> Result<String> {
+    let mut bytes = [0u8; 12];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The terms-of-service acceptance the user already recorded in their own game options.
+/// The lab never accepts terms on the user's behalf; it fails if no prior acceptance exists.
+fn accepted_terms() -> Result<String> {
+    let home = std::env::var_os("HOME").context("HOME")?;
+    let options = std::fs::read_to_string(PathBuf::from(home).join("Zomboid/options.ini"))
+        .context("read ~/Zomboid/options.ini (launch the game once yourself first)")?;
+    options
+        .lines()
+        .find(|l| l.starts_with("termsOfServiceVersion="))
+        .map(|l| format!("{l}\n"))
+        .context("accept the game's terms of service in your own game before using the lab")
+}
+
+fn install_mods(mods: &Path, package_mod: &Path, fixtures: &[PathBuf]) -> Result<Vec<String>> {
+    package::copy_tree(package_mod, &mods.join(package::MOD_ID))?;
+    let mut ids = vec![package::MOD_ID.to_string()];
+    for fixture in fixtures {
+        let name = fixture.file_name().context("fixture name")?;
+        package::copy_tree(fixture, &mods.join(name))?;
+        ids.push(game::mod_id(fixture)?);
+    }
+    Ok(ids)
+}
+
+/// Start Xvfb with `-displayfd` and return the child plus its display name.
+fn start_display(log: &Path) -> Result<(Child, String)> {
+    let mut fds = [0; 2];
+    if unsafe { libc_pipe(fds.as_mut_ptr()) } != 0 {
+        bail!("pipe failed");
+    }
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let write_fd = write.as_raw_fd();
+    let mut command = Command::new("Xvfb");
+    command
+        .args(["-displayfd", &write_fd.to_string(), "-screen", "0", "1280x900x24", "-nolisten", "tcp"])
+        .stdout(File::create(log)?)
+        .stderr(Stdio::from(File::options().append(true).open(log)?));
+    // The write end must survive exec; clear CLOEXEC on it for the child only.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(move || {
+            if fcntl_clear_cloexec(write_fd) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().context("start Xvfb")?;
+    drop(write);
+    let mut reader = BufReader::new(File::from(read));
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let number = line.trim();
+    if number.is_empty() {
+        bail!("Xvfb did not report a display");
+    }
+    Ok((child, format!(":{number}")))
+}
+
+unsafe extern "C" {
+    #[link_name = "pipe"]
+    fn libc_pipe(fds: *mut i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+}
+
+fn fcntl_clear_cloexec(fd: i32) -> i32 {
+    const F_SETFD: i32 = 2;
+    unsafe { fcntl(fd, F_SETFD, 0) }
+}
+
+impl Session {
+    pub fn start(game_dir: &Path, dir: &Path, fixtures: &[PathBuf]) -> Result<Session> {
+        if dir.exists() {
+            bail!("evidence directory already exists: {}", dir.display());
+        }
+        std::fs::create_dir_all(dir)?;
+        let dir = dir.canonicalize()?;
+        let package_mod = package::build(&dir.join("package"))?;
+
+        // Server cache.
+        let server_cache = dir.join("server-cache");
+        let ids = install_mods(&server_cache.join("mods"), &package_mod, fixtures)?;
+        let port = free_port()?;
+        let mut udp = free_port()?;
+        while udp == port {
+            udp = free_port()?;
+        }
+        let admin = format!("zwadmin{}", &token()?[..6]);
+        let password = token()?;
+        std::fs::create_dir_all(server_cache.join("Server"))?;
+        std::fs::create_dir_all(server_cache.join("Lua"))?;
+        std::fs::write(
+            server_cache.join("Server/zwlab.ini"),
+            format!(
+                "DefaultPort={port}\nUDPPort={udp}\nMods={}\nWorkshopItems=\nDoLuaChecksum=false\n\
+                 Public=false\nUPnP=false\nOpen=true\nAutoCreateUserInWhiteList=true\nMaxPlayers=4\n\
+                 PVP=false\nPauseEmpty=false\nMap=Muldraugh, KY\nPassword=\nRCONPassword=\n\
+                 SleepAllowed=false\nSpawnPoint=0,0,0\nBackupsOnStart=false\nBackupsOnVersionChange=false\n",
+                ids.join(";")
+            ),
+        )?;
+        std::fs::write(server_cache.join("Server/zwlab_SandboxVars.lua"), SANDBOX)?;
+        let server_log = dir.join("server.log");
+        let mut server = game::java(game_dir)
+            .args(["-Xms512m", "-Xmx3072m", "-Djava.awt.headless=true", "-Dzomboid.steam=0"])
+            .args(["-cp", ".:projectzomboid.jar", "zombie.network.GameServer"])
+            .arg(format!("-cachedir={}", server_cache.display()))
+            .args(["-nosteam", "-servername", "zwlab", "-ip", "127.0.0.1"])
+            .args(["-port", &port.to_string(), "-udpport", &udp.to_string()])
+            .args(["-adminusername", &admin, "-adminpassword", &password])
+            .stdin(Stdio::piped())
+            .stdout(File::create(&server_log)?)
+            .stderr(Stdio::from(File::options().append(true).open(&server_log)?))
+            .spawn()
+            .context("start dedicated server")?;
+        let server_stdin = server.stdin.take();
+
+        let (display, display_name) = start_display(&dir.join("display.log"))?;
+        let mut session = Session {
+            dir: dir.clone(),
+            server,
+            server_stdin,
+            display,
+            client: None,
+            client_log: dir.join("client.log"),
+            server_log,
+            client_seq: 0,
+            server_seq: 0,
+            client_offset: 0,
+            display_name: display_name.clone(),
+        };
+        session.wait_log(&session.server_log.clone(), &mut 0, "SERVER STARTED", Duration::from_secs(240))
+            .context("server did not start")?;
+
+        // Client cache.
+        let client_cache = dir.join("client-cache");
+        let ids = install_mods(&client_cache.join("mods"), &package_mod, fixtures)?;
+        std::fs::create_dir_all(client_cache.join("Lua"))?;
+        std::fs::write(client_cache.join("Lua/zwlab-connect.txt"), format!("127.0.0.1\n{port}\n{admin}\n{password}\n"))?;
+        std::fs::write(
+            client_cache.join("options.ini"),
+            format!(
+                "version=8\nwidth=1280\nheight=900\nfullScreen=false\nborderless=false\ntutorialDone=true\n\
+                 doneNewSaveFolder=true\nshowFirstTimeSneakTutorial=false\nshowFirstTimeSearchTutorial=false\n{}",
+                accepted_terms()?
+            ),
+        )?;
+        std::fs::write(client_cache.join("mods/reset-mods-42_00.txt"), "disposable lab cache\n")?;
+        let menu_mods: String = ids.iter().map(|id| format!("    mod = {id},\n")).collect();
+        std::fs::write(client_cache.join("mods/default.txt"), format!("VERSION = 1,\nmods\n{{\n{menu_mods}}}\nmaps\n{{\n}}\n"))?;
+        let client = game::java(game_dir)
+            .args(["-Xms1024m", "-Xmx4096m", "-Dzomboid.steam=0", "-Djava.awt.headless=true"])
+            .args(["-cp", ".:projectzomboid.jar", "zombie.gameStates.MainScreenState"])
+            .arg(format!("-cachedir={}", client_cache.display()))
+            .args(["-nosteam", "-nosound", "-novoip", "-modfolders", "mods"])
+            .env("DISPLAY", &display_name)
+            .stdout(File::create(&session.client_log)?)
+            .stderr(Stdio::from(File::options().append(true).open(&session.client_log)?))
+            .spawn()
+            .context("start client")?;
+        let state = State {
+            owner_pid: std::process::id(),
+            server_pid: session.server.id(),
+            display_pid: session.display.id(),
+            client_pid: client.id(),
+            display: display_name,
+            port,
+            evidence: dir.clone(),
+        };
+        session.client = Some(client);
+        std::fs::write(dir.join("session.json"), serde_json::to_string_pretty(&state)? + "\n")?;
+        println!("{}", serde_json::to_string(&state)?);
+        Ok(session)
+    }
+
+    pub fn client_lua(&self) -> PathBuf {
+        self.dir.join("client-cache/Lua")
+    }
+
+    pub fn server_lua(&self) -> PathBuf {
+        self.dir.join("server-cache/Lua")
+    }
+
+    fn next_seq(last: &mut u64) -> u64 {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        *last = (*last + 1).max(now);
+        *last
+    }
+
+    pub fn write_command(path: &Path, seq: u64, line: &str) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, format!("{seq} {line}\n"))?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Send one command to the client fixture and wait for its acknowledgement.
+    pub fn client(&mut self, line: &str) -> Result<String> {
+        let seq = Self::next_seq(&mut self.client_seq);
+        Self::write_command(&self.client_lua().join("zwlab-client-cmd.txt"), seq, line)?;
+        let marker = format!("[ZWLAB] ACK {seq} ");
+        let log = self.client_log.clone();
+        let mut offset = self.client_offset;
+        let found = self.wait_log(&log, &mut offset, &marker, Duration::from_secs(30))
+            .with_context(|| format!("client did not acknowledge `{line}`"))?;
+        Ok(found)
+    }
+
+    /// Send one command to the server fixture and wait for its acknowledgement in the server log.
+    pub fn server(&mut self, line: &str) -> Result<String> {
+        let seq = Self::next_seq(&mut self.server_seq);
+        Self::write_command(&self.server_lua().join("zwlab-server-cmd.txt"), seq, line)?;
+        let marker = format!("[ZWLAB-S] ACK {seq} ");
+        let log = self.server_log.clone();
+        let mut offset = 0;
+        self.wait_log(&log, &mut offset, &marker, Duration::from_secs(30))
+            .with_context(|| format!("server did not acknowledge `{line}`"))
+    }
+
+    /// Write a raw line to the dedicated server console.
+    pub fn console(&mut self, line: &str) -> Result<()> {
+        let stdin = self.server_stdin.as_mut().context("server console closed")?;
+        stdin.write_all(format!("{line}\n").as_bytes())?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    /// Wait for a line containing `needle` in the client log, starting from the read cursor.
+    pub fn wait_client(&mut self, needle: &str, timeout: Duration) -> Result<String> {
+        let log = self.client_log.clone();
+        let mut offset = self.client_offset;
+        let line = self.wait_log(&log, &mut offset, needle, timeout)?;
+        self.client_offset = offset;
+        Ok(line)
+    }
+
+    /// All client lines after the cursor; advances the cursor.
+    pub fn drain_client(&mut self) -> Result<Vec<String>> {
+        let mut file = File::open(&self.client_log)?;
+        file.seek(SeekFrom::Start(self.client_offset))?;
+        let mut text = String::new();
+        let read = file.read_to_string(&mut text)?;
+        let complete = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let _ = read;
+        self.client_offset += complete as u64;
+        Ok(text[..complete].lines().map(str::to_string).collect())
+    }
+
+    fn wait_log(&mut self, log: &Path, offset: &mut u64, needle: &str, timeout: Duration) -> Result<String> {
+        let deadline = Instant::now() + timeout;
+        let mut carry = String::new();
+        loop {
+            if let Ok(mut file) = File::open(log) {
+                file.seek(SeekFrom::Start(*offset))?;
+                let mut text = String::new();
+                file.read_to_string(&mut text)?;
+                *offset += text.len() as u64;
+                carry.push_str(&text);
+                while let Some(end) = carry.find('\n') {
+                    let line: String = carry.drain(..=end).collect();
+                    if line.contains(needle) {
+                        *offset -= carry.len() as u64;
+                        return Ok(line.trim_end().to_string());
+                    }
+                }
+            }
+            self.check_alive()?;
+            if Instant::now() > deadline {
+                bail!("timed out waiting for `{needle}` in {}", log.display());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    fn check_alive(&mut self) -> Result<()> {
+        if let Some(status) = self.server.try_wait()? {
+            bail!("server exited: {status}");
+        }
+        if let Some(client) = self.client.as_mut() {
+            if let Some(status) = client.try_wait()? {
+                bail!("client exited: {status}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Wait until the fixture reports READY in game. The loading screen polls
+    /// `Mouse.isButtonDown(0)` once per (software-rendered, slow) frame, so the lab holds a
+    /// press on its own private display for longer than one frame until the player spawns.
+    pub fn wait_ready(&mut self, timeout: Duration) -> Result<String> {
+        let deadline = Instant::now() + timeout;
+        let display = self.display_name.clone();
+        loop {
+            if let Ok(line) = self.wait_client("[ZWLAB] READY", Duration::from_secs(5)) {
+                return Ok(line);
+            }
+            if Instant::now() > deadline {
+                bail!("client never reached the game");
+            }
+            let loaded = std::fs::read_to_string(&self.client_log)
+                .map(|t| t.contains("exit zombie.gameStates.LoadingQueueState"))
+                .unwrap_or(false);
+            if loaded {
+                let _ = Command::new("xdotool").env("DISPLAY", &display).args(["mousemove", "640", "450", "mousedown", "1"]).status();
+                std::thread::sleep(Duration::from_millis(1500));
+                let _ = Command::new("xdotool").env("DISPLAY", &display).args(["mouseup", "1"]).status();
+            }
+        }
+    }
+
+    pub fn wait_forever(&mut self) -> Result<()> {
+        loop {
+            self.check_alive()?;
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+fn stop(child: &mut Child, grace: Duration) {
+    if child.try_wait().ok().flatten().is_some() {
+        return;
+    }
+    unsafe { kill(child.id() as i32, 15) };
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.as_mut() {
+            stop(client, Duration::from_secs(10));
+        }
+        let _ = self.console("quit");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline && self.server.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        stop(&mut self.server, Duration::from_secs(10));
+        stop(&mut self.display, Duration::from_secs(5));
+    }
+}
+
+/// Terminate a session recorded in `session.json` (used when the owner was killed).
+pub fn stop_recorded(dir: &Path) -> Result<()> {
+    let text = std::fs::read_to_string(dir.join("session.json"))?;
+    let value: serde_json::Value = serde_json::from_str(&text)?;
+    let pids: Vec<i32> = ["owner_pid", "client_pid", "server_pid", "display_pid"]
+        .iter()
+        .filter_map(|key| value[*key].as_i64().map(|p| p as i32))
+        .collect();
+    for pid in &pids {
+        unsafe { kill(*pid, 15) };
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && pids.iter().any(|p| unsafe { kill(*p, 0) } == 0) {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    for pid in &pids {
+        unsafe { kill(*pid, 9) };
+    }
+    Ok(())
+}
