@@ -352,10 +352,16 @@ local function wornBags(player)
     return bags
 end
 
--- Move loose, unequipped items into worn bags (heaviest first) using vanilla transfers.
-function Tactics.organize(ctl, player, t)
+Tactics.TRANSFER_SECONDS = 1.2   -- rough time per vanilla transfer
+Tactics.PACK_MARGIN = 6          -- seconds of separation kept while packing
+
+-- Move loose, unequipped items into worn bags (heaviest first) using vanilla transfers, as
+-- many as fit in `budget` seconds.
+function Tactics.organize(ctl, player, t, budget)
     if not ctl.opts.organize or t < (ctl.organizeRetryT or 0) then return false end
     if player:getInventoryWeight() <= player:getMaxWeight() then return false end
+    local maxItems = math.floor((budget or 1e9) / Tactics.TRANSFER_SECONDS)
+    if maxItems < 1 then return false end
     ctl.organizeRetryT = t + 30
     local bags = wornBags(player)
     if #bags == 0 then return false end
@@ -370,22 +376,24 @@ function Tactics.organize(ctl, player, t)
         end
     end
     table.sort(loose, function(a, b) return a:getUnequippedWeight() > b:getUnequippedWeight() end)
-    local last
+    local last, queued = nil, 0
     for _, item in ipairs(loose) do
+        if queued >= maxItems then break end
         for _, bag in ipairs(bags) do
             if bag:hasRoomFor(player, item) then
                 local action = ISInventoryTransferAction:new(player, item, inv, bag)
                 action.zedwatch = true
                 ISTimedActionQueue.add(action)
-                last = action
+                last, queued = action, queued + 1
                 break
             end
         end
     end
     if not last then return false end
+    stopMoving(ctl, player)
     ctl.motor.action = { action = last, label = "organize" }
     ctl.tactic = "organize"
-    log("moving loose items into bags")
+    log("moving " .. queued .. " loose item(s) into bags")
     return true
 end
 
@@ -485,7 +493,7 @@ end
 function Tactics.decide(ctl, player, snap, s, t)
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
-        if ctl.tactic == "organize" and s.level >= Threat.THREAT then
+        if ctl.tactic == "organize" and s.minTtc < Tactics.PACK_MARGIN then
             Motor.clearActions(player)
             ctl.motor.action = nil
         elseif ctl.window then
@@ -496,6 +504,12 @@ function Tactics.decide(ctl, player, snap, s, t)
         end
     end
     if ctl.window and Tactics.windowStep(ctl, player, snap, s, t) then return end
+    -- Lighten the load whenever there is time: nobody pursuing, or contact far enough away
+    -- and no ring forming (a closing ring needs the time for getting out).
+    if s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3 then
+        local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
+        if Tactics.organize(ctl, player, t, budget) then return end
+    end
 
     if s.level >= Threat.THREAT and Tactics.shelterViable(ctl, player, snap, s, t) then
         Tactics.shelter(ctl, player, snap, s, t)
@@ -540,7 +554,6 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.tactic = "standby"
         stopMoving(ctl, player)
         ctl.holdGait = "walk"
-        Tactics.organize(ctl, player, t)
     end
 end
 
