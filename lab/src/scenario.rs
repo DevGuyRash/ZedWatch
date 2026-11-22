@@ -319,7 +319,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
 fn write_report(dir: &Path, outcomes: &[Outcome]) -> Result<()> {
     std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(outcomes)? + "\n")?;
     let passed = outcomes.iter().filter(|o| o.passed).count();
-    let mut md = format!("# ZedWatch scenario report\n\n{passed}/{} runs survived without zombie damage.\n\n", outcomes.len());
+    let mut md = format!("# ZedWatch scenario report\n\n{passed}/{} runs passed (survival runs: no zombie damage, no death, ZedWatch took control; handover runs: control ended where required).\n\n", outcomes.len());
     md.push_str("| Scenario | Round | Result | Hits | Closest | Took control after | Gaits | Tactics | End endurance | Terrain (r=10) |\n");
     md.push_str("|---|---|---|---|---|---|---|---|---|---|\n");
     for o in outcomes {
@@ -348,6 +348,6 @@ pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scen
         }
     }
     let passed = outcomes.iter().filter(|o| o.passed).count();
-    println!("{passed}/{} runs survived without zombie damage; report: {}", outcomes.len(), session.dir.join("report.md").display());
+    println!("{passed}/{} runs passed; report: {}", outcomes.len(), session.dir.join("report.md").display());
     Ok(())
 }

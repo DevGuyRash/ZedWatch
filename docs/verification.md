@@ -14,7 +14,8 @@ Each round ran the complete catalog on the code of that moment. Failures were di
 | 4 | swing-event fight check, inventory cleanup (stopped after 6/6 passes) | 6/6 | Superseded by the audit fixes before it finished. |
 | 5 | audit fixes (stopped after 4/4 passes) | 4/4 | Superseded by the reviewed HUD and bag packing before it finished. |
 | 6 | reviewed HUD, bag packing | 7/8, then lab errors | Town-mixed died pressed against a house wall: the planner kept choosing walkable rooms behind a locked door. After that death and respawn, the lab missed server acknowledgements because redirected server stdout is buffered. Both were fixed: from outdoors, buildings are entered only through door and window candidates, and the lab reads the server's own console file. |
-| 7 | final code | see below | |
+| 7 | planner and server-log fixes | 26/26 (first pass; stopped) | Every scenario passed. The decision log showed one remaining flaw: once stuck, recording the stuck goal made every later step count as stuck, so the survivor hopped and climbed walls back and forth (26 climbs in one run, though it survived). Packing was never exercised because the lab's test backpack was worn at the wrong body location. Both were fixed. |
+| 8 | final code | see below | |
 
 Between rounds 4 and 5, an independent audit of the core logic found 13 defects. All are fixed. The main ones:
 
@@ -25,6 +26,37 @@ Between rounds 4 and 5, an independent audit of the core logic found 13 defects.
 - Window and shelter state leaked across engagements.
 
 The HUD was written, then reviewed by a Claude model and in parallel by a GPT model, then reworked and reviewed again by both. The rework added a zero-size hit box because the engine hit-tests top-level elements for hover and drag-and-drop. It also added text fitted to each split-screen viewport, layout that follows viewport changes, and a release hint built from the options in effect.
+
+## Round 7, first pass (commit 9ad3591)
+
+| Scenario | Round | Result | Hits | Closest | Took control after | Gaits | Tactics | End endurance | Terrain (r=10) |
+|---|---|---|---|---|---|---|---|---|---|
+| field-shamblers | 1 | PASS survived untouched | 0 | 11.2 | 1.7s | sneak, stop, walk | hide, lurk, evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| field-fast-ring | 1 | PASS survived untouched | 0 | 0.2 | 1.7s | run, sprint, walk, stop | evade | 0.54 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| field-sprinter | 1 | PASS survived untouched | 0 | 26.5 | 1.7s | run, walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| field-sprinter-pack | 1 | PASS survived untouched | 0 | 22.7 | 1.7s | run, walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| horde-surround | 1 | PASS survived untouched | 0 | 5.9 | 1.7s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| horde-center | 1 | PASS survived untouched | 0 | 5.1 | 1.7s | run, walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| horde-with-sprinters | 1 | PASS survived untouched | 0 | 5.7 | 1.7s | run, walk, stop | evade, standby, lurk | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| town-mixed | 1 | PASS survived untouched | 0 | 7.7 | 1.7s | walk, run, stop | evade, standby | 0.94 | trees=0% bushes=4% buildings=1% loaded=100% here=outdoors |
+| indoor-start | 1 | PASS survived untouched | 0 | 4.9 | 1.7s | sneak, stop | shelter, lurk | 1.00 | trees=0% bushes=2% buildings=17% loaded=100% here=indoors |
+| forest-few | 1 | PASS survived untouched | 0 | 8.2 | 1.7s | walk, stop | evade, lurk | 1.00 | trees=9% bushes=2% buildings=0% loaded=100% here=outdoors |
+| forest-horde | 1 | PASS survived untouched | 0 | 5.5 | 1.7s | run, walk, stop | evade, standby | 1.00 | trees=9% bushes=2% buildings=0% loaded=100% here=outdoors |
+| close-emergency | 1 | PASS survived untouched | 0 | 7.9 | 1.7s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| sprinter-close | 1 | PASS survived untouched | 0 | 10.5 | 1.7s | sprint, run, walk, stop | evade, standby, shelter | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| horde-massive | 1 | PASS survived untouched | 0 | 2.2 | 1.7s | run, sprint, walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| crawlers-and-shamblers | 1 | PASS survived untouched | 0 | 6.4 | 1.7s | walk, stop | evade, standby, lurk | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| busy-autotrigger | 1 | PASS survived untouched | 0 | 12.4 | 1.7s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| sitting-autotrigger | 1 | PASS survived untouched | 0 | 11.4 | 1.8s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| away-autotrigger | 1 | PASS survived untouched | 0 | 12.4 | 3.4s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| stealth-unaware | 1 | PASS survived untouched | 0 | 8.5 | 1.7s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| encumbered | 1 | PASS survived untouched | 0 | 19.4 | 1.7s | walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| low-endurance-sprinters | 1 | PASS survived untouched | 0 | 27.1 | 1.7s | run, walk, stop | evade, standby | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| indoor-breach | 1 | PASS survived untouched | 0 | 5.7 | 1.7s | walk, stop, sneak | evade, shelter, lurk | 1.00 | trees=0% bushes=2% buildings=17% loaded=100% here=indoors |
+| fighting-stays-manual | 1 | PASS stayed hands-off while fighting | 9 | 0.2 | - |  |  | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| reclaim-tap-ignored | 1 | PASS survived untouched | 0 | 12.0 | 1.7s | stop | lurk | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| reclaim-hold-releases | 1 | PASS survived untouched | 0 | 17.3 | 1.7s | stop, walk | evade | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
+| toggle-key | 1 | PASS survived untouched | 0 | 15.7 | 5.1s | walk | evade | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
 
 ## Final round
 
