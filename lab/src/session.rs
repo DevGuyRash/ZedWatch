@@ -178,7 +178,8 @@ impl Session {
             ),
         )?;
         std::fs::write(server_cache.join("Server/zwlab_SandboxVars.lua"), SANDBOX)?;
-        let server_log = dir.join("server.log");
+        // The server's own console file is flushed per line; redirected stdout is buffered.
+        let server_log = server_cache.join("server-console.txt");
         let mut server_command = game::java(game_dir);
         die_with_parent(&mut server_command);
         let mut server = server_command
@@ -189,8 +190,8 @@ impl Session {
             .args(["-port", &port.to_string(), "-udpport", &udp.to_string()])
             .args(["-adminusername", &admin, "-adminpassword", &password])
             .stdin(Stdio::piped())
-            .stdout(File::create(&server_log)?)
-            .stderr(Stdio::from(File::options().append(true).open(&server_log)?))
+            .stdout(File::create(dir.join("server.log"))?)
+            .stderr(Stdio::from(File::options().append(true).open(dir.join("server.log"))?))
             .spawn()
             .context("start dedicated server")?;
         let server_stdin = server.stdin.take();
