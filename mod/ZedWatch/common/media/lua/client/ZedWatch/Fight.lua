@@ -161,10 +161,14 @@ end
 Fight.nearby = nearby
 
 -- Carry out one Combat decision. Returns the decision.
-local function act(ctl, player, snap, s, t, prof, zeds)
+local function act(ctl, player, snap, s, t, prof, zeds, learned)
     local me = snap.me
     local f = ctl.fight
-    local d = Combat.choose(me, zeds, prof)
+    local level = ctl.opts.combatLevel or Combat.WINNABLE
+    local d = Combat.choose(me, zeds, prof, {
+        kill = level >= Combat.WINNABLE and Combat.killSeconds(prof, learned, me.endurance, me) or nil,
+        walk = ctl.model:playerSpeed("walk"),
+    })
     f.last = d
     if d.kind == "swing" or d.kind == "shove" or d.kind == "stomp" then
         Fight.strike(ctl, player, d.target.id, prof.name, t)
@@ -173,6 +177,12 @@ local function act(ctl, player, snap, s, t, prof, zeds)
         ctl.goal = nil
         f.waitFor = { target = d.target.id, range = prof.range + 0.05, name = prof.name, untilT = t + 0.6 }
         Motor.face(player, d.target.id)
+    elseif d.kind == "advance" then
+        ctl.gait = "walk"
+        ctl.goal = { x = d.to.x, y = d.to.y, z = me.z, why = "meeting a lone zombie" }
+        Motor.goTo(ctl.motor, player, d.to.x, d.to.y, me.z, t)
+        ctl.moving = true
+        f.waitFor = { target = d.target.id, range = prof.range + 0.05, name = prof.name, untilT = t + 0.6 }
     elseif d.kind == "approach" then
         ctl.gait = "walk"
         ctl.goal = { x = d.target.x, y = d.target.y, z = me.z, why = "finishing a downed zombie" }
@@ -219,7 +229,7 @@ function Fight.step(ctl, player, snap, s, t, cornered)
     ctl.tactic, ctl.fightWhy = "fight", why
     if me.sitting then Motor.standUp(player); return true end
     if not Sense.canStrike(player) then return true end
-    local d = act(ctl, player, snap, s, t, prof, nearby(s))
+    local d = act(ctl, player, snap, s, t, prof, nearby(s), learned)
     ctl.planWhy = d.kind .. ": " .. d.why
     return true
 end

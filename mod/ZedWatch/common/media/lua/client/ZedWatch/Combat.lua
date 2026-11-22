@@ -2,14 +2,16 @@
 --
 -- Fighting in Project Zomboid is safe exactly when no second zombie can reach the survivor
 -- while an attack is committed. Every decision here follows from that one rule:
---   * strike   a standing zombie in weapon range, when nobody else can arrive before the
---              swing has landed and recovered
---   * shove    a standing zombie that is already inside grab reach, or when there is no
---              weapon: shoving is quick and knocks zombies over
---   * stomp    a zombie on the floor at our feet (knocked over, climbing in through a
---              window, a crawler), when nobody else can arrive during the stomp
+--   * swing    a zombie in weapon range, when nobody else can arrive before the swing has
+--              landed and recovered; on a downed zombie the blow does at least 5x damage
+--   * shove    a zombie already inside grab reach, or any zombie with bare hands: quick,
+--              cancels a frontal bite while it plays, knocks zombies over now and then
+--   * stomp    bare hands on a downed zombie or crawler at our feet
 --   * retreat  anything else that would let a zombie touch us: step back to re-open the gap
 --   * wait     a single zombie walks into range: hold position, facing it
+--   * advance  a lone zombie is far off: walk out to meet it, when nobody else could reach
+--              the meeting point before the kill is done (shortens fights against waves)
+--   * approach step up to a downed zombie to finish it
 -- Whether to fight at all (rather than leave) is `Combat.viable`.
 --
 -- Weapon profiles (`prof`) come from Sense.weaponProfile:
@@ -94,19 +96,29 @@ function Combat.swingsToKill(prof, learned, endurance)
     return math.max(1, math.ceil(Combat.ZOMBIE_HEALTH / (prof.damage * factor)))
 end
 
+-- Expected shoves before one knocks a zombie over. The game's roll is
+-- 35 + 2 x Strength percent, minus 5 per endurance and heavy-load moodle level.
+function Combat.shovesToDrop(me)
+    if not me or not me.strength then return Combat.SHOVES_TO_DROP end
+    local e = me.endurance or 1
+    local level = (e > 0.75 and 0) or (e > 0.5 and 1) or (e > 0.25 and 2) or (e > 0.1 and 3) or 4
+    local chance = (35 + 2 * me.strength - 5 * level - 5 * (me.heavyLoad or 0)) / 100
+    return 1 / math.max(chance, 0.05)
+end
+
 -- Seconds of work to put one zombie down for good with this profile.
-function Combat.killSeconds(prof, learned, endurance)
+function Combat.killSeconds(prof, learned, endurance, me)
     if prof.unarmed then
-        return Combat.SHOVES_TO_DROP * Combat.SHOVE_SECONDS + 1
+        return Combat.shovesToDrop(me) * Combat.SHOVE_SECONDS + 1
             + Combat.STOMPS_TO_KILL / Combat.damageFactor(endurance) * Combat.STOMP_SECONDS
     end
     return Combat.swingsToKill(prof, learned, endurance) * prof.swing
 end
 
 -- Endurance spent to kill one zombie.
-function Combat.killEndurance(prof, learned, endurance)
+function Combat.killEndurance(prof, learned, endurance, me)
     if prof.unarmed then
-        return (prof.endurance or 0.01) * (Combat.SHOVES_TO_DROP + Combat.STOMPS_TO_KILL)
+        return (prof.endurance or 0.01) * (Combat.shovesToDrop(me) + Combat.STOMPS_TO_KILL)
     end
     return Combat.swingsToKill(prof, learned, endurance) * (prof.endurance or 0.01)
 end
@@ -143,8 +155,8 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     if sprinters > 1 then return false, "several sprinters" end
     if sprinters == 1 and prof.unarmed then return false, "sprinter and no weapon" end
     if prof.unarmed and me.canStomp == false then return false, "no stomping (auto prone attack is off)" end
-    local kill = Combat.killSeconds(prof, learned, me.endurance)
-    local spend = Combat.killEndurance(prof, learned, me.endurance)
+    local kill = Combat.killSeconds(prof, learned, me.endurance, me)
+    local spend = Combat.killEndurance(prof, learned, me.endurance, me)
     if (me.endurance or 1) - spend * #near < Combat.MIN_FIGHT_ENDURANCE * 0.5 then
         return false, "not enough endurance for " .. #near
     end
@@ -162,7 +174,8 @@ function Combat.viable(s, me, prof, level, cornered, learned)
 end
 
 -- One combat decision. Returns a table:
---   { kind = "swing"|"shove"|"stomp"|"retreat"|"wait"|"approach"|"none", target = z, why }
+--   { kind = "swing"|"shove"|"stomp"|"retreat"|"wait"|"advance"|"approach"|"none", target = z, why }
+-- opts.kill = seconds one kill takes (enables advancing); opts.walk = walking speed.
 -- `zeds` are the non-dead zombies near us (engaged and idle), each with x, y, speed, down,
 -- engaged, crawling and climbing flags. Facing is the motor's job.
 function Combat.choose(me, zeds, prof, opts)
@@ -236,6 +249,17 @@ function Combat.choose(me, zeds, prof, opts)
         return { kind = "retreat", target = first, why = "two arriving together" }
     end
     if others > first.rt + swing + margin then
+        -- Meeting it halfway is safe when, counted from the meeting point, nobody else could
+        -- arrive before the kill is done.
+        if opts.kill and first.d > range + 1.5 then
+            local walk = opts.walk or 1.9
+            local meet = (first.d - range) / (walk + (first.speed or 0.6))
+            local f = 1 - (range + (first.speed or 0.6) * meet) / first.d
+            local p = { x = me.x + (first.x - me.x) * f, y = me.y + (first.y - me.y) * f }
+            if Combat.othersTime(p, zeds, first) > meet + opts.kill + margin then
+                return { kind = "advance", target = first, to = p, why = "meet it while it is alone" }
+            end
+        end
         return { kind = "wait", target = first, why = "let it walk into range" }
     end
     return { kind = "retreat", target = first, why = "space them out" }

@@ -150,3 +150,29 @@ T.case("learned blows per kill replace the prior", function()
     T.near(st.perKill, 3.4, 1e-6, "smoothed")
     T.near(Combat.killSeconds(axe, st.perKill), 3.4 * 0.95, 1e-6, "kill seconds")
 end)
+
+T.case("shoves needed follow the game's knock-down roll", function()
+    -- Strength 5, fresh: 35 + 10 = 45 % -> 1 / 0.45 = 2.22 shoves.
+    T.near(Combat.shovesToDrop({ strength = 5, endurance = 1, heavyLoad = 0 }), 1 / 0.45, 1e-6, "average")
+    -- Strength 2, endurance 0.4 (level 2), heavy load 1: 35 + 4 - 10 - 5 = 24 %.
+    T.near(Combat.shovesToDrop({ strength = 2, endurance = 0.4, heavyLoad = 1 }), 1 / 0.24, 1e-6, "weak and tired")
+end)
+
+T.case("a lone far zombie is met halfway", function()
+    -- Meet in (8 - 1.2) / (1.9 + 0.6) = 2.72 s; nobody else around.
+    local d = Combat.choose(me, { zed(8, 0) }, axe, { kill = 4.75, walk = 1.9 })
+    T.eq(d.kind, "advance", "kind")
+    -- Meeting point: 1 - (1.2 + 0.6 * 2.72) / 8 = 0.646 of the way, about x = 5.17.
+    T.near(d.to.x, 5.168, 0.01, "meeting point")
+end)
+
+T.case("no advance when another zombie would reach the meeting point mid-kill", function()
+    -- Second zombie at (9, 3) is 4.87 from the meeting point: (4.87 - 1.05) / 0.6 = 6.4 s
+    -- < 2.72 + 4.75 + 0.35 = 7.8 s. From where we stand it needs 14.1 s, so waiting is fine.
+    T.eq(Combat.choose(me, { zed(8, 0), zed(9, 3) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "kind")
+end)
+
+T.case("advance ignores zombies far behind", function()
+    -- (-6, 0) is 11.2 from the meeting point: 16.9 s > 7.8 s.
+    T.eq(Combat.choose(me, { zed(8, 0), zed(-6, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "kind")
+end)

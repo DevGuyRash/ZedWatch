@@ -205,6 +205,7 @@ function Sense.snapshot(player, ctl)
         -- player's "auto prone attack" option; a client mod cannot press the manual key.
         canStomp = getCore():isOptionAutoProneAtk(),
         heavyLoad = player:getMoodles():getMoodleLevel(MoodleType.HEAVY_LOAD),
+        strength = player:getPerkLevel(Perks.Strength),
         sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,
         building = player:getCurrentBuilding(),
