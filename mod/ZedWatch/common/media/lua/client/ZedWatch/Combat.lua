@@ -229,7 +229,8 @@ function Combat.choose(me, zeds, prof, opts)
     end
     if first and first.d <= Model.REACH + 0.25 then
         local others = Combat.othersTime(me, zeds, first)
-        if not prof.unarmed and first.d >= (prof.minRange or 0) and others > swing + margin then
+        local tired = me.canStomp ~= false and Combat.damageFactor(me.endurance) < 1
+        if not prof.unarmed and not tired and first.d >= (prof.minRange or 0) and others > swing + margin then
             return { kind = "swing", target = first, why = "zombie at arm's length" }
         end
         if others > Combat.SHOVE_SECONDS + margin * 0.5 then
@@ -281,6 +282,12 @@ function Combat.choose(me, zeds, prof, opts)
     end
     if first.d <= range + 0.1 then
         if others > swing + margin then
+            -- Tired blows do half damage or less, but a blow on a downed zombie still kills:
+            -- shoving it over (cheap) and finishing it on the floor costs less endurance.
+            if not prof.unarmed and me.canStomp ~= false and Combat.damageFactor(me.endurance) < 1
+                and first.d <= Model.REACH + 0.3 then
+                return { kind = "shove", target = first, why = "tired: shove it down, finish it on the floor" }
+            end
             return { kind = prof.unarmed and "shove" or "swing", target = first, why = "in range and alone" }
         end
         return { kind = "retreat", target = first, why = "another would arrive mid-swing" }

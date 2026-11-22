@@ -229,3 +229,10 @@ T.case("keep out of reach of a zombie climbing in through a window", function()
     T.eq(Combat.choose(me, { zed(1.3, 0, { climbing = true }) }, axe).kind, "retreat", "too close to the window")
     T.truthy(Combat.choose(me, { zed(2.2, 0, { climbing = true }) }, axe).kind ~= "retreat", "far enough")
 end)
+
+T.case("a tired survivor shoves first and finishes on the floor", function()
+    -- Endurance 0.6 halves damage; a floor blow does at least 5x, so shove-then-finish wins.
+    local tired = { x = 0, y = 0, endurance = 0.6 }
+    T.eq(Combat.choose(tired, { zed(1.2, 0) }, axe).kind, "shove", "tired")
+    T.eq(Combat.choose(me, { zed(1.2, 0) }, axe).kind, "swing", "fresh")
+end)
