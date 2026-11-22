@@ -335,6 +335,57 @@ function Fight.rest(ctl, player, snap, s, t)
     return true
 end
 
+-- Bandage the worst open wound when there is time: an escape that ends bleeding out is
+-- not an escape. Bleeding parts first, then any unbandaged injury. Uses any item the game
+-- accepts as a bandage, from the main inventory or a worn bag (vanilla actions).
+Fight.TREAT_SECONDS = 6      -- one bandage, with margin (vanilla: 120 ticks minus Doctor skill)
+
+function Fight.treat(ctl, player, s, t)
+    if t < (ctl.fight.treatRetryT or 0) then return false end
+    if #s.engaged > 0 and s.minTtc < Fight.TREAT_SECONDS + 6 then return false end
+    if s.nearest < 6 then return false end
+    local parts = player:getBodyDamage():getBodyParts()
+    local part, bleeding
+    for i = 0, parts:size() - 1 do
+        local p = parts:get(i)
+        if not p:bandaged() then
+            if p:bleeding() and not bleeding then part, bleeding = p, true
+            elseif not part and (p:scratched() or p:isCut() or p:bitten() or p:isDeepWounded()) then part = p end
+        end
+    end
+    if not part then return false end
+    ctl.fight.treatRetryT = t + 3
+    local inv = player:getInventory()
+    local bandage
+    local function look(container)
+        local items = container:getItems()
+        for i = 0, items:size() - 1 do
+            local item = items:get(i)
+            if item:isCanBandage() and (not bandage or item:getBandagePower() > bandage:getBandagePower()) then bandage = item end
+        end
+    end
+    look(inv)
+    if not bandage then
+        local worn = player:getWornItems()
+        for i = 0, worn:size() - 1 do
+            local item = worn:getItemByIndex(i)
+            if item and instanceof(item, "InventoryContainer") then look(item:getInventory()) end
+        end
+    end
+    if not bandage then ctl.fight.treatRetryT = t + 20; return false end
+    Motor.stop(ctl.motor, player)
+    ctl.moving = false
+    if bandage:getContainer() ~= inv then
+        local move = ISInventoryTransferAction:new(player, bandage, bandage:getContainer(), inv)
+        move.zedwatch = true
+        ISTimedActionQueue.add(move)
+    end
+    Motor.queue(ctl.motor, player, ISApplyBandage:new(player, player, bandage, part, true), "treat")
+    ctl.tactic = "treat"
+    log("bandaging", tostring(part:getType()), bleeding and "(bleeding)" or "")
+    return true
+end
+
 -- Equip the best weapon carried when there is time. Returns true when an equip was queued.
 function Fight.arm(ctl, player, s, t)
     if not ctl.opts.swapWeapons or t < (ctl.fight.armRetryT or 0) then return false end

@@ -82,7 +82,7 @@ end
 -- Items for the survivor: inventories are server-authoritative, so lab items are created
 -- here and replicated; equipping then works through vanilla timed actions on the client.
 Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
-    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag" }
+    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage" }
 
 function Lab.give(fullType, count, condition)
     local p = Lab.player()
@@ -123,6 +123,15 @@ local commands = {}
 function commands.give(a) return Lab.give(a[1], tonumber(a[2] or 1), tonumber(a[3])) end
 
 function commands.strip() return Lab.strip() end
+
+-- A bleeding cut on the left forearm (body damage is server-authoritative).
+function commands.wound()
+    local p = Lab.player()
+    if not p then return "no player" end
+    local part = p:getBodyDamage():getBodyPart(BodyPartType.ForeArm_L)
+    part:setCut(true)
+    return "cut bleeding=" .. tostring(part:bleeding())
+end
 
 -- Endurance is server-authoritative in multiplayer: a client-side value is overwritten.
 function commands.endurance(a)

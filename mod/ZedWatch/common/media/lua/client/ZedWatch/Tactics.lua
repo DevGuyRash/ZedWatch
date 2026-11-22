@@ -526,7 +526,8 @@ function Tactics.decide(ctl, player, snap, s, t)
     end
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
-        if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest") and s.minTtc < Tactics.PACK_MARGIN then
+        if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat")
+            and s.minTtc < Tactics.PACK_MARGIN then
             Motor.clearActions(player)
             ctl.motor.action = nil
         elseif ctl.window then
@@ -541,6 +542,7 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- and no ring forming (a closing ring needs the time for getting out).
     if s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3 then
         local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
+        if Fight.treat(ctl, player, s, t) then return end
         if Tactics.organize(ctl, player, t, budget) then return end
         if Fight.arm(ctl, player, s, t) then return end
     end

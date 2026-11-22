@@ -19,7 +19,7 @@ local GAIT_WORD = { sneak = "sneaking", walk = "walking", run = "jogging", sprin
 local TACTIC_WORD = {
     evade = "evading", hide = "slipping out of sight", lurk = "hiding", standby = "standing guard",
     window = "escaping through a window", organize = "packing bags", shelter = "sheltering inside",
-    fight = "fighting", rest = "resting", recover = "on the ground", arm = "arming",
+    fight = "fighting", rest = "resting", recover = "on the ground", arm = "arming", treat = "bandaging",
 }
 
 -- Relative bearing of (x, y) from the player: ahead, right, behind, left.

@@ -240,6 +240,13 @@ fn fights() -> Vec<Scenario> {
     clear.aggro = false;
     clear.options.push(("combatLevel", "3"));
     list.push(clear);
+    let mut treat = base("treat-wounds", "Bleeding from a cut with bandages in the pack: bandage it when it is safe", FIELD,
+        vec![s(22.0, 0.0, 2, "shambler", 2.0)]);
+    treat.setup = vec!["server:wound"];
+    treat.items = vec![("Base.Bandage", 2, "carry")];
+    treat.seconds = 45;
+    treat.expect_tactic = Some("treat");
+    list.push(treat);
     let mut rest = base("rest-recovers", "Exhausted after a fight with nothing near: sit down and recover", FIELD,
         vec![s(24.0, 0.0, 1, "shambler", 0.0)]);
     rest.setup = vec!["endurance 0.2"];
@@ -313,6 +320,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     }
     for cmd in &sc.setup {
         // Endurance belongs to the server in multiplayer; set it there and on the client.
+        if let Some(server) = cmd.strip_prefix("server:") {
+            session.server(server)?;
+            continue;
+        }
         if cmd.starts_with("endurance ") {
             session.server(cmd)?;
         }
