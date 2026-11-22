@@ -12,7 +12,9 @@ Each round ran the complete catalog on the code of that moment. Failures were di
 | 2 | direct steering, route-aware gait, shelter, local-target trust, 1 s speed windows | 15/20 | Inside a closing ring the planner took short "safe" hops until the ring closed. After a breach the survivor got stuck in a fenced yard. Some recorded "hits" were Build 42 vegetation scratches with no zombie within 22 tiles. |
 | 3 | enclosure scoring, encirclement-aware takeover, fence vaulting and wall climbing, safehouse preference | 21/22 | Every survival scenario passed, including indoor start and breach. Forcing aim from Lua does not reach the engine, so the fight check needed the swing event. |
 | 4 | swing-event fight check, inventory cleanup (stopped after 6/6 passes) | 6/6 | Superseded by the audit fixes before it finished. |
-| 5 | final code | see below | |
+| 5 | audit fixes (stopped after 4/4 passes) | 4/4 | Superseded by the reviewed HUD and bag packing before it finished. |
+| 6 | reviewed HUD, bag packing | 7/8, then lab errors | Town-mixed died pressed against a house wall: the planner kept choosing walkable rooms behind a locked door. After that death and respawn, the lab missed server acknowledgements because redirected server stdout is buffered. Both were fixed: from outdoors, buildings are entered only through door and window candidates, and the lab reads the server's own console file. |
+| 7 | final code | see below | |
 
 Between rounds 4 and 5, an independent audit of the core logic found 13 defects. All are fixed. The main ones:
 
@@ -32,7 +34,7 @@ Filled in from `report.md` of the final run.
 
 - Real key input through `xdotool` on the lab display: Insert engages ("engaged: key pressed"); holding W for 2.5 s releases ("released: movement held"); a 0.3 s tap keeps control; Insert again releases.
 - Options are registered in game with their defaults: toggle key 210 (Insert), takeover level "Busy, sitting or idle", hold 1.5 s, sprint reserve 25 %, away after 60 s.
-- 49 unit cases pass in the game's Kahlua interpreter (`zw-lab unit`), with expected values derived by hand.
+- 51 unit cases pass in the game's Kahlua interpreter (`zw-lab unit`), with expected values derived by hand.
 - Every Java method the mod calls was checked against the installed `projectzomboid.jar` with `javap`.
 - The rounds ran from the 9 AM start into the night (the default day length is one real hour), so the suite covered both daylight and darkness.
 
