@@ -246,3 +246,12 @@ T.case("idle zombies close by count as joining the fight", function()
     s.idle = {}
     T.truthy((Combat.viable(s, { x = 0, y = 0, endurance = 1, strength = 5 }, hands, Combat.WINNABLE, false)), "alone it is winnable")
 end)
+
+T.case("three closing from different sides: leave; strung out on one side: fight", function()
+    -- Three at 10 tiles covering 3 x 70 degrees = 0.58 of the circle > 0.35.
+    local around = summary({ zed(10, 0), zed(-5, 8.66), zed(-5, -8.66) }, 0.58)
+    T.eq((Combat.viable(around, me, axe, Combat.WINNABLE, false)), false, "around us")
+    -- The same three in a line behind us (one wedge, 0.19), 10, 13 and 16 tiles away.
+    local line = summary({ zed(10, 0), zed(13, 0), zed(16, 0) }, 0.19)
+    T.truthy((Combat.viable(line, me, axe, Combat.WINNABLE, false)), "in a line")
+end)
