@@ -15,7 +15,8 @@ Each round ran the complete catalog on the code of that moment. Failures were di
 | 5 | audit fixes (stopped after 4/4 passes) | 4/4 | Superseded by the reviewed HUD and bag packing before it finished. |
 | 6 | reviewed HUD, bag packing | 7/8, then lab errors | Town-mixed died pressed against a house wall: the planner kept choosing walkable rooms behind a locked door. After that death and respawn, the lab missed server acknowledgements because redirected server stdout is buffered. Both were fixed: from outdoors, buildings are entered only through door and window candidates, and the lab reads the server's own console file. |
 | 7 | planner and server-log fixes | 26/26 (first pass; stopped) | Every scenario passed. The decision log showed one remaining flaw: once stuck, recording the stuck goal made every later step count as stuck, so the survivor hopped and climbed walls back and forth (26 climbs in one run, though it survived). Packing was never exercised because the lab's test backpack was worn at the wrong body location. Both were fixed. |
-| 8 | final code | see below | |
+| 8 | unstick-loop fix, bag packing exercised (first pass; stopped) | 24/26 | Packing ran in the live game ("moving 9 loose item(s) into bags") and wall climbs fell from 26 to 2. Crawlers bit a lurking survivor: Build 42 crawlers are "on the floor", and floored zombies were treated as downed and ignored (fixed: crawlers and fake-dead zombies are always threats). Indoor breach took one hit: two fast shamblers spawned 1.6 tiles away inside a small room, 0.4 s from contact at takeover. The survivor sprinted out, closed the door behind it and got clear; this scenario passed in rounds 3 and 7. |
+| 9 | final code | see below | |
 
 Between rounds 4 and 5, an independent audit of the core logic found 13 defects. All are fixed. The main ones:
 
@@ -72,4 +73,4 @@ Filled in from `report.md` of the final run.
 
 ## Limits of this evidence
 
-One client at about 25 fps in software rendering on Linux. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
+One client at about 25 fps in software rendering on Linux. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
