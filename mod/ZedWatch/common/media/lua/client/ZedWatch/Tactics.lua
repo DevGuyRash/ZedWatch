@@ -410,6 +410,7 @@ local CARDINALS = {
 -- True when we mean to move but have barely moved, or the path finder keeps failing.
 local function stuck(ctl, snap, t)
     local me = snap.me
+    ctl.stuckGoal = ctl.goal and ctl.goal.why ~= "unsticking" and ctl.goal or ctl.stuckGoal
     local p = ctl.progress
     if not p or Planner.dist(me.x, me.y, p.x, p.y) >= Tactics.STUCK_DISTANCE then
         ctl.progress = { x = me.x, y = me.y, t = t }
@@ -516,6 +517,10 @@ function Tactics.decide(ctl, player, snap, s, t)
     elseif s.level >= Threat.THREAT and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t)
         and Tactics.unstick(ctl, player, snap, s, t) then
         ctl.tactic = "evade"
+        -- The goal that got us stuck is not worth chasing again for a while.
+        if ctl.stuckGoal then
+            table.insert(ctl.badGoals, { x = ctl.stuckGoal.x, y = ctl.stuckGoal.y, until_ = t + Tactics.BAD_GOAL_SECONDS })
+        end
     elseif s.level >= Threat.THREAT then
         ctl.secure, ctl.hideGoal = nil, nil
         ctl.tactic = "evade"

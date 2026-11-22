@@ -55,7 +55,10 @@ function Planner.candidates(me, world, pois, current)
             local a = (i + (r % 2) * 0.5) * (2 * math.pi / Planner.DIRECTIONS)
             local x = math.floor(me.x + math.cos(a) * r) + 0.5
             local y = math.floor(me.y + math.sin(a) * r) + 0.5
-            if world:walkable(x, y, me.z) then
+            -- From outside, buildings are entered only through their doors and windows (the
+            -- entry candidates): an interior square behind a wall is walkable but may be
+            -- unreachable, and chasing it pins the survivor against the wall.
+            if world:walkable(x, y, me.z) and (me.indoors or not world:indoors(x, y, me.z)) then
                 out[#out + 1] = { x = x, y = y, z = me.z, kind = "ring" }
             end
         end
@@ -195,7 +198,7 @@ function Planner.plan(ctx)
             + W.stick * t.stick + W.entry * t.entry * hideValue
         if t.open < 0.4 and not (c.poi and c.poi.entry) then c.score = c.score - 2 end
         for _, bad in ipairs(ctx.avoid or {}) do
-            if dist(c.x, c.y, bad.x, bad.y) < 2 then c.score = c.score - 6 end
+            if dist(c.x, c.y, bad.x, bad.y) < 3.5 then c.score = c.score - 6 end
         end
     end
     table.sort(list, function(a, b) return a.score > b.score end)

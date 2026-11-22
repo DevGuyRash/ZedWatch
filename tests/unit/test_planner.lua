@@ -88,3 +88,22 @@ T.case("the centre of a ring is enclosed, its outside is not", function()
     local outside = Planner.enclosure(8, 0, zeds, 9)
     T.truthy(outside > 0.3 and outside < 0.5, "outside about 0.41, got " .. outside)
 end)
+
+T.case("from outside, rooms behind walls are not destinations", function()
+    -- A building occupies x >= 4; outdoors, ring candidates inside it are skipped.
+    local world = T.world()
+    function world:indoors(x) return x >= 4 end
+    local _, list = plan(world, { T.zed(1, -5.5, 0.5, Model.FAST, { targetsMe = true }) })
+    for _, c in ipairs(list) do T.truthy(c.x < 4 or c.kind ~= "ring", "candidate inside at x=" .. c.x) end
+end)
+
+T.case("inside, rooms of the building stay available", function()
+    local world = T.world()
+    function world:indoors(x) return x >= 0 end
+    local indoorMe = { x = 0.5, y = 0.5, z = 0, indoors = true }
+    local s = summaryFor({ T.zed(1, -5.5, 0.5, Model.FAST, { targetsMe = true }) })
+    local _, list = Planner.plan({ me = indoorMe, summary = s, world = world, mySpeed = 1.9 })
+    local inside = 0
+    for _, c in ipairs(list) do if c.x >= 0 then inside = inside + 1 end end
+    T.truthy(inside > 0, "interior candidates kept")
+end)
