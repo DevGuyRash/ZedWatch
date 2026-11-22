@@ -9,7 +9,7 @@ ZedWatch watches every zombie around you. It steps in when you are stuck in a st
 [*][b]Plans where to go.[/b] Never takes a route a zombie could cut off, even one that has not noticed you yet. Avoids crowds and dead ends, stays out of deep woods unless their cover is worth it, and prefers places pursuers cannot see.
 [*][b]Uses the world.[/b] Opens doors and closes them behind you. Shelters inside buildings, locking the doors from inside. Escapes through windows, opening or breaking them and clearing the glass when there is time.
 [*][b]Stays hidden.[/b] Sneaks out of sight of zombies that have not noticed you, and keeps still when they cannot see you.
-[*][b]Lightens the load.[/b] When safe and over-encumbered, moves loose items into your worn bags.
+[*][b]Lightens the load.[/b] When over-encumbered and there is time, moves the heaviest loose items into your worn bags.
 [*][b]Keeps control until you take it back.[/b] Accidental key presses do not cancel it. Press the key again, hold a movement key or aim to take over.
 [*][b]Assists in fights.[/b] While you fight it only warns: how many are pursuing, how many are behind you, and the safest way out.
 [/list]
