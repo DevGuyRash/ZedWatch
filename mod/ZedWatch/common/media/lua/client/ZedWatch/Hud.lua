@@ -1,6 +1,8 @@
 -- ZedWatch status line and threat warnings: a slim strip at the top of each local player's
--- viewport. It never takes mouse input (like the vanilla tooltip) and hides itself whenever
--- there is nothing to say. Directions are relative to where the survivor faces.
+-- viewport. It never takes mouse input: it consumes no events (like the vanilla tooltip) and
+-- has a zero-size hit box, because the engine hit-tests top-level elements for hover and
+-- drag-and-drop even when they consume nothing. It draws from its own stored size and hides
+-- itself whenever there is nothing to say. Directions are relative to the survivor's facing.
 
 require "ISUI/ISUIElement"
 local Threat = require "ZedWatch/Threat"
@@ -33,18 +35,21 @@ function Hud.bearing(player, x, y)
     return cross > 0 and "right" or "left"
 end
 
--- How to take control back, from the options actually in effect.
-function Hud.releaseHint(opts)
+-- How to take control back, from the options actually in effect. The toggle key acts for
+-- the keyboard player (player 1) only, so other split-screen players are not told to use it.
+function Hud.releaseHint(opts, playerNum)
     local ways = {}
     if (opts.holdRelease or 0) > 0 then ways[#ways + 1] = "hold a move key" end
     local key = Options.toggleKey()
-    if key and key ~= 0 then ways[#ways + 1] = "press " .. tostring(getKeyName(key)) end
+    if playerNum == 0 and key and key ~= 0 then ways[#ways + 1] = "press " .. tostring(getKeyName(key)) end
     if opts.aimRelease then ways[#ways + 1] = "aim" end
     if #ways == 0 then return nil end
     return table.concat(ways, ", ") .. " to take over"
 end
 
-function Hud.text(ctl, player)
+-- The message as parts (first: headline, last when present: how to take control back) and
+-- its colour. Parts in between are details that may be dropped to fit a narrow viewport.
+function Hud.parts(ctl, player)
     local s = ctl.summary
     if not s or not s.engaged then return nil end
     local opts = ctl.opts or {}
@@ -56,23 +61,40 @@ function Hud.text(ctl, player)
             parts[#parts + 1] = string.format("%d pursuing, nearest %.1f tiles", pursuing, s.nearestEngaged or 0)
             if s.fastestClass then parts[#parts + 1] = Model.CLASS_NAME[s.fastestClass] end
         end
-        local hint = Hud.releaseHint(opts)
+        local hint = Hud.releaseHint(opts, player:getPlayerNum())
         if hint then parts[#parts + 1] = hint end
-        return table.concat(parts, " | "), { 0.55, 0.9, 1 }
+        return parts, { 0.55, 0.9, 1 }, hint ~= nil
     end
     if ctl.assist and pursuing > 0 then
         local behind = 0
         for _, z in ipairs(s.engaged) do
-            if Hud.bearing(player, z.x, z.y) == "behind" then behind = behind + 1 end
+            if z.x and z.y and Hud.bearing(player, z.x, z.y) == "behind" then behind = behind + 1 end
         end
         local parts = { string.format("ZedWatch: %d pursuing, nearest %.1f tiles", pursuing, s.nearestEngaged or 0) }
         if behind > 0 then parts[#parts + 1] = behind .. " behind you" end
         if (s.coverage or 0) > 0.6 then parts[#parts + 1] = "nearly surrounded" end
-        if ctl.advice then parts[#parts + 1] = "safest way: " .. Hud.bearing(player, ctl.advice.x, ctl.advice.y) end
+        local a = ctl.advice
+        if a and a.x and a.y then parts[#parts + 1] = "safest way: " .. Hud.bearing(player, a.x, a.y) end
         local danger = (s.level or 0) >= Threat.DANGER
-        return table.concat(parts, " | "), danger and { 1, 0.45, 0.35 } or { 1, 0.85, 0.4 }
+        return parts, danger and { 1, 0.45, 0.35 } or { 1, 0.85, 0.4 }, false
     end
     return nil
+end
+
+-- Join parts, dropping details (never the headline or the release hint) until the text fits
+-- `maxWidth`; as a last resort cut characters.
+function Hud.fit(parts, keepLast, maxWidth, measure)
+    local list = {}
+    for i, p in ipairs(parts) do list[i] = p end
+    local text = table.concat(list, " | ")
+    while measure(text) > maxWidth and #list > (keepLast and 2 or 1) do
+        table.remove(list, keepLast and #list - 1 or #list)
+        text = table.concat(list, " | ")
+    end
+    while measure(text) > maxWidth and #text > 4 do
+        text = string.sub(text, 1, #text - 4) .. "..."
+    end
+    return text
 end
 
 function Hud:new(playerNum)
@@ -95,33 +117,45 @@ function Hud:onRightMouseUp() return false end
 function Hud:onMouseMove() return false end
 function Hud:onMouseWheel() return false end
 
--- Fit the strip to its text and centre it in this player's viewport (follows resolution and
--- split-screen layout changes).
-function Hud:layout()
+local function measure(text) return getTextManager():MeasureStringX(UIFont.Small, text) end
+
+-- Fit the text to this player's viewport and centre the strip in it.
+function Hud:layout(parts, keepLast, viewport)
     local font = UIFont.Small
-    local textWidth = getTextManager():MeasureStringX(font, self.text)
-    local left, width = getPlayerScreenLeft(self.playerNum), getPlayerScreenWidth(self.playerNum)
-    local w = math.min(textWidth + 2 * Hud.PAD, width - 8)
-    self:setWidth(w)
-    self:setHeight(getTextManager():getFontHeight(font) + 4)
-    self:setX(left + (width - w) / 2)
-    self:setY(getPlayerScreenTop(self.playerNum) + Hud.TOP)
+    local maxText = math.max(40, viewport.width - 8 - 2 * Hud.PAD)
+    self.text = Hud.fit(parts, keepLast, maxText, measure)
+    local w = measure(self.text) + 2 * Hud.PAD
+    local h = getTextManager():getFontHeight(font) + 4
+    self.boxW, self.boxH = w, h
+    self:setWidth(0)
+    self:setHeight(0)
+    self:setX(viewport.left + (viewport.width - w) / 2)
+    self:setY(viewport.top + math.min(Hud.TOP, math.max(0, viewport.height - h)))
 end
 
 function Hud:render()
-    if not self.text then return end
-    self:drawRect(0, 0, self.width, self.height, 0.5, 0, 0, 0)
+    if not self.text or not self.boxW then return end
+    self:drawRect(0, 0, self.boxW, self.boxH, 0.5, 0, 0, 0)
     local c = self.color
-    self:drawTextCentre(self.text, self.width / 2, 2, c[1], c[2], c[3], 1, UIFont.Small)
+    self:drawTextCentre(self.text, self.boxW / 2, 2, c[1], c[2], c[3], 1, UIFont.Small)
 end
 
 -- Called from the controller's player update: decide what to show, then show or hide.
 function Hud.refresh(ctl, player)
+    if not ctl or not player then return end
     local num = player:getPlayerNum()
     local hud = Hud.instances[num]
-    local ok, text, color = pcall(Hud.text, ctl, player)
-    if not ok or not ctl.opts or not ctl.opts.hud then text = nil end
-    if not text then
+    local parts, color, keepLast
+    if ctl.opts and ctl.opts.hud then
+        local ok, p, c, k = pcall(Hud.parts, ctl, player)
+        if ok then
+            parts, color, keepLast = p, c, k
+        elseif getTimestampMs() - (Hud.lastErrorT or 0) > 5000 then
+            Hud.lastErrorT = getTimestampMs()
+            print("[ZedWatch] status line error: " .. tostring(p))
+        end
+    end
+    if not parts then
         if hud and hud:isVisible() then hud:setVisible(false) end
         return
     end
@@ -131,9 +165,16 @@ function Hud.refresh(ctl, player)
         hud:addToUIManager()
         Hud.instances[num] = hud
     end
-    if text ~= hud.text then
-        hud.text, hud.color = text, color
-        hud:layout()
+    hud.color = color
+    -- Re-fit when the message or this player's viewport changes (resolution, split-screen).
+    local key = table.concat(parts, " | ")
+    local vp = { left = getPlayerScreenLeft(num), top = getPlayerScreenTop(num),
+        width = getPlayerScreenWidth(num), height = getPlayerScreenHeight(num) }
+    local last = hud.viewport
+    if key ~= hud.key or not last or last.left ~= vp.left or last.top ~= vp.top
+        or last.width ~= vp.width or last.height ~= vp.height then
+        hud.key, hud.viewport = key, vp
+        hud:layout(parts, keepLast, vp)
     end
     if not hud:isVisible() then hud:setVisible(true) end
 end
