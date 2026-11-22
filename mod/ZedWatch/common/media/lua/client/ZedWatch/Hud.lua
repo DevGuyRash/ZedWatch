@@ -19,7 +19,7 @@ local GAIT_WORD = { sneak = "sneaking", walk = "walking", run = "jogging", sprin
 local TACTIC_WORD = {
     evade = "evading", hide = "slipping out of sight", lurk = "hiding", standby = "standing guard",
     window = "escaping through a window", organize = "packing bags", shelter = "sheltering inside",
-    fight = "fighting", rest = "resting", recover = "getting up", arm = "readying a weapon",
+    fight = "fighting", rest = "resting", recover = "on the ground", arm = "arming",
 }
 
 -- Relative bearing of (x, y) from the player: ahead, right, behind, left.
@@ -62,7 +62,8 @@ function Hud.parts(ctl, player)
             parts[#parts + 1] = string.format("%d pursuing, nearest %.1f tiles", pursuing, s.nearestEngaged or 0)
             if s.fastestClass then parts[#parts + 1] = Model.CLASS_NAME[s.fastestClass] end
         end
-        local kills = ctl.fight and ctl.fight.kills or 0
+        -- Kills since ZedWatch last took control, not a running total.
+        local kills = (ctl.fight.kills or 0) - (ctl.fight.killsAtEngage or 0)
         if kills > 0 then parts[#parts + 1] = kills .. " killed" end
         local hint = Hud.releaseHint(opts, player:getPlayerNum())
         if hint then parts[#parts + 1] = hint end

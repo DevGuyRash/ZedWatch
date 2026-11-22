@@ -45,6 +45,7 @@ local function clearTransient(ctl)
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.trappedT = nil, nil
+    ctl.fight.struck, ctl.fight.struckT = {}, {}
 end
 
 function Controller.engage(ctl, player, reason)
@@ -52,6 +53,7 @@ function Controller.engage(ctl, player, reason)
     if player:getVehicle() then return end
     ctl.mode, ctl.engageReason = "engaged", reason
     clearTransient(ctl)
+    ctl.fight.killsAtEngage = ctl.fight.kills or 0
     ctl.tactic = "evade"
     ctl.gaitState = Gait.newState()
     -- A key or aim already held when control is taken (fleeing, aiming in a fight) is not a

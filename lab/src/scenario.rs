@@ -61,8 +61,9 @@ pub struct Scenario {
     pub waves: Vec<(f32, Spawn)>,
     /// The run only passes with at least this many kills near the survivor.
     pub expect_kills: u32,
-    /// Items the survivor carries, created on the server: (full type, equip it).
-    pub items: Vec<(&'static str, bool)>,
+    /// Items the survivor carries, created on the server (inventories are authoritative
+    /// there): (full type, count, "equip" | "wear" | "carry").
+    pub items: Vec<(&'static str, u32, &'static str)>,
     /// The run only passes if ZedWatch used this tactic at some point.
     pub expect_tactic: Option<&'static str>,
 }
@@ -146,7 +147,12 @@ pub fn catalog() -> Vec<Scenario> {
     stealth.expect_engage = true;
     let mut heavy = base("encumbered", "Over-encumbered with a backpack while fast shamblers approach",
         FIELD, vec![s(18.0, 0.0, 4, "fast", 3.0)]);
-    heavy.setup = vec!["encumber 22"];
+    // A worn backpack with room, and seven planks (3 kg each) loose in the main inventory.
+    heavy.items = vec![("Base.Bag_Schoolbag", 1, "wear"), ("Base.Plank", 7, "carry")];
+    let mut hands = base("encumbered-no-bag", "Over-encumbered with no bag: hold the heaviest item in the free hand",
+        FIELD, vec![s(18.0, 0.0, 2, "shambler", 2.0)]);
+    hands.items = vec![("Base.Plank", 4, "carry")];
+    hands.expect_tactic = Some("organize");
     let mut tired = base("low-endurance-sprinters", "Exhausted survivor against two sprinters",
         FIELD, vec![s(22.0, 0.0, 2, "sprinter", 2.0)]);
     tired.setup = vec!["endurance 0.15"];
@@ -176,7 +182,7 @@ pub fn catalog() -> Vec<Scenario> {
     key_on.keys = vec![(3.0, "Insert", 150)];
     key_on.seconds = 12;
     key_on.expect_final_mode = Some("engaged");
-    list.extend([busy, sitting, away, stealth, heavy, tired, breach, fighting, tap, hold, key_on]);
+    list.extend([busy, sitting, away, stealth, heavy, hands, tired, breach, fighting, tap, hold, key_on]);
     list.extend(fights());
     list
 }
@@ -200,7 +206,7 @@ fn fights() -> Vec<Scenario> {
     let fight = |name, summary, at, spawns, weapon: Option<&'static str>, kills: u32, seconds: u64| {
         let mut sc = base(name, summary, at, spawns);
         if let Some(w) = weapon {
-            sc.items = vec![(w, true)];
+            sc.items = vec![(w, 1, "equip")];
         }
         sc.expect_kills = kills;
         sc.seconds = seconds;
@@ -250,6 +256,8 @@ struct Outcome {
     engaged: bool,
     engaged_after_s: Option<f32>,
     kills: u32,
+    /// Most zombies the client saw within 60 tiles at once.
+    max_seen: u32,
     min_closest: f32,
     gaits: Vec<String>,
     tactics: Vec<String>,
@@ -305,11 +313,11 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         }
         session.client(cmd)?;
     }
-    for (item, equip) in &sc.items {
-        session.server(&format!("give {item}"))?;
-        if *equip {
+    for (item, count, how) in &sc.items {
+        session.server(&format!("give {item} {count}"))?;
+        if *how != "carry" {
             std::thread::sleep(Duration::from_millis(800));
-            session.client(&format!("equip {item}"))?;
+            session.client(&format!("{how} {item}"))?;
             std::thread::sleep(Duration::from_millis(1500));
         }
     }
@@ -370,6 +378,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         out.end_endurance = field(&line, "end").and_then(|v| v.parse().ok()).unwrap_or(0.0);
         out.hits = out.hits.max(hits);
         out.kills = out.kills.max(field(&line, "kills").and_then(|v| v.parse().ok()).unwrap_or(0));
+        out.max_seen = out.max_seen.max(field(&line, "zeds").and_then(|v| v.parse().ok()).unwrap_or(0));
         out.min_closest = out.min_closest.min(closest);
         if closest < 30.0 { saw_zombies = true; }
         if mode == "engaged" && !out.engaged {
@@ -398,11 +407,16 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     if !final_ok && out.verdict.is_empty() {
         out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));
     }
+    // Kills are only required of zombies that actually reached the client.
+    let required = if sc.waves.is_empty() { sc.expect_kills.min(out.max_seen.max(out.kills)) } else { sc.expect_kills };
+    if required < sc.expect_kills {
+        println!("    note: only {} zombie(s) reached the client; {required} kill(s) required", out.max_seen);
+    }
     out.passed = if sc.expect_hands_off {
         out.verdict.is_empty() && !out.engaged
     } else {
         out.verdict.is_empty() && out.hits == 0 && !out.died && (out.engaged || !sc.expect_engage)
-            && out.kills >= sc.expect_kills
+            && out.kills >= required
     };
     if out.verdict.is_empty() && sc.expect_hands_off {
         out.verdict = if out.passed { "stayed hands-off while fighting".into() } else { "took control from a fighter".into() };
@@ -411,7 +425,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         out.verdict = if out.passed { "survived untouched".into() }
             else if out.died { "died".into() }
             else if out.hits > 0 { format!("took {} hit(s)", out.hits) }
-            else if out.kills < sc.expect_kills { format!("killed {} of the {} required", out.kills, sc.expect_kills) }
+            else if out.kills < required { format!("killed {} of the {} required", out.kills, required) }
             else { "never took control".into() };
     }
     let dump = session.client("zw dump").unwrap_or_default();
@@ -432,7 +446,11 @@ fn spawn(session: &mut Session, sp: &Spawn, angle: f32) -> Result<()> {
     let (dx, dy) = (sp.dx * angle.cos() - sp.dy * angle.sin(), sp.dx * angle.sin() + sp.dy * angle.cos());
     let crawler = sp.speed == "crawler";
     let speed = if crawler { "shambler" } else { sp.speed };
-    session.server(&format!("spawn {dx:.1} {dy:.1} {} {speed} {:.1}{}", sp.count, sp.spread, if crawler { " crawler" } else { "" }))?;
+    // One zombie per command: several created in the same server tick do not always reach
+    // the client.
+    for _ in 0..sp.count {
+        session.server(&format!("spawn {dx:.1} {dy:.1} 1 {speed} {:.1}{}", sp.spread, if crawler { " crawler" } else { "" }))?;
+    }
     Ok(())
 }
 

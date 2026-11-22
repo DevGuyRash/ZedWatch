@@ -148,6 +148,15 @@ function commands.equip(args)
     return item:getFullType()
 end
 
+-- wear <fullType>: put on a carried bag or garment with the vanilla action.
+function commands.wear(args)
+    local p = Lab.player()
+    local item = p:getInventory():getFirstTypeRecurse(args[1])
+    if not item then return "not carried" end
+    ISTimedActionQueue.add(ISWearClothing:new(p, item))
+    return item:getFullType()
+end
+
 -- Drop whatever the lab put in the survivor's hands before the server removes the items.
 function commands.unequip()
     local p = Lab.player()

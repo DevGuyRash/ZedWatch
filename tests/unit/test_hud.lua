@@ -27,3 +27,37 @@ T.case("other split-screen players are not told to use the keyboard key", functi
     T.eq(Hud.releaseHint({ holdRelease = 1.5, aimRelease = false }, 1), "hold a move key to take over", "player 2")
     T.eq(Hud.releaseHint({ holdRelease = 0, aimRelease = false }, 1), nil, "nothing to offer")
 end)
+
+local player = { getPlayerNum = function() return 0 end }
+local function fighting(kills, killsAtEngage)
+    return {
+        mode = "engaged", tactic = "fight", moving = false, opts = { holdRelease = 1.5, aimRelease = false },
+        summary = { engaged = { {}, {} }, nearestEngaged = 2.5 },
+        fight = { kills = kills, killsAtEngage = killsAtEngage },
+    }
+end
+
+T.case("fighting shows kills of this takeover, headline first and hint last", function()
+    local parts = Hud.parts(fighting(5, 2), player)
+    T.eq(parts[1], "ZedWatch: fighting", "headline")
+    T.eq(parts[#parts - 1], "3 killed", "kills since taking control")
+    T.eq(parts[#parts], "hold a move key, press INSERT to take over", "hint last")
+end)
+
+T.case("no kill part before the first kill of a takeover", function()
+    for _, part in ipairs(Hud.parts(fighting(4, 4), player)) do
+        T.truthy(not part:find("killed"), "no kills part, got '" .. part .. "'")
+    end
+    for _, part in ipairs(Hud.parts(fighting(nil, nil), player)) do
+        T.truthy(not part:find("killed"), "no kills part")
+    end
+end)
+
+T.case("a narrow strip drops the kill count before the pursuit details", function()
+    -- Full text is 107 wide; without "3 killed" (8 + separator 3) it is 96, so 100 drops
+    -- exactly the kill count.
+    local text = Hud.fit(Hud.parts(fighting(3, 0), player), true, 100, len)
+    T.truthy(not text:find("killed"), "kills dropped: " .. text)
+    T.truthy(text:find("pursuing"), "pursuit kept: " .. text)
+    T.truthy(text:find("to take over$"), "hint kept: " .. text)
+end)

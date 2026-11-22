@@ -25,7 +25,7 @@ local function log(...)
 end
 
 function Fight.newState()
-    return { stats = {}, struck = {}, swing = {}, notViable = 0 }
+    return { stats = {}, struck = {}, struckT = {}, swing = {}, notViable = 0 }
 end
 
 local function statsFor(f, name)
@@ -96,6 +96,7 @@ function Fight.strike(ctl, player, z, name, t)
     ctl.moving = false
     f.swingStart, f.swingName = t, name
     f.struck[z] = (f.struck[z] or 0) + 1
+    f.struckT[z] = t
     f.lastStrikeT = t
     f.strikeEndurance = ctl.snap and ctl.snap.me.endurance
     if ctl.opts.debug then
@@ -103,12 +104,17 @@ function Fight.strike(ctl, player, z, name, t)
     end
 end
 
--- A zombie died: if we had been hitting it, learn how many blows a kill takes.
+-- A zombie died: if we had been hitting it lately, count the kill and learn how many blows
+-- a kill takes. Zombies hit long ago (the game reuses zombie objects) do not count.
+Fight.CREDIT_SECONDS = 10
+
 function Fight.onZombieDead(ctl, zombie)
     local f = ctl.fight
     local n = f.struck[zombie]
     if not n then return end
-    f.struck[zombie] = nil
+    local recent = (f.struckT[zombie] or -1e9) > Sense.now() - Fight.CREDIT_SECONDS
+    f.struck[zombie], f.struckT[zombie] = nil, nil
+    if not recent then return end
     f.kills = (f.kills or 0) + 1
     Combat.observeKill(statsFor(f, f.swingName or "hands"), n, f.strikeEndurance)
 end

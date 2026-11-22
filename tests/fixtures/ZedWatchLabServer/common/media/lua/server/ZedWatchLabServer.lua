@@ -82,17 +82,20 @@ end
 -- Items for the survivor: inventories are server-authoritative, so lab items are created
 -- here and replicated; equipping then works through vanilla timed actions on the client.
 Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
-    "Base.Plank", "Base.HuntingKnife", "Base.Hammer" }
+    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag" }
 
-function Lab.give(fullType, condition)
+function Lab.give(fullType, count, condition)
     local p = Lab.player()
     if not p then return "no player" end
-    local item = instanceItem(fullType)
-    if not item then return "no such item" end
-    if condition then item:setCondition(condition) end
-    p:getInventory():AddItem(item)
-    sendAddItemToContainer(p:getInventory(), item)
-    return item:getFullType() .. " id=" .. item:getID()
+    local item
+    for _ = 1, count or 1 do
+        item = instanceItem(fullType)
+        if not item then return "no such item" end
+        if condition then item:setCondition(condition) end
+        p:getInventory():AddItem(item)
+        sendAddItemToContainer(p:getInventory(), item)
+    end
+    return string.format("%s x%d weight=%.1f", fullType, count or 1, p:getInventoryWeight())
 end
 
 function Lab.strip()
@@ -105,6 +108,7 @@ function Lab.strip()
             local item = items:get(i)
             if p:getPrimaryHandItem() == item then p:setPrimaryHandItem(nil) end
             if p:getSecondaryHandItem() == item then p:setSecondaryHandItem(nil) end
+            if p:isEquippedClothing(item) then p:removeWornItem(item) end
             local c = item:getContainer()
             c:Remove(item)
             sendRemoveItemFromContainer(c, item)
@@ -116,7 +120,7 @@ end
 
 local commands = {}
 
-function commands.give(a) return Lab.give(a[1], tonumber(a[2])) end
+function commands.give(a) return Lab.give(a[1], tonumber(a[2] or 1), tonumber(a[3])) end
 
 function commands.strip() return Lab.strip() end
 
