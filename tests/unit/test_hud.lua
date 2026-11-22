@@ -38,7 +38,8 @@ local function fighting(kills, killsAtEngage)
 end
 
 T.case("fighting shows kills of this takeover, headline first and hint last", function()
-    local parts = Hud.parts(fighting(5, 2), player)
+    local parts, _, keepLast = Hud.parts(fighting(5, 2), player)
+    T.eq(keepLast, true, "the hint is marked to keep")
     T.eq(parts[1], "ZedWatch: fighting", "headline")
     T.eq(parts[#parts - 1], "3 killed", "kills since taking control")
     T.eq(parts[#parts], "hold a move key, press INSERT to take over", "hint last")
@@ -54,10 +55,19 @@ T.case("no kill part before the first kill of a takeover", function()
 end)
 
 T.case("a narrow strip drops the kill count before the pursuit details", function()
-    -- Full text is 107 wide; without "3 killed" (8 + separator 3) it is 96, so 100 drops
+    -- Full text is 106 wide; without "3 killed" (8 + separator 3) it is 95, so 100 drops
     -- exactly the kill count.
     local text = Hud.fit(Hud.parts(fighting(3, 0), player), true, 100, len)
     T.truthy(not text:find("killed"), "kills dropped: " .. text)
     T.truthy(text:find("pursuing"), "pursuit kept: " .. text)
     T.truthy(text:find("to take over$"), "hint kept: " .. text)
+end)
+
+T.case("when even headline and hint overflow, the headline is cut, not the hint", function()
+    local hint = "hold a move key, press INSERT, aim to take over"
+    local text = Hud.fit({ "ZedWatch: escaping through a window", "detail", hint }, true, 60, len)
+    T.truthy(#text <= 60, "fits: " .. text)
+    T.eq(string.sub(text, -#hint), hint, "hint kept whole")
+    -- 47-wide hint + "... | " leaves 7 characters of the headline at width 60.
+    T.eq(string.sub(text, 1, 10), "ZedWatc...", "headline start kept")
 end)

@@ -54,6 +54,12 @@ Events.OnWeaponSwing.Add(function(character)
     end
 end)
 
+Events.OnHitZombie.Add(function(zombie, wielder)
+    if not (wielder and instanceof(wielder, "IsoPlayer") and wielder:isLocalPlayer()) then return end
+    local ctl = ZedWatch.controllers[wielder:getPlayerNum()]
+    if ctl then Fight.onZombieHit(ctl, zombie) end
+end)
+
 Events.OnZombieDead.Add(function(zombie)
     for _, ctl in pairs(ZedWatch.controllers) do Fight.onZombieDead(ctl, zombie) end
 end)

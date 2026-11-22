@@ -19,7 +19,7 @@ local GAIT_WORD = { sneak = "sneaking", walk = "walking", run = "jogging", sprin
 local TACTIC_WORD = {
     evade = "evading", hide = "slipping out of sight", lurk = "hiding", standby = "standing guard",
     window = "escaping through a window", organize = "packing bags", shelter = "sheltering inside",
-    fight = "fighting", rest = "resting", recover = "on the ground", arm = "arming", treat = "bandaging",
+    fight = "fighting", rest = "resting", recover = "on the ground", arm = "equipping", treat = "bandaging",
 }
 
 -- Relative bearing of (x, y) from the player: ahead, right, behind, left.
@@ -86,7 +86,8 @@ function Hud.parts(ctl, player)
 end
 
 -- Join parts, dropping details (never the headline or the release hint) until the text fits
--- `maxWidth`; as a last resort cut characters.
+-- `maxWidth`; as a last resort cut characters from the headline, so how to take control
+-- back stays readable, and only then from the hint itself.
 function Hud.fit(parts, keepLast, maxWidth, measure)
     local list = {}
     for i, p in ipairs(parts) do list[i] = p end
@@ -94,6 +95,13 @@ function Hud.fit(parts, keepLast, maxWidth, measure)
     while measure(text) > maxWidth and #list > (keepLast and 2 or 1) do
         table.remove(list, keepLast and #list - 1 or #list)
         text = table.concat(list, " | ")
+    end
+    if keepLast and #list == 2 and measure(text) > maxWidth then
+        local head, hint = list[1], list[2]
+        while #head > 4 and measure(head .. "... | " .. hint) > maxWidth do
+            head = string.sub(head, 1, #head - 1)
+        end
+        text = head .. "... | " .. hint
     end
     while measure(text) > maxWidth and #text > 4 do
         text = string.sub(text, 1, #text - 4) .. "..."

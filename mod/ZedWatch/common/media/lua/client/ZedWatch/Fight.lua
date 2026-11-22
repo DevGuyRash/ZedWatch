@@ -107,7 +107,6 @@ function Fight.strike(ctl, player, z, name, t)
     ctl.moving = false
     f.swingStart, f.swingName = t, name
     f.struck[z] = (f.struck[z] or 0) + 1
-    f.struckT[z] = t
     f.lastStrikeT = t
     f.strikeEndurance = ctl.snap and ctl.snap.me.endurance
     if ctl.opts.debug then
@@ -118,6 +117,11 @@ end
 -- A zombie died: if we had been hitting it lately, count the kill and learn how many blows
 -- a kill takes. Zombies hit long ago (the game reuses zombie objects) do not count.
 Fight.CREDIT_SECONDS = 10
+
+-- The game reports a blow that landed (OnHitZombie): only zombies actually hit count.
+function Fight.onZombieHit(ctl, zombie)
+    if ctl.fight.struck[zombie] then ctl.fight.struckT[zombie] = Sense.now() end
+end
 
 function Fight.onZombieDead(ctl, zombie)
     local f = ctl.fight
