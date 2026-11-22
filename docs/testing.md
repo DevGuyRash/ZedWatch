@@ -40,13 +40,23 @@ A scenario run writes `report.md` and `report.json` into the evidence directory 
 1. The server runs `zombie.network.GameServer -nosteam` with ZedWatch and two development-only fixture mods. The sandbox has a zero natural population, so every zombie in a scenario is placed deliberately. Infection is off, so damage, not a slow death, measures failure. The day starts at 9 AM.
 2. The client runs `MainScreenState -nosteam` on Xvfb. The client fixture joins the server, clicks through character creation through the screens' own handlers, and holds the "click to start" press for longer than one software-rendered frame.
 3. Commands travel through sequence-numbered files in each cache's `Lua/` folder. Acknowledgements are read from the game's own `console.txt` (client) and `server-console.txt` (server); redirected stdout is block-buffered and arrives late.
-4. The server fixture spawns zombies with an exact speed class relative to the player and heals the player (body damage is server-authoritative). The client fixture teleports, puts zombies on alert through the engine's own `IsoZombie:spotted`, starts stationary activities ZedWatch has never heard of, adds weight, raises the game's `OnWeaponSwing` event to look like a fighter, and respawns after a death.
+4. The server fixture spawns zombies with an exact speed class relative to the player. It heals the player and sets endurance, because body damage and endurance are server-authoritative. It also creates the lab's weapons, bags and planks, because inventories are too; the client then equips or wears them with vanilla actions. The client fixture teleports, puts zombies on alert through the engine's own `IsoZombie:spotted`, starts stationary activities ZedWatch has never heard of, adds weight, raises the game's `OnWeaponSwing` event to look like a fighter, and respawns after a death.
 5. A **hit** is a new wound or a sudden health drop while a zombie is within 2.5 tiles. Wounds with no zombie near are logged as `SCRATCH`: Build 42 injures survivors who move through trees, and the lab does not count that as zombie damage. Bleeding from earlier wounds counts as neither.
 6. Key scenarios press real keys on the private display with `xdotool` (`w` for movement, `Insert` for the ZedWatch key), so the controller's reclaim logic sees genuine input.
 
 ## Scenario suite
 
 `zw-lab scenario --list` prints the catalog. It covers open ground, town streets, starting indoors and woods, with shamblers, fast shamblers, sprinters and crawlers alone or in crowds of up to 40. It also covers zombies already three tiles away, unaware zombies that should never notice the survivor, over-encumbrance with a backpack, an exhausted survivor against sprinters, and automatic takeover while busy, sitting or away from the keyboard. Later rounds rotate every spawn pattern by a deterministic per-round angle, so each round meets a different layout.
+
+Fight scenarios give the survivor a weapon (or none) and require kills as well as survival:
+- a lone shambler with an axe, and with bare hands (shove it down, stomp it);
+- three shamblers against a baseball bat;
+- two fast shamblers against an axe;
+- crawlers against a crowbar.
+
+Wave scenarios last five minutes, in a field, at a house, in the woods and in town. Ten reinforcement waves of three zombies arrive from a new side every 25 seconds, alternating shamblers and fast shamblers. `rest-recovers` starts exhausted with nothing near and requires the survivor to sit down and recover. `encumbered-no-bag` requires holding the heaviest loose item in a free hand.
+
+A fight only requires kills of zombies that actually reached the client. Several zombies created in the same server tick do not always replicate, so the lab spawns one zombie per command.
 
 A run passes only if the survivor takes no zombie damage, does not die, and ZedWatch actually took control. A survival run in which no zombie ever came within 30 tiles counts as a lab error, not a pass. Three runs check control handover instead: a brief movement tap must leave ZedWatch in control, a held movement key must hand control back, and the ZedWatch key must take control. One run checks the opposite of survival: while the player is fighting, ZedWatch must not take control at all.
 

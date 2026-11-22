@@ -266,6 +266,38 @@ function Fight.opportunity(ctl, player, snap, s, t)
     return true
 end
 
+-- "Clear the area": with nothing chasing and endurance to spare, walk up to a lone idle
+-- zombie (no other within 8 tiles of it) so it is dealt with on our terms. Returns true
+-- while hunting.
+Fight.HUNT_RADIUS = 15
+
+function Fight.hunt(ctl, player, snap, s, t)
+    if (ctl.opts.combatLevel or 0) < Combat.CLEAR or #s.engaged > 0 then return false end
+    local me = snap.me
+    if (me.endurance or 1) < Combat.REST_ENDURANCE or me.down then return false end
+    if Sense.weaponProfile(player, player:getPrimaryHandItem()).unarmed and me.canStomp == false then return false end
+    local target
+    for _, z in ipairs(s.idle) do
+        if not z.down and z.dist < Fight.HUNT_RADIUS and (not target or z.dist < target.dist) then
+            local alone = true
+            for _, o in ipairs(s.all) do
+                if o ~= z and not o.down and Planner.dist(o.x, o.y, z.x, z.y) < 8 then alone = false; break end
+            end
+            if alone then target = z end
+        end
+    end
+    if not target then return false end
+    ctl.tactic = "fight"
+    ctl.gait = "walk"
+    Motor.standUp(player)
+    if not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, target.x, target.y) > 1.5 or ctl.motor.status ~= "working" then
+        ctl.goal = { x = target.x, y = target.y, z = me.z, why = "clearing a lone zombie" }
+        Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, 2.0)
+        ctl.moving = true
+    end
+    return true
+end
+
 -- Sit down to recover when nothing is close; stand when rested. Returns true while resting.
 function Fight.rest(ctl, player, snap, s, t)
     local me = snap.me

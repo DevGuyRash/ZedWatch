@@ -235,6 +235,11 @@ fn fights() -> Vec<Scenario> {
         wave("waves-forest", "Five minutes of zombies from every side in the woods, with a bat", FOREST, "Base.BaseballBat", 5),
         wave("waves-town", "Five minutes of zombies from every side in town, with a crowbar", TOWN, "Base.Crowbar", 5),
     ]);
+    let mut clear = fight("clear-lone-idle", "Clear the area: walk up to an unaware lone shambler and kill it", FIELD,
+        vec![s(10.0, 3.0, 1, "shambler", 0.0)], Some("Base.Axe"), 1, 70);
+    clear.aggro = false;
+    clear.options.push(("combatLevel", "3"));
+    list.push(clear);
     let mut rest = base("rest-recovers", "Exhausted after a fight with nothing near: sit down and recover", FIELD,
         vec![s(24.0, 0.0, 1, "shambler", 0.0)]);
     rest.setup = vec!["endurance 0.2"];

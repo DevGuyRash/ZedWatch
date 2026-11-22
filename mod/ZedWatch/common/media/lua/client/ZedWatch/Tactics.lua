@@ -585,6 +585,8 @@ function Tactics.decide(ctl, player, snap, s, t)
         end
         -- A wall climb is pending and climbing is refused while sprinting.
         if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
+    elseif s.level == Threat.AWARE and Fight.hunt(ctl, player, snap, s, t) then
+        -- hunting a lone zombie (clear-the-area setting)
     elseif s.level == Threat.AWARE and exposedTo(s, snap) then
         ctl.tactic = "hide"
         ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
