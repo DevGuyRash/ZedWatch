@@ -73,7 +73,7 @@ local function needsReplan(ctl, t)
     local status = ctl.motor.status
     if status == "failed" and ctl.goal then
         ctl.badGoals = ctl.badGoals or {}
-        table.insert(ctl.badGoals, { x = ctl.goal.x, y = ctl.goal.y, until_ = t + Tactics.BAD_GOAL_SECONDS })
+        table.insert(ctl.badGoals, { x = ctl.goal.x, y = ctl.goal.y, until_ = t + Tactics.BAD_GOAL_SECONDS, failed = true })
     end
     return not ctl.goal or status ~= "working" or t - (ctl.lastPlanT or -1e9) >= Tactics.PLAN_INTERVAL
 end
@@ -416,9 +416,11 @@ local function stuck(ctl, snap, t)
         ctl.progress = { x = me.x, y = me.y, t = t }
         return false
     end
+    -- An unstick manoeuvre gets time to work before it can be judged stuck again.
+    if t < (ctl.unstickGraceT or -1) then return false end
     local failures = 0
     for _, g in ipairs(ctl.badGoals or {}) do
-        if g.until_ > t + Tactics.BAD_GOAL_SECONDS - 4 then failures = failures + 1 end
+        if g.failed and g.until_ > t + Tactics.BAD_GOAL_SECONDS - 4 then failures = failures + 1 end
     end
     return t - p.t >= Tactics.STUCK_SECONDS or failures >= 2
 end
@@ -455,13 +457,17 @@ function Tactics.unstick(ctl, player, snap, s, t)
         if o.score > 0 and player:hopFence(dir, true) then
             stopMoving(ctl, player)
             player:hopFence(dir, false)
+            ctl.unstickGraceT = t + 2.5
             log("vaulting a fence to get unstuck (" .. o.dir .. ")")
             ctl.progress = nil
             return true
         end
-        if o.score > -0.05 and player:canClimbOverWall(dir) then
+        local opposite = ctl.lastClimb and ctl.lastClimb.t > t - 10 and o.dx == -ctl.lastClimb.dx and o.dy == -ctl.lastClimb.dy
+        if o.score > 0.02 and not opposite and player:canClimbOverWall(dir) then
             stopMoving(ctl, player)
             player:climbOverWall(dir)
+            ctl.lastClimb = { dx = o.dx, dy = o.dy, t = t }
+            ctl.unstickGraceT = t + 2.5
             log("climbing over a wall to get unstuck (" .. o.dir .. ")")
             ctl.progress = nil
             return true
@@ -472,6 +478,7 @@ function Tactics.unstick(ctl, player, snap, s, t)
         local x, y = snap.me.x + o.dx * 2, snap.me.y + o.dy * 2
         if world:walkable(x, y, snap.me.z) and Motor.lineClear(snap.me.x, snap.me.y, x, y, snap.me.z) then
             go(ctl, player, { x = x, y = y, z = snap.me.z, why = "unsticking" }, t)
+            ctl.unstickGraceT = t + 2.5
             ctl.progress = nil
             return true
         end

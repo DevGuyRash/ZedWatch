@@ -239,7 +239,8 @@ function commands.encumber(args)
     local kg = tonumber(args[1] or 20)
     if not p:getClothingItem_Back() then
         local bag = inv:AddItem("Base.Bag_Schoolbag")
-        if bag then p:setWornItem(bag:getBodyLocation(), bag) end
+        -- Containers are worn at canBeEquipped() (for example "Back"), as ISWearClothing does.
+        if bag then p:setWornItem(bag:canBeEquipped(), bag) end
     end
     local added = 0
     while added < kg do
@@ -247,7 +248,8 @@ function commands.encumber(args)
         if not item then break end
         added = added + item:getActualWeight()
     end
-    return string.format("weight=%.1f/%d", p:getInventoryWeight(), p:getMaxWeight())
+    local back = p:getClothingItem_Back()
+    return string.format("weight=%.1f/%d back=%s", p:getInventoryWeight(), p:getMaxWeight(), tostring(back and back:getFullType()))
 end
 
 -- Remove zombies the client still knows about near the player (server removal can leave
