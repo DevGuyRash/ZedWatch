@@ -212,11 +212,14 @@ function commands.sit()
     return "sitting"
 end
 
+-- Standing and idle. A survivor left sitting (ZedWatch rests between fights) stands up the
+-- vanilla way; only clearing the flag would leave it in the get-up animation when the next
+-- scenario starts.
 function commands.idle()
     local p = Lab.player()
     ISTimedActionQueue.clear(p)
-    if p:isSitOnGround() then p:setSitOnGround(false) end
-    return "idle"
+    if p:isSitOnGround() or p:isSittingOnFurniture() then p:setVariable("forceGetUp", true) end
+    return "idle sitting=" .. tostring(p:isSitOnGround())
 end
 
 function commands.activity()

@@ -304,6 +304,9 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let mut saw_zombies = false;
     session.client("zw reset")?;
     session.client("idle")?;
+    // Give a seated survivor time to finish standing up.
+    std::thread::sleep(Duration::from_secs(3));
+    session.client("idle")?;
     session.client("unencumber")?;
     session.client("unequip")?;
     session.server("strip")?;
