@@ -32,6 +32,10 @@ Other settings cover the hold time for taking control back, whether aiming hands
 
 ZedWatch protects you from zombies only. Hunger, thirst, illness, fire, falls, other players and animals are outside its scope. It does not drive vehicles. It cannot open locked doors without keys or move through barricades. Native path finding, sandbox rules and server settings still apply. A survivor can be cornered with no route out, for example when trapped in a closed room by a horde. ZedWatch then takes the least bad option, but it cannot make an impossible situation safe.
 
+## For other mods
+
+`ZedWatch.status(player)` returns `{ mode, tactic, gait, level, engaged, reason, activity }`. `ZedWatch.labCommand(player, { "on" })`, `{ "off" }` and `{ "dump" }` take control, give it back and describe the current decision. `{ "opt", key, value }` overrides one setting for the session; the test lab uses this.
+
 ## Develop
 
 The mod lives in `mod/ZedWatch` and the Rust lab in `lab/`. See [design](docs/design.md) for the architecture and [testing](docs/testing.md) for the headless multiplayer lab and scenario suite.
