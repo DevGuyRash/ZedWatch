@@ -238,6 +238,11 @@ end
 function Tactics.hideSpot(ctl, snap, s)
     local me = snap.me
     local world = Sense.world()
+    -- Line of sight is checked from the nearest pursuers only; each check is a Java call.
+    local watchers = {}
+    for _, z in ipairs(s.engaged) do watchers[#watchers + 1] = z end
+    table.sort(watchers, function(a, b) return a.dist < b.dist end)
+    for i = #watchers, 13, -1 do watchers[i] = nil end
     local best, bestScore
     for dy = -8, 8, 2 do
         for dx = -8, 8, 2 do
@@ -245,7 +250,7 @@ function Tactics.hideSpot(ctl, snap, s)
             local sq = Sense.squareAt(x, y, me.z)
             if sq and sq:getBuilding() == me.building and world:walkable(x, y, me.z) then
                 local seen, nearest = 0, 1e9
-                for _, z in ipairs(s.engaged) do
+                for _, z in ipairs(watchers) do
                     local d = Planner.dist(z.x, z.y, x, y)
                     if d < nearest then nearest = d end
                     if d < 25 and world:losClear(z.x, z.y, x, y, me.z) then seen = seen + 1 end

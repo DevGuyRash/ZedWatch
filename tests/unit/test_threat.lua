@@ -64,3 +64,11 @@ T.case("far sprinter sets the pace over a near shambler", function()
     T.eq(s.fastestClass, Model.SPRINTER, "fastest class")
     T.near(s.pursuitSpeed, 4.1, 1e-6, "pursuit speed")
 end)
+
+T.case("planning considers only the nearest zombies of a huge horde", function()
+    local zeds = {}
+    for i = 1, 150 do zeds[#zeds + 1] = T.zed(i, 5 + i * 0.2, 0, Model.SHAMBLER, {}) end
+    local s = assess(zeds)
+    T.eq(#s.all, Threat.MAX_CONSIDERED, "considered")
+    T.truthy(s.all[#s.all].dist <= 5 + Threat.MAX_CONSIDERED * 0.2 + 1e-6, "kept the nearest")
+end)

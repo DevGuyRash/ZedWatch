@@ -18,6 +18,7 @@ Threat.LEVEL_NAME = { [0] = "calm", "aware", "threat", "danger", "critical" }
 Threat.ENGAGE_MEMORY = 25      -- seconds a pursuer stays engaged without fresh evidence
 Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area "aware"
 Threat.RELEVANT_RADIUS = 40    -- zombies beyond this are ignored entirely
+Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (big hordes)
 
 function Threat.newMemory()
     return { engagedUntil = {}, lastSeen = nil, lastSeenT = -1e9 }
@@ -94,6 +95,12 @@ function Threat.assess(snap, model, memory)
                 s.idle[#s.idle + 1] = z
             end
         end
+    end
+    -- Route and crowd scoring cost grows with every zombie; beyond the nearest few dozen the
+    -- far ones change nothing a plan would do differently.
+    if #s.all > Threat.MAX_CONSIDERED then
+        table.sort(s.all, function(a, b) return a.dist < b.dist end)
+        for i = #s.all, Threat.MAX_CONSIDERED + 1, -1 do s.all[i] = nil end
     end
     if s.seen then
         memory.lastSeen = { x = me.x, y = me.y, z = me.z }

@@ -114,6 +114,9 @@ pub fn catalog() -> Vec<Scenario> {
             FIELD, vec![s(3.0, 0.0, 1, "fast", 0.0), s(-2.0, 2.5, 1, "fast", 0.0), s(0.0, -3.0, 1, "fast", 0.0)]),
         base("sprinter-close", "A sprinter six tiles away",
             FIELD, vec![s(6.0, 0.0, 1, "sprinter", 0.0)]),
+        base("horde-massive", "A 120-zombie horde in four groups around the survivor",
+            FIELD, vec![s(16.0, 0.0, 30, "shambler", 6.0), s(-16.0, 0.0, 30, "shambler", 6.0),
+                s(0.0, 18.0, 30, "fast", 6.0), s(0.0, -20.0, 30, "shambler", 6.0)]),
         base("crawlers-and-shamblers", "Crawlers underfoot with shamblers behind",
             FIELD, vec![s(4.0, 2.0, 3, "crawler", 1.0), s(10.0, -4.0, 5, "shambler", 3.0)]),
     ];
