@@ -333,10 +333,24 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     }
     std::thread::sleep(Duration::from_secs(2));
     let angle = rotation(sc.name, round);
-    for sp in &sc.spawns {
-        spawn(session, sp, angle)?;
+    // Zombies the server creates do not always reach the client. Check the client's count
+    // and recreate the group (up to three times) when part of it never arrived.
+    let expected: u32 = sc.spawns.iter().map(|sp| sp.count).sum();
+    for attempt in 0..3 {
+        for sp in &sc.spawns {
+            spawn(session, sp, angle)?;
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+        let seen: u32 = session.client("lua return #ZWLab.zombiesNear(45)")?
+            .rsplit(' ').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if expected == 0 || seen * 10 >= expected * 9 || attempt == 2 {
+            break;
+        }
+        println!("    note: the client saw {seen} of {expected} zombies; spawning again");
+        session.server("clear 60")?;
+        session.client("cleanup 60")?;
+        std::thread::sleep(Duration::from_millis(1000));
     }
-    std::thread::sleep(Duration::from_millis(1500));
     if sc.aggro {
         session.client("aggro 45")?;
     }

@@ -54,6 +54,7 @@ Combat.FEET = 0.55              -- the game stomps only within 0.6 tiles
 Combat.FLOOR_BONUS = 5          -- weapon blows on a downed zombie deal at least 5x damage
 Combat.REST_ENDURANCE = 0.75    -- below this the game halves melee damage: rest when safe
 Combat.MIN_FIGHT_ENDURANCE = 0.3
+Combat.QUEUE_RADIUS = 25        -- pursuers this close count in the "can we win" queue test
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1).
 function Combat.damageFactor(endurance)
@@ -159,7 +160,7 @@ function Combat.viable(s, me, prof, level, cornered, learned)
     local sprinters, near = 0, {}
     for _, z in ipairs(threats) do
         if z.class == Model.SPRINTER then sprinters = sprinters + 1 end
-        if z.dist < 15 then near[#near + 1] = z end
+        if z.dist < Combat.QUEUE_RADIUS then near[#near + 1] = z end
     end
     -- More than one sprinter at once overwhelms any melee weapon.
     if sprinters > 1 then return false, "several sprinters" end
