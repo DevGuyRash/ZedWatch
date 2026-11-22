@@ -128,6 +128,98 @@ end
 
 function commands.resetHits() Lab.hits = 0; return "0" end
 
+Lab.deaths = Lab.deaths or 0
+
+-- Make zombies within `radius` notice the player through the engine's own spotting logic
+-- (the worst case: every zombie is already hunting us).
+function commands.aggro(args)
+    local p = Lab.player()
+    local n = 0
+    for _, z in ipairs(Lab.zombiesNear(tonumber(args[1] or 40))) do
+        z:spotted(p, true)
+        n = n + 1
+    end
+    return n
+end
+
+-- A generic stationary timed action that ZedWatch knows nothing about (stands in for tree
+-- chopping, crafting, gardening or a modded activity).
+ZWLabBusyAction = ISBaseTimedAction:derive("ZWLabBusyAction")
+function ZWLabBusyAction:isValid() return true end
+function ZWLabBusyAction:update() self.character:setMetabolicTarget(Metabolics.HeavyWork) end
+function ZWLabBusyAction:start() self:setActionAnim("Loot") end
+function ZWLabBusyAction:perform() ISBaseTimedAction.perform(self) end
+function ZWLabBusyAction:new(character, ticks)
+    local o = ISBaseTimedAction.new(self, character)
+    o.maxTime = ticks
+    o.stopOnWalk = false
+    o.stopOnRun = false
+    return o
+end
+
+function commands.busy(args)
+    local p = Lab.player()
+    ISTimedActionQueue.clear(p)
+    ISTimedActionQueue.add(ZWLabBusyAction:new(p, tonumber(args[1] or 100000)))
+    return "busy"
+end
+
+function commands.sit()
+    local p = Lab.player()
+    ISTimedActionQueue.clear(p)
+    ISTimedActionQueue.add(ISSitOnGround:new(p))
+    return "sitting"
+end
+
+function commands.idle()
+    local p = Lab.player()
+    ISTimedActionQueue.clear(p)
+    if p:isSitOnGround() then p:setSitOnGround(false) end
+    return "idle"
+end
+
+function commands.activity()
+    local p = Lab.player()
+    local q = ISTimedActionQueue.getTimedActionQueue(p).queue
+    return string.format("sit=%s action=%s", tostring(p:isSitOnGround()), tostring(q[1] and q[1].Type))
+end
+
+function commands.endurance(args)
+    Lab.player():getStats():set(CharacterStat.ENDURANCE, tonumber(args[1]))
+    return args[1]
+end
+
+-- Carry `kg` of loose items plus a worn backpack, to exercise encumbrance handling.
+function commands.encumber(args)
+    local p = Lab.player()
+    local inv = p:getInventory()
+    local kg = tonumber(args[1] or 20)
+    if not p:getClothingItem_Back() then
+        local bag = inv:AddItem("Base.Bag_Schoolbag")
+        if bag then p:setWornItem(bag:getBodyLocation(), bag) end
+    end
+    local added = 0
+    while added < kg do
+        local item = inv:AddItem("Base.Plank")
+        if not item then break end
+        added = added + item:getActualWeight()
+    end
+    return string.format("weight=%.1f/%d", p:getInventoryWeight(), p:getMaxWeight())
+end
+
+-- Remove zombies the client still knows about near the player (server removal can leave
+-- stale copies on the owning client).
+function commands.cleanup(args)
+    local p = Lab.player()
+    local n = 0
+    for _, z in ipairs(Lab.zombiesNear(tonumber(args[1] or 120))) do
+        z:removeFromWorld()
+        z:removeFromSquare()
+        n = n + 1
+    end
+    return n
+end
+
 function commands.zw(args)
     if not (ZedWatch and ZedWatch.labCommand) then return "ZedWatch missing" end
     return tostring(ZedWatch.labCommand(Lab.player(), args))
@@ -140,6 +232,18 @@ function commands.lua(_, rest)
     if not ok then return "error: " .. tostring(result) end
     return tostring(result)
 end
+
+-- Run a Lua file from the cache's Lua folder (probes written by the lab).
+function Lab.runFile(name)
+    local lines = readLines(name)
+    if not lines then return "missing " .. name end
+    local chunk, err = loadstring(table.concat(lines, "\n"))
+    if not chunk then return "compile error: " .. tostring(err) end
+    local ok, result = pcall(chunk)
+    return tostring(ok) .. " " .. tostring(result)
+end
+
+function commands.run(args) return Lab.runFile(args[1]) end
 
 local function execute(line)
     local seq, verb, rest = line:match("^(%d+)%s+(%S+)%s*(.*)$")
@@ -161,30 +265,68 @@ Events.OnPlayerUpdate.Add(function(player)
         ready = true
         say("READY", Lab.status())
     end
+    Lab.trackHealth(player)
     local now = getTimestampMs()
-    if now >= (Lab.nextPoll or 0) then
-        Lab.nextPoll = now + 100
-        local lines = readLines("zwlab-client-cmd.txt")
-        if lines and lines[1] then execute(lines[1]) end
-    end
     if Lab.telemetry and now >= Lab.nextTelemetry then
         Lab.nextTelemetry = now + 500
         say("T", now, Lab.status())
     end
 end)
 
-Events.OnPlayerGetDamage.Add(function(character, damageType, damage)
-    if character ~= getSpecificPlayer(0) then return end
-    if damageType == "ZOMBIE" or damageType == "Zombie" or tostring(damageType):upper():find("ZOMBIE") then
+-- Damage is measured from body health: in multiplayer the damage events are not raised on
+-- the client, but the replicated health and wound counts are authoritative for scoring.
+function Lab.trackHealth(p)
+    local body = p:getBodyDamage()
+    local hp = body:getOverallBodyHealth()
+    local wounds = body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
+    if Lab.lastHp and (hp < Lab.lastHp - 0.5 or wounds > (Lab.lastWounds or 0)) then
         Lab.hits = Lab.hits + 1
+        say("DAMAGE", string.format("hp=%.1f->%.1f wounds=%d->%d", Lab.lastHp, hp, Lab.lastWounds or 0, wounds), Lab.status())
     end
-    say("DAMAGE", tostring(damageType), string.format("%.2f", damage or 0))
-end)
+    Lab.lastHp, Lab.lastWounds = hp, wounds
+end
 
 Events.OnBeingHitByZombie.Add(function(character)
     if character == getSpecificPlayer(0) then say("ZOMBIEHIT", Lab.status()) end
 end)
 
 Events.OnPlayerDeath.Add(function(player)
-    if player == getSpecificPlayer(0) then say("DEATH", Lab.status()) end
+    if player == getSpecificPlayer(0) then
+        Lab.deaths = Lab.deaths + 1
+        Lab.respawnAt = getTimestampMs() + 3000
+        say("DEATH", Lab.status())
+    end
 end)
+
+-- Commands are polled from OnTick so they still run while the player is dead.
+Events.OnTick.Add(function()
+    if not ready then return end
+    local now = getTimestampMs()
+    if now < (Lab.nextPoll or 0) then return end
+    Lab.nextPoll = now + 100
+    local lines = readLines("zwlab-client-cmd.txt")
+    if lines and lines[1] then execute(lines[1]) end
+end)
+
+-- After a death, continue with a new random character so a run of scenarios can go on.
+Events.OnTick.Add(function()
+    if not Lab.respawnAt or getTimestampMs() < Lab.respawnAt then return end
+    local post = ISPostDeathUI.instance[0]
+    if post and post:isVisible() then post:onRespawn() end
+    local creation = CoopCharacterCreation.instance
+    if creation then
+        if CoopMapSpawnSelect.instance and not CoopMapSpawnSelect.instance.selectedRegion
+            and CoopMapSpawnSelect.instance.useDefaultSpawnRegion then
+            CoopMapSpawnSelect.instance:useDefaultSpawnRegion()
+        end
+        creation:accept()
+    end
+    local p = getSpecificPlayer(0)
+    if p and not p:isDead() then
+        Lab.respawnAt = nil
+        Lab.lastHp, Lab.lastWounds = nil, nil
+        say("RESPAWNED", Lab.status())
+    end
+end)
+
+if getCore().setOptionShowSurvivalGuide then getCore():setOptionShowSurvivalGuide(false) end

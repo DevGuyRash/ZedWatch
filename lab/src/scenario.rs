@@ -1,17 +1,292 @@
-//! Scenario catalog and runner (filled in once the probe establishes the game boundary).
+//! Scenario catalog and runner. Each scenario places the survivor somewhere real, stages
+//! zombies through the server fixture, starts ZedWatch the way a player would (manually or by
+//! leaving the survivor busy, seated or idle) and scores the run: any zombie damage or death
+//! fails it. Results are written incrementally to report.json and report.md.
 
-use anyhow::Result;
+use crate::session::Session;
+use anyhow::{Context, Result};
+use serde::Serialize;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+pub enum Start {
+    /// The player presses the ZedWatch key.
+    Manual,
+    /// The survivor is in a long stationary action ZedWatch has never heard of.
+    Busy,
+    /// The survivor sits on the ground.
+    Sitting,
+    /// Nobody touches the keyboard; ZedWatch should notice the player is away.
+    Away,
+}
+
+#[derive(Clone, Copy)]
+pub struct Spawn {
+    pub dx: f32,
+    pub dy: f32,
+    pub count: u32,
+    pub speed: &'static str,
+    pub spread: f32,
+}
+
+const fn s(dx: f32, dy: f32, count: u32, speed: &'static str, spread: f32) -> Spawn {
+    Spawn { dx, dy, count, speed, spread }
+}
 
 pub struct Scenario {
     pub name: &'static str,
     pub summary: &'static str,
+    pub place: (f32, f32),
+    pub spawns: Vec<Spawn>,
+    /// Make every zombie notice the survivor immediately (worst case).
+    pub aggro: bool,
+    pub start: Start,
+    pub seconds: u64,
+    /// Extra fixture setup commands run before zombies appear.
+    pub setup: Vec<&'static str>,
+    /// ZedWatch option overrides as (key, value).
+    pub options: Vec<(&'static str, &'static str)>,
+    /// The scenario only counts if ZedWatch actually took control.
+    pub expect_engage: bool,
+}
+
+/// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
+pub mod place {
+    pub const FIELD: (f32, f32) = (10700.5, 10652.5);
+    pub const TOWN: (f32, f32) = (10721.5, 10600.5);
+    pub const FOREST: (f32, f32) = (10560.5, 10440.5);
+    pub const INDOOR: (f32, f32) = (10721.5, 10630.5);
+}
+
+fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<Spawn>) -> Scenario {
+    Scenario {
+        name, summary, place: at, spawns, aggro: true, start: Start::Manual, seconds: 70,
+        setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
+    }
 }
 
 pub fn catalog() -> Vec<Scenario> {
-    Vec::new()
+    use place::*;
+    let ring = |r: f32, n: u32, speed: &'static str| -> Vec<Spawn> {
+        (0..n)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / n as f32;
+                s(a.cos() * r, a.sin() * r, 1, speed, 1.0)
+            })
+            .collect()
+    };
+    let mut list = vec![
+        base("field-shamblers", "Six shamblers closing in on open ground: walking should do",
+            FIELD, vec![s(13.0, 0.0, 3, "shambler", 2.0), s(-12.0, 4.0, 3, "shambler", 2.0)]),
+        base("field-fast-ring", "Eight fast shamblers in a ring at 10 tiles",
+            FIELD, ring(10.0, 8, "fast")),
+        base("field-sprinter", "One sprinter charging from 20 tiles",
+            FIELD, vec![s(20.0, 0.0, 1, "sprinter", 0.0)]),
+        base("field-sprinter-pack", "Three sprinters from one side",
+            FIELD, vec![s(18.0, 2.0, 3, "sprinter", 2.0)]),
+        base("horde-surround", "A loose ring of 30 shamblers and fast shamblers, 8-14 tiles out",
+            FIELD, [ring(9.0, 10, "shambler"), ring(13.0, 12, "shambler"), ring(11.0, 8, "fast")].concat()),
+        base("horde-center", "Dropped inside a 40-zombie crowd",
+            FIELD, vec![s(8.0, 8.0, 10, "shambler", 4.0), s(-9.0, 6.0, 10, "shambler", 4.0),
+                s(-7.0, -9.0, 10, "shambler", 4.0), s(9.0, -8.0, 10, "fast", 4.0)]),
+        base("horde-with-sprinters", "Twenty-five shamblers with two sprinters mixed in",
+            FIELD, vec![s(12.0, 0.0, 12, "shambler", 5.0), s(-12.0, 0.0, 13, "shambler", 5.0),
+                s(0.0, 16.0, 2, "sprinter", 2.0)]),
+        base("town-mixed", "Town street: ten fast and fifteen shamblers among houses",
+            TOWN, vec![s(10.0, 5.0, 10, "fast", 4.0), s(-10.0, -6.0, 15, "shambler", 5.0)]),
+        base("indoor-start", "Inside a house with twelve fast shamblers gathering outside",
+            INDOOR, vec![s(12.0, 0.0, 6, "fast", 3.0), s(-12.0, 3.0, 6, "fast", 3.0)]),
+        base("forest-few", "In the woods with four fast shamblers",
+            FOREST, vec![s(10.0, 2.0, 2, "fast", 2.0), s(-9.0, -4.0, 2, "fast", 2.0)]),
+        base("forest-horde", "In the woods with a twenty-zombie mixed group",
+            FOREST, vec![s(11.0, 0.0, 10, "shambler", 4.0), s(-10.0, 5.0, 8, "fast", 4.0),
+                s(0.0, -14.0, 2, "fast", 2.0)]),
+        base("close-emergency", "Three fast shamblers already three tiles away",
+            FIELD, vec![s(3.0, 0.0, 1, "fast", 0.0), s(-2.0, 2.5, 1, "fast", 0.0), s(0.0, -3.0, 1, "fast", 0.0)]),
+        base("sprinter-close", "A sprinter six tiles away",
+            FIELD, vec![s(6.0, 0.0, 1, "sprinter", 0.0)]),
+        base("crawlers-and-shamblers", "Crawlers underfoot with shamblers behind",
+            FIELD, vec![s(4.0, 2.0, 3, "crawler", 1.0), s(10.0, -4.0, 5, "shambler", 3.0)]),
+    ];
+    let mut busy = base("busy-autotrigger", "Busy with a long unknown task when fast shamblers approach",
+        FIELD, vec![s(18.0, 0.0, 2, "fast", 2.0), s(-16.0, 6.0, 2, "fast", 2.0)]);
+    busy.start = Start::Busy;
+    let mut sitting = base("sitting-autotrigger", "Sitting on the ground when a mixed group approaches",
+        FIELD, vec![s(16.0, 4.0, 3, "shambler", 2.0), s(-15.0, -2.0, 1, "fast", 1.0)]);
+    sitting.start = Start::Sitting;
+    let mut away = base("away-autotrigger", "Nobody at the keyboard while fast shamblers approach",
+        FIELD, vec![s(16.0, -5.0, 3, "fast", 2.0)]);
+    away.start = Start::Away;
+    away.options = vec![("afkSeconds", "5")];
+    let mut stealth = base("stealth-unaware", "Unaware zombies wander nearby: slip away without being noticed",
+        FIELD, vec![s(9.0, 3.0, 3, "fast", 2.0), s(-10.0, -2.0, 3, "shambler", 2.0)]);
+    stealth.aggro = false;
+    stealth.expect_engage = true;
+    let mut heavy = base("encumbered", "Over-encumbered with a backpack while fast shamblers approach",
+        FIELD, vec![s(18.0, 0.0, 4, "fast", 3.0)]);
+    heavy.setup = vec!["encumber 22"];
+    let mut tired = base("low-endurance-sprinters", "Exhausted survivor against two sprinters",
+        FIELD, vec![s(22.0, 0.0, 2, "sprinter", 2.0)]);
+    tired.setup = vec!["endurance 0.15"];
+    list.extend([busy, sitting, away, stealth, heavy, tired]);
+    list
 }
 
-pub fn run(_game: &Path, _evidence: &Path, _fixtures: &[PathBuf], _scenarios: &[Scenario], _rounds: u32) -> Result<()> {
-    anyhow::bail!("scenario runner not implemented yet")
+#[derive(Serialize, Default, Clone)]
+struct Outcome {
+    scenario: String,
+    round: u32,
+    passed: bool,
+    verdict: String,
+    hits: u32,
+    died: bool,
+    engaged: bool,
+    engaged_after_s: Option<f32>,
+    min_closest: f32,
+    gaits: Vec<String>,
+    tactics: Vec<String>,
+    end_endurance: f32,
+    samples: u32,
+}
+
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!(" {key}=");
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    Some(rest.split_whitespace().next().unwrap_or(""))
+}
+
+/// Deterministic pseudo-random angle per (scenario, round) so rounds differ but reproduce.
+fn rotation(name: &str, round: u32) -> f32 {
+    let mut h: u64 = 1469598103934665603;
+    for b in name.bytes().chain(round.to_le_bytes()) {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    if round <= 1 { 0.0 } else { (h % 3600) as f32 / 3600.0 * std::f32::consts::TAU }
+}
+
+fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> {
+    let mut out = Outcome { scenario: sc.name.into(), round, min_closest: 999.0, ..Default::default() };
+    session.client("zw reset")?;
+    session.client("idle")?;
+    session.client(&format!("tp {} {} 0", sc.place.0, sc.place.1))?;
+    std::thread::sleep(Duration::from_secs(3));
+    session.server("clear 150")?;
+    session.client("cleanup 150")?;
+    session.client("heal")?;
+    session.client("endurance 1")?;
+    for (k, v) in &sc.options {
+        session.client(&format!("zw opt {k} {v}"))?;
+    }
+    for cmd in &sc.setup {
+        session.client(cmd)?;
+    }
+    match sc.start {
+        Start::Busy => { session.client("busy")?; }
+        Start::Sitting => { session.client("sit")?; }
+        _ => {}
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let angle = rotation(sc.name, round);
+    for sp in &sc.spawns {
+        let (dx, dy) = (sp.dx * angle.cos() - sp.dy * angle.sin(), sp.dx * angle.sin() + sp.dy * angle.cos());
+        let crawler = sp.speed == "crawler";
+        let speed = if crawler { "shambler" } else { sp.speed };
+        session.server(&format!("spawn {dx:.1} {dy:.1} {} {speed} {:.1}{}", sp.count, sp.spread, if crawler { " crawler" } else { "" }))?;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    if sc.aggro {
+        session.client("aggro 45")?;
+    }
+    if matches!(sc.start, Start::Manual) {
+        session.client("zw on")?;
+    }
+    session.client("resetHits")?;
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(sc.seconds);
+    let mut last_status = String::new();
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1500));
+        let line = match session.client("status") {
+            Ok(line) => line,
+            Err(e) => { out.verdict = format!("lab error: {e}"); break; }
+        };
+        out.samples += 1;
+        let hits: u32 = field(&line, "hits").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let dead = field(&line, "dead") == Some("true");
+        let closest: f32 = field(&line, "closest").and_then(|v| v.parse().ok()).unwrap_or(999.0);
+        let mode = field(&line, "zw").unwrap_or("");
+        let gait = field(&line, "gait").unwrap_or("").to_string();
+        let tactic = field(&line, "tactic").unwrap_or("").to_string();
+        out.end_endurance = field(&line, "end").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        out.hits = out.hits.max(hits);
+        out.min_closest = out.min_closest.min(closest);
+        if mode == "engaged" && !out.engaged {
+            out.engaged = true;
+            out.engaged_after_s = Some(started.elapsed().as_secs_f32());
+        }
+        if mode == "engaged" {
+            if !out.gaits.contains(&gait) { out.gaits.push(gait); }
+            if !out.tactics.contains(&tactic) { out.tactics.push(tactic); }
+        }
+        last_status = line;
+        if dead { out.died = true; break; }
+    }
+    out.passed = out.verdict.is_empty() && out.hits == 0 && !out.died && (out.engaged || !sc.expect_engage);
+    if out.verdict.is_empty() {
+        out.verdict = if out.passed { "survived untouched".into() }
+            else if out.died { "died".into() }
+            else if out.hits > 0 { format!("took {} hit(s)", out.hits) }
+            else { "never took control".into() };
+    }
+    let dump = session.client("zw dump").unwrap_or_default();
+    println!("  {} round {}: {} | {}\n    {}", sc.name, round, out.verdict, last_status.split("ok status ").last().unwrap_or(""),
+        dump.split("ok zw ").last().unwrap_or(""));
+    session.client("zw reset").ok();
+    session.server("clear 150").ok();
+    session.client("cleanup 150").ok();
+    if out.died {
+        session.wait_client("[ZWLAB] RESPAWNED", Duration::from_secs(120)).context("respawn after death")?;
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    Ok(out)
+}
+
+fn write_report(dir: &Path, outcomes: &[Outcome]) -> Result<()> {
+    std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(outcomes)? + "\n")?;
+    let passed = outcomes.iter().filter(|o| o.passed).count();
+    let mut md = format!("# ZedWatch scenario report\n\n{passed}/{} runs survived without zombie damage.\n\n", outcomes.len());
+    md.push_str("| Scenario | Round | Result | Hits | Closest | Took control after | Gaits | Tactics | End endurance |\n");
+    md.push_str("|---|---|---|---|---|---|---|---|---|\n");
+    for o in outcomes {
+        let _ = writeln!(md, "| {} | {} | {} {} | {} | {:.1} | {} | {} | {} | {:.2} |", o.scenario, o.round,
+            if o.passed { "PASS" } else { "FAIL" }, o.verdict, o.hits, o.min_closest,
+            o.engaged_after_s.map(|s| format!("{s:.1}s")).unwrap_or_else(|| "-".into()),
+            o.gaits.join(", "), o.tactics.join(", "), o.end_endurance);
+    }
+    std::fs::write(dir.join("report.md"), md)?;
+    Ok(())
+}
+
+pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scenario], rounds: u32) -> Result<()> {
+    let mut session = Session::start(game, evidence, fixtures)?;
+    session.wait_ready(Duration::from_secs(900))?;
+    session.server("lua SandboxOptions.instance:getOptionByName(\"Zombies\"):setValue(4); return 1").ok();
+    let mut outcomes = Vec::new();
+    for round in 1..=rounds {
+        for sc in scenarios {
+            println!("scenario {} (round {round}): {}", sc.name, sc.summary);
+            let outcome = run_one(&mut session, sc, round).unwrap_or_else(|e| Outcome {
+                scenario: sc.name.into(), round, verdict: format!("lab error: {e:#}"), ..Default::default()
+            });
+            outcomes.push(outcome);
+            write_report(&session.dir, &outcomes)?;
+        }
+    }
+    let passed = outcomes.iter().filter(|o| o.passed).count();
+    println!("{passed}/{} runs survived without zombie damage; report: {}", outcomes.len(), session.dir.join("report.md").display());
+    Ok(())
 }

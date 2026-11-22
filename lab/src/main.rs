@@ -79,7 +79,7 @@ fn fixtures() -> Vec<PathBuf> {
 
 fn send(evidence: &std::path::Path, side: Side, line: &str) -> Result<String> {
     let (file, log, prefix) = match side {
-        Side::Client => (evidence.join("client-cache/Lua/zwlab-client-cmd.txt"), evidence.join("client.log"), "[ZWLAB] ACK"),
+        Side::Client => (evidence.join("client-cache/Lua/zwlab-client-cmd.txt"), evidence.join("client-cache/console.txt"), "[ZWLAB] ACK"),
         Side::Server => (evidence.join("server-cache/Lua/zwlab-server-cmd.txt"), evidence.join("server.log"), "[ZWLAB-S] ACK"),
     };
     let start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);

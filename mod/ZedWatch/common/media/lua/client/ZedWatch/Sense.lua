@@ -1,0 +1,203 @@
+-- ZedWatch perception: the only module that reads the game world. It turns live objects into
+-- the plain tables the pure modules (Threat, Gait, Planner, Trigger) consume, and implements
+-- the Planner's `world` interface over the client's loaded cell.
+
+local Model = require "ZedWatch/Model"
+local Threat = require "ZedWatch/Threat"
+
+local Sense = {}
+
+local function now() return getTimestampMs() / 1000 end
+Sense.now = now
+
+local function squareAt(x, y, z)
+    return getCell():getGridSquare(math.floor(x), math.floor(y), z)
+end
+Sense.squareAt = squareAt
+
+local function isWater(sq)
+    local props = sq:getProperties()
+    return props ~= nil and props:has(IsoFlagType.water)
+end
+
+-- World view with a short-lived cache: the planner asks about the same squares many times
+-- per plan, and each answer costs a Java call.
+function Sense.world()
+    local w = { walk = {}, cov = {}, ind = {} }
+    local cell = getCell()
+    local blocked = LosUtil.TestResults.Blocked
+    local closedDoor = LosUtil.TestResults.ClearThroughClosedDoor
+
+    local function key(x, y, z) return math.floor(x) .. "," .. math.floor(y) .. "," .. z end
+
+    function w:walkable(x, y, z)
+        local k = key(x, y, z)
+        local v = self.walk[k]
+        if v == nil then
+            local sq = squareAt(x, y, z)
+            v = sq ~= nil and sq:isFree(false) and not isWater(sq)
+            self.walk[k] = v
+        end
+        return v
+    end
+
+    function w:cover(x, y, z)
+        local k = key(x, y, z)
+        local v = self.cov[k]
+        if v == nil then
+            local sq = squareAt(x, y, z)
+            v = 0
+            if sq then
+                if sq:HasTree() then v = 1 elseif sq:hasBush() then v = 0.45 end
+            end
+            self.cov[k] = v
+        end
+        return v
+    end
+
+    function w:indoors(x, y, z)
+        local k = key(x, y, z)
+        local v = self.ind[k]
+        if v == nil then
+            local sq = squareAt(x, y, z)
+            v = sq ~= nil and sq:getBuilding() ~= nil
+            self.ind[k] = v
+        end
+        return v
+    end
+
+    function w:losClear(x0, y0, x1, y1, z)
+        local r = LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z, false)
+        return r ~= blocked and r ~= closedDoor
+    end
+
+    return w
+end
+
+-- Zombie speed class from the replicated walk type, using the game's own classifier.
+function Sense.zombieClass(z)
+    if z:isCrawling() or z:isFakeDead() then return Model.CRAWLER end
+    local walk = z:getWalkType()
+    if walk then return IsoZombie.getSpeedTypeFromWalkType(walk) end
+    local st = z:getSpeedType()
+    if st >= 1 and st <= 3 then return st end
+    return Model.FAST
+end
+
+local function isDown(z)
+    return z:isOnFloor() or z:isKnockedDown() or z:isDead()
+end
+
+-- What the player is doing, detected generically: any timed action that is not movement is
+-- "busy", any seat is "sitting"; no mod or action names are involved.
+function Sense.activity(player, ctl, t)
+    if player:getVehicle() then return "vehicle" end
+    if player:isAsleep() then return "asleep" end
+    if player:isAiming() or (t - (ctl.lastAttackT or -1e9)) < 3 then return "fighting" end
+    if player:pressedMovement(false) then return "moving" end
+    if (t - (ctl.lastInputT or t)) >= (ctl.opts.afkSeconds or 60) then return "afk" end
+    if player:isSitOnGround() or player:isSittingOnFurniture() then return "sitting" end
+    local queue = ISTimedActionQueue.getTimedActionQueue(player)
+    local current = queue and queue.queue and queue.queue[1]
+    if current and not current.zedwatch and current.Type ~= "ISWalkToTimedAction"
+        and current.Type ~= "ISPathFindAction" then
+        return "busy"
+    end
+    if player:isPlayerMoving() then return "moving" end
+    return "idle"
+end
+
+-- Snapshot: player state plus every relevant zombie with velocity from the previous sample.
+function Sense.snapshot(player, ctl)
+    local t = now()
+    local stats = player:getStats()
+    local me = {
+        x = player:getX(), y = player:getY(), z = math.floor(player:getZ()),
+        endurance = stats:get(CharacterStat.ENDURANCE),
+        weight = player:getInventoryWeight(), maxWeight = player:getMaxWeight(),
+        canSprint = not player:isMoodleCantSprint() and player:isAllowSprint(),
+        canRun = player:isAllowRun(),
+        sneaking = player:isSneaking(),
+        indoors = player:getCurrentBuilding() ~= nil,
+    }
+    local prev = ctl.prevZeds or {}
+    local nextPrev = {}
+    local zeds = {}
+    local list = getCell():getZombieList()
+    local cell = getCell()
+    local blocked = LosUtil.TestResults.Blocked
+    for i = 0, list:size() - 1 do
+        local z = list:get(i)
+        local zx, zy = z:getX(), z:getY()
+        local dx, dy = zx - me.x, zy - me.y
+        local d = math.sqrt(dx * dx + dy * dy)
+        if d <= Threat.RELEVANT_RADIUS and not z:isDead() then
+            local zz = math.floor(z:getZ())
+            local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z) }
+            local p = prev[z]
+            if p and t > p.t then
+                local dt = t - p.t
+                entry.vx, entry.vy = (zx - p.x) / dt, (zy - p.y) / dt
+                if d > 0.01 then entry.approach = -(entry.vx * dx + entry.vy * dy) / d end
+            end
+            nextPrev[z] = { x = zx, y = zy, t = t }
+            entry.targetsMe = z:getTarget() == player
+            if entry.targetsMe and zz == me.z and d < 30 then
+                local r = LosUtil.lineClear(cell, math.floor(zx), math.floor(zy), zz, math.floor(me.x), math.floor(me.y), me.z, false)
+                entry.sees = r ~= blocked
+            end
+            -- Learn the real pursuit speed of each class from zombies actively closing in.
+            if entry.targetsMe and entry.approach and entry.approach > 0.2 and not entry.down then
+                ctl.model:observeZombie(entry.class, math.sqrt(entry.vx * entry.vx + entry.vy * entry.vy))
+            end
+            zeds[#zeds + 1] = entry
+        end
+    end
+    ctl.prevZeds = nextPrev
+    return { t = t, me = me, zeds = zeds }
+end
+
+-- Building entries near the player: doors and windows between an outside square and a
+-- building square. Used as planner points of interest and as targets for securing.
+function Sense.entries(player, radius)
+    local out = {}
+    local px, py, pz = math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ())
+    local seen = {}
+    for dy = -radius, radius do
+        for dx = -radius, radius do
+            local sq = getCell():getGridSquare(px + dx, py + dy, pz)
+            if sq and sq:getBuilding() then
+                for _, dir in ipairs({ IsoDirections.N, IsoDirections.S, IsoDirections.E, IsoDirections.W }) do
+                    local other = sq:getAdjacentSquare(dir)
+                    if other and not other:getBuilding() then
+                        local door = sq:getDoorTo(other)
+                        local window = not door and sq:getWindowTo(other) or nil
+                        local obj = door or window
+                        if obj and not seen[obj] then
+                            seen[obj] = true
+                            out[#out + 1] = {
+                                kind = door and "door" or "window", obj = obj,
+                                x = sq:getX() + 0.5, y = sq:getY() + 0.5, z = pz,
+                                outX = other:getX() + 0.5, outY = other:getY() + 0.5,
+                                building = sq:getBuilding(), entry = true,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- The open door (if any) on the edge we just crossed between two squares.
+function Sense.doorBetween(a, b)
+    if not a or not b or a == b then return nil end
+    local door = a:getDoorTo(b)
+    if door and (instanceof(door, "IsoDoor") or (instanceof(door, "IsoThumpable") and door:isDoor())) then
+        return door
+    end
+    return nil
+end
+
+return Sense

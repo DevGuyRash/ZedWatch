@@ -18,7 +18,7 @@ pub const SERVER_FIXTURE: &str = "ZedWatchLabServer";
 
 /// Sandbox for scenarios: no natural population (scenarios place every zombie), no infection
 /// so a scenario failure is measured as damage instead of ending the character, daylight start.
-const SANDBOX: &str = "SandboxVars = { VERSION = 6, Zombies = 6, StartTime = 2, StarterKit = false,\n\
+const SANDBOX: &str = "SandboxVars = { VERSION = 6, Zombies = 4, StartTime = 2, StarterKit = false,\n\
   ZombieLore = { Speed = 2, Transmission = 4, Mortality = 7, Reanimate = 1 },\n\
   ZombieConfig = { PopulationMultiplier = 0.0, PopulationStartMultiplier = 0.0,\n\
     PopulationPeakMultiplier = 0.0, RespawnHours = 0.0, RedistributeHours = 0.0 } }\n";
@@ -182,7 +182,8 @@ impl Session {
             server_stdin,
             display,
             client: None,
-            client_log: dir.join("client.log"),
+            // The game's own console.txt is flushed per line; redirected stdout is block-buffered.
+            client_log: dir.join("client-cache/console.txt"),
             server_log,
             client_seq: 0,
             server_seq: 0,
@@ -201,7 +202,7 @@ impl Session {
             client_cache.join("options.ini"),
             format!(
                 "version=8\nwidth=1280\nheight=900\nfullScreen=false\nborderless=false\ntutorialDone=true\n\
-                 doneNewSaveFolder=true\nshowFirstTimeSneakTutorial=false\nshowFirstTimeSearchTutorial=false\n{}",
+                 doneNewSaveFolder=true\nshowFirstTimeSneakTutorial=false\nshowFirstTimeSearchTutorial=false\nshowSurvivalGuide=false\n{}",
                 accepted_terms()?
             ),
         )?;
@@ -214,8 +215,8 @@ impl Session {
             .arg(format!("-cachedir={}", client_cache.display()))
             .args(["-nosteam", "-nosound", "-novoip", "-modfolders", "mods"])
             .env("DISPLAY", &display_name)
-            .stdout(File::create(&session.client_log)?)
-            .stderr(Stdio::from(File::options().append(true).open(&session.client_log)?))
+            .stdout(File::create(dir.join("client.log"))?)
+            .stderr(Stdio::from(File::options().append(true).open(dir.join("client.log"))?))
             .spawn()
             .context("start client")?;
         let state = State {
@@ -292,18 +293,6 @@ impl Session {
         let line = self.wait_log(&log, &mut offset, needle, timeout)?;
         self.client_offset = offset;
         Ok(line)
-    }
-
-    /// All client lines after the cursor; advances the cursor.
-    pub fn drain_client(&mut self) -> Result<Vec<String>> {
-        let mut file = File::open(&self.client_log)?;
-        file.seek(SeekFrom::Start(self.client_offset))?;
-        let mut text = String::new();
-        let read = file.read_to_string(&mut text)?;
-        let complete = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let _ = read;
-        self.client_offset += complete as u64;
-        Ok(text[..complete].lines().map(str::to_string).collect())
     }
 
     fn wait_log(&mut self, log: &Path, offset: &mut u64, needle: &str, timeout: Duration) -> Result<String> {

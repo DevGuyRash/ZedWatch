@@ -1,0 +1,60 @@
+local T = require "helper"
+local Model = require "ZedWatch/Model"
+local Threat = require "ZedWatch/Threat"
+
+local function assess(zeds, memory, t)
+    return Threat.assess({ t = t or 0, me = { x = 0, y = 0, z = 0 }, zeds = zeds }, Model.new(), memory or Threat.newMemory())
+end
+
+T.case("targeting zombie is engaged and timed", function()
+    -- fast shambler 5.05 tiles away: (5.05 - 1.05) / 1.3 = 3.077 s -> danger (< 4.5 s)
+    local s = assess({ T.zed(1, 5.05, 0, Model.FAST, { targetsMe = true }) })
+    T.eq(#s.engaged, 1, "engaged")
+    T.near(s.minTtc, 4 / 1.3, 1e-3, "ttc")
+    T.eq(s.level, Threat.DANGER, "level")
+end)
+
+T.case("approaching zombie counts as a pursuer", function()
+    local s = assess({ T.zed(1, 10, 0, Model.SHAMBLER, { approach = 0.5 }) })
+    T.eq(#s.engaged, 1, "engaged")
+    T.eq(s.level, Threat.THREAT, "level")
+end)
+
+T.case("idle nearby zombie makes the area aware only", function()
+    local s = assess({ T.zed(1, 10, 0, Model.FAST, { approach = 0 }) })
+    T.eq(#s.engaged, 0, "engaged")
+    T.eq(s.level, Threat.AWARE, "level")
+end)
+
+T.case("adjacent zombie is critical", function()
+    local s = assess({ T.zed(1, 1.2, 0, Model.SHAMBLER, {}) })
+    T.eq(s.level, Threat.CRITICAL, "level")
+end)
+
+T.case("knocked down zombie is not a pursuer", function()
+    local s = assess({ T.zed(1, 3, 0, Model.FAST, { targetsMe = true, down = true }) })
+    T.eq(#s.engaged, 0, "engaged")
+end)
+
+T.case("pursuit is remembered after losing sight", function()
+    local memory = Threat.newMemory()
+    assess({ T.zed("a", 12, 0, Model.FAST, { targetsMe = true, sees = true }) }, memory, 0)
+    local later = assess({ T.zed("a", 10, 0, Model.FAST, {}) }, memory, Threat.ENGAGE_MEMORY - 1)
+    T.eq(#later.engaged, 1, "still engaged before memory expires")
+    T.truthy(later.lastSeen ~= nil, "last seen position kept")
+    local expired = assess({ T.zed("a", 10, 0, Model.FAST, {}) }, memory, Threat.ENGAGE_MEMORY + 1)
+    T.eq(#expired.engaged, 0, "forgotten after memory expires")
+end)
+
+T.case("four sides blocked covers most of the circle", function()
+    -- Each zombie blocks +-35 degrees: 4 * 70 = 280 of 360 degrees -> 0.778
+    local zeds = { T.zed(1, 3, 0, 2, {}), T.zed(2, -3, 0, 2, {}), T.zed(3, 0, 3, 2, {}), T.zed(4, 0, -3, 2, {}) }
+    T.near(Threat.coverage({ x = 0, y = 0 }, zeds, 6), 280 / 360, 0.01, "coverage")
+end)
+
+T.case("far sprinter sets the pace over a near shambler", function()
+    -- shambler ttc (4-1.05)/0.6 = 4.9 s; sprinter ttc (30-1.05)/4.1 = 7.1 s < 20 s, so relevant
+    local s = assess({ T.zed(1, 4, 0, Model.SHAMBLER, { targetsMe = true }), T.zed(2, 30, 0, Model.SPRINTER, { targetsMe = true }) })
+    T.eq(s.fastestClass, Model.SPRINTER, "fastest class")
+    T.near(s.pursuitSpeed, 4.1, 1e-6, "pursuit speed")
+end)

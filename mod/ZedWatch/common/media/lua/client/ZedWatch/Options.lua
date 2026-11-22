@@ -1,0 +1,101 @@
+-- ZedWatch settings: the single place every user-facing option is declared (Build 42
+-- ModOptions, shown under Options > Mods > ZedWatch). Other modules read `Options.values()`.
+
+require "PZAPI/ModOptions"
+local Trigger = require "ZedWatch/Trigger"
+
+local Options = {}
+
+local settings = PZAPI.ModOptions:getOptions("ZedWatch")
+if not settings then
+    settings = PZAPI.ModOptions:create("ZedWatch", "ZedWatch")
+end
+
+local function get(id) return settings:getOption(id) end
+
+local function tick(id, label, default, help)
+    return get(id) or settings:addTickBox(id, label, default, help)
+end
+
+local function slider(id, label, lo, hi, step, default, help)
+    return get(id) or settings:addSlider(id, label, lo, hi, step, default, help)
+end
+
+if not get("toggleKey") then
+    settings:addDescription("ZedWatch keeps you alive around zombies. It steps in automatically when you are stuck in a stationary task, asleep or away, and you can switch it on yourself with the key below. It keeps control until you take it back on purpose: press the key again, or hold a movement key.")
+end
+
+local toggleKey = get("toggleKey") or settings:addKeyBind("toggleKey", "Take control / give control back",
+    Keyboard.KEY_INSERT, "Press once to let ZedWatch take over right now. Press again to take control back.")
+
+local auto = get("autoLevel")
+if not auto then
+    auto = settings:addComboBox("autoLevel", "Automatic takeover",
+        "When ZedWatch may take control without being asked. It never takes over while you drive.")
+    for _, label in ipairs(Trigger.LEVELS) do auto:addItem(label, label == Trigger.LEVELS[3]) end
+end
+
+local holdRelease = slider("holdRelease", "Hold movement to take control back (seconds)", 0, 5, 0.25, 1.5,
+    "Holding a movement key this long gives control back. Brief or accidental key presses are ignored. 0 disables taking control back by moving; use the key instead.")
+local aimRelease = tick("aimRelease", "Aiming gives control back", true,
+    "Holding the aim button for a moment hands control back so you can fight.")
+local fightTakeover = tick("fightTakeover", "Pull me out when overwhelmed in a fight", false,
+    "While you fight, ZedWatch only warns. With this on, it takes over if you are nearly surrounded and exhausted or swarmed.")
+local assist = tick("assist", "Threat warnings while you play", true,
+    "Show where pursuers are, what is behind you and the safest direction, without taking control.")
+local hud = tick("hud", "Show the ZedWatch status line", true, "A short status line at the top of the screen.")
+local allowSprint = tick("allowSprint", "Allow sprinting", true,
+    "ZedWatch sprints only when walking or jogging cannot keep a safe gap.")
+local minSprint = slider("minSprintEndurance", "Keep this much endurance before sprinting (%)", 0, 80, 5, 25,
+    "Below this, ZedWatch sprints only when jogging would let a zombie reach you within two seconds.")
+local allowSneak = tick("allowSneak", "Sneak when unseen", true,
+    "Sneak past zombies that have not noticed you, when no pursuer is close enough for the slower pace to matter.")
+local closeDoors = tick("closeDoors", "Close and lock doors behind me", true,
+    "Close doors between you and pursuers, and lock them from inside when hiding in a building.")
+local windows = tick("windows", "Use windows as exits", true,
+    "Open, or if necessary break, a window to escape. Broken glass is cleared first when there is time.")
+local glassEmergency = tick("glassEmergency", "Climb through broken glass in emergencies", true,
+    "When a zombie is about to reach you, climb through a broken window without clearing the glass (risk of cuts).")
+local organize = tick("organize", "Move loose items into my bags when over-encumbered", true,
+    "When it is safe, move items you are not holding or wearing into worn bags to reduce encumbrance.")
+local afk = slider("afkSeconds", "Treat me as away after (seconds without input)", 15, 600, 15, 60,
+    "After this long without keyboard or mouse input you count as away from the keyboard.")
+
+local function num(option, default)
+    return tonumber(option:getValue()) or default
+end
+
+-- Values set by code (other mods, the test lab) take precedence over the menu.
+Options.overrides = {}
+
+function Options.values()
+    local level = 2
+    local selected = auto:getValue()
+    if type(selected) == "number" then level = selected - 1 end
+    Options._values = {
+        autoLevel = math.max(0, math.min(3, level)),
+        holdRelease = num(holdRelease, 1.5),
+        aimRelease = aimRelease:getValue() == true,
+        fightTakeover = fightTakeover:getValue() == true,
+        assist = assist:getValue() == true,
+        hud = hud:getValue() == true,
+        allowSprint = allowSprint:getValue() == true,
+        minSprintEndurance = num(minSprint, 25) / 100,
+        allowSneak = allowSneak:getValue() == true,
+        closeDoors = closeDoors:getValue() == true,
+        windows = windows:getValue() == true,
+        glassEmergency = glassEmergency:getValue() == true,
+        organize = organize:getValue() == true,
+        afkSeconds = num(afk, 60),
+        reclaimCooldown = 20,
+    }
+    local values = Options._values
+    for k, v in pairs(Options.overrides) do values[k] = v end
+    return values
+end
+
+function Options.toggleKey()
+    return toggleKey:getValue()
+end
+
+return Options

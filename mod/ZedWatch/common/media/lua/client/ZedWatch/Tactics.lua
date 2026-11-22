@@ -1,0 +1,301 @@
+-- ZedWatch tactics: what to do once in control.
+--   evade    pursuers exist: pick the best escape destination and the slowest safe gait
+--   hide     zombies nearby have not noticed us but could see us: slip out of their sight
+--   lurk     zombies nearby cannot see us: stay still and low
+--   standby  nothing around: hold position; tidy the inventory if over-encumbered
+--   window   a window is the best way out: approach, open or break, clear glass, climb
+-- Tactics.decide is called from the controller's think step.
+
+local Model = require "ZedWatch/Model"
+local Threat = require "ZedWatch/Threat"
+local Gait = require "ZedWatch/Gait"
+local Planner = require "ZedWatch/Planner"
+local Sense = require "ZedWatch/Sense"
+local Motor = require "ZedWatch/Motor"
+
+local Tactics = {}
+
+Tactics.PLAN_INTERVAL = 0.6
+Tactics.ENTRY_INTERVAL = 2.0
+Tactics.BAD_GOAL_SECONDS = 8
+-- Seconds each window step takes (measured in the lab; vanilla durations vary with traits).
+Tactics.WINDOW_TIME = { open = 1.2, smash = 1.6, glass = 3.5, climb = 2.2 }
+
+local function log(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+    print("[ZedWatch] " .. table.concat(parts, " "))
+end
+
+function Tactics.entries(ctl, player, t)
+    if t - (ctl.entriesT or -1e9) >= Tactics.ENTRY_INTERVAL then
+        ctl.entries = Sense.entries(player, 14)
+        ctl.entriesT = t
+    end
+    return ctl.entries
+end
+
+-- Candidates near recently failed goals are skipped so a blocked route is not retried at once.
+local function avoidList(ctl, t)
+    local keep = {}
+    for _, g in ipairs(ctl.badGoals or {}) do
+        if g.until_ > t then keep[#keep + 1] = g end
+    end
+    ctl.badGoals = keep
+    return keep
+end
+
+function Tactics.plan(ctl, player, snap, s, t, wantHide)
+    local best, list = Planner.plan({
+        me = snap.me, summary = s, world = Sense.world(), pois = Tactics.entries(ctl, player, t),
+        current = ctl.goal, mySpeed = ctl.model:playerSpeed(ctl.gait), wantHide = wantHide,
+        avoid = avoidList(ctl, t),
+    })
+    ctl.lastPlanT = t
+    return best, list
+end
+
+local function go(ctl, player, goal, t)
+    ctl.goal = goal
+    ctl.planWhy = goal.why
+    Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t)
+    ctl.moving = true
+end
+
+local function stopMoving(ctl, player)
+    if ctl.moving or ctl.motor.status == "working" then Motor.stop(ctl.motor, player) end
+    ctl.moving, ctl.goal = false, nil
+end
+
+local function needsReplan(ctl, t)
+    local status = ctl.motor.status
+    if status == "failed" and ctl.goal then
+        ctl.badGoals = ctl.badGoals or {}
+        table.insert(ctl.badGoals, { x = ctl.goal.x, y = ctl.goal.y, until_ = t + Tactics.BAD_GOAL_SECONDS })
+    end
+    return not ctl.goal or status ~= "working" or t - (ctl.lastPlanT or -1e9) >= Tactics.PLAN_INTERVAL
+end
+
+-- Window escape -----------------------------------------------------------------------------
+
+-- Earliest time any non-downed zombie could reach (x, y).
+local function arrival(s, x, y)
+    local best = 1e9
+    for _, z in ipairs(s.all) do
+        if not z.down then
+            local delay = z.engaged and 0 or 1.2
+            local tz = delay + math.max(0, Planner.dist(z.x, z.y, x, y) - Model.REACH) / math.max(z.speed, 0.05)
+            if tz < best then best = tz end
+        end
+    end
+    return best
+end
+
+-- Steps needed to get through `window`, given how much time we have.
+local function windowSteps(window, budget, emergencyOk)
+    local T = Tactics.WINDOW_TIME
+    local steps, time = {}, 0
+    if window:isBarricaded() then return nil end
+    if window:isSmashed() or window:isDestroyed() then
+        if not window:isGlassRemoved() and not window:isDestroyed() then
+            if budget >= time + T.glass + T.climb then
+                steps[#steps + 1] = "glass"; time = time + T.glass
+            elseif not emergencyOk then
+                return nil
+            end
+        end
+    elseif window:IsOpen() then
+        -- nothing to do before climbing
+    elseif not window:isLocked() and not window:isPermaLocked() then
+        steps[#steps + 1] = "open"; time = time + T.open
+    else
+        steps[#steps + 1] = "smash"; time = time + T.smash
+        if budget >= time + T.glass + T.climb then
+            steps[#steps + 1] = "glass"; time = time + T.glass
+        elseif not emergencyOk then
+            return nil
+        end
+    end
+    steps[#steps + 1] = "climb"; time = time + T.climb
+    return steps, time
+end
+
+-- Choose a window whose far side is safer than anything reachable on foot.
+function Tactics.windowEscape(ctl, player, snap, s, t)
+    local me = snap.me
+    local mySpeed = ctl.model:playerSpeed("run")
+    local best, bestScore
+    for _, e in ipairs(Tactics.entries(ctl, player, t)) do
+        if e.kind == "window" then
+            local nearX, nearY, farX, farY = e.outX, e.outY, e.x, e.y
+            if me.indoors then nearX, nearY, farX, farY = e.x, e.y, e.outX, e.outY end
+            local walk = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed
+            local budget = arrival(s, nearX, nearY) - walk - 0.8
+            local steps, time = windowSteps(e.obj, budget, ctl.opts.glassEmergency and s.level >= Threat.CRITICAL)
+            if steps and walk < 8 and budget >= time then
+                local farArrival = arrival(s, farX, farY)
+                local score = farArrival - (walk + time) - walk * 0.3
+                if score > 1.5 and (not bestScore or score > bestScore) then
+                    best, bestScore = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } }, score
+                end
+            end
+        end
+    end
+    if not best then return false end
+    ctl.window = { plan = best, stage = "approach", started = t }
+    ctl.tactic = "window"
+    Motor.goTo(ctl.motor, player, best.near.x, best.near.y, me.z, t)
+    ctl.moving = true
+    log("window escape:", table.concat(best.steps, ","), string.format("margin %.1fs", bestScore))
+    return true
+end
+
+local function queueWindowSteps(ctl, player, plan)
+    local window = plan.entry.obj
+    local last
+    for _, step in ipairs(plan.steps) do
+        local action
+        if step == "open" then action = ISOpenCloseWindow:new(player, window)
+        elseif step == "smash" then action = ISSmashWindow:new(player, window)
+        elseif step == "glass" then action = ISRemoveBrokenGlass:new(player, window)
+        elseif step == "climb" then action = ISClimbThroughWindow:new(player, window, 0)
+        end
+        action.zedwatch = true
+        ISTimedActionQueue.add(action)
+        last = action
+    end
+    ctl.motor.action = { action = last, label = "window" }
+end
+
+-- Advance a window escape. Returns true while the window plan owns the turn.
+function Tactics.windowStep(ctl, player, snap, s, t)
+    local w = ctl.window
+    if not w then return false end
+    if t - w.started > 20 then ctl.window = nil; return false end
+    if w.stage == "approach" then
+        local status = ctl.motor.status
+        if status == "failed" then ctl.window = nil; return false end
+        if Planner.dist(snap.me.x, snap.me.y, w.plan.near.x, w.plan.near.y) < 1.3 or status == "arrived" then
+            Motor.stop(ctl.motor, player)
+            ctl.moving = false
+            queueWindowSteps(ctl, player, w.plan)
+            w.stage = "acting"
+        end
+        return true
+    end
+    if w.stage == "acting" then
+        if Motor.actionBusy(ctl.motor, player) then return true end
+        ctl.window = nil
+        log("window escape done")
+        return false
+    end
+    return false
+end
+
+-- Inventory ---------------------------------------------------------------------------------
+
+local function wornBags(player)
+    local bags = {}
+    local worn = player:getWornItems()
+    for i = 0, worn:size() - 1 do
+        local item = worn:getItemByIndex(i)
+        if item and instanceof(item, "InventoryContainer") then bags[#bags + 1] = item:getInventory() end
+    end
+    return bags
+end
+
+-- Move loose, unequipped items into worn bags (heaviest first) using vanilla transfers.
+function Tactics.organize(ctl, player, t)
+    if not ctl.opts.organize or t < (ctl.organizeRetryT or 0) then return false end
+    if player:getInventoryWeight() <= player:getMaxWeight() then return false end
+    ctl.organizeRetryT = t + 30
+    local bags = wornBags(player)
+    if #bags == 0 then return false end
+    local inv = player:getInventory()
+    local loose = {}
+    local items = inv:getItems()
+    for i = 0, items:size() - 1 do
+        local item = items:get(i)
+        if not player:isEquipped(item) and not player:isEquippedClothing(item) and not player:isAttachedItem(item)
+            and not item:isFavorite() and item:getUnequippedWeight() >= 0.1 then
+            loose[#loose + 1] = item
+        end
+    end
+    table.sort(loose, function(a, b) return a:getUnequippedWeight() > b:getUnequippedWeight() end)
+    local last
+    for _, item in ipairs(loose) do
+        for _, bag in ipairs(bags) do
+            if bag:hasRoomFor(player, item) then
+                local action = ISInventoryTransferAction:new(player, item, inv, bag)
+                action.zedwatch = true
+                ISTimedActionQueue.add(action)
+                last = action
+                break
+            end
+        end
+    end
+    if not last then return false end
+    ctl.motor.action = { action = last, label = "organize" }
+    ctl.tactic = "organize"
+    log("moving loose items into bags")
+    return true
+end
+
+-- Decision -----------------------------------------------------------------------------------
+
+local function exposedTo(s, snap)
+    local world = Sense.world()
+    for _, z in ipairs(s.idle) do
+        if z.dist < 12 and not z.down and world:losClear(z.x, z.y, snap.me.x, snap.me.y, snap.me.z) then
+            return true
+        end
+    end
+    return false
+end
+
+function Tactics.decide(ctl, player, snap, s, t)
+    -- Our own timed actions (window, inventory) own the turn while they run.
+    if Motor.actionBusy(ctl.motor, player) then
+        if ctl.tactic == "organize" and s.level >= Threat.THREAT then
+            Motor.cancelAction(ctl.motor, player)
+        elseif ctl.window then
+            Tactics.windowStep(ctl, player, snap, s, t)
+            return
+        else
+            return
+        end
+    end
+    if ctl.window and Tactics.windowStep(ctl, player, snap, s, t) then return end
+
+    if s.level >= Threat.THREAT then
+        ctl.tactic = "evade"
+        local wantSneak = ctl.opts.allowSneak and not s.seen and s.sinceSeen > 3 and s.nearestEngaged > 12
+        ctl.gait = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)
+        if needsReplan(ctl, t) then
+            local best = Tactics.plan(ctl, player, snap, s, t, false)
+            if best then
+                local trapped = best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75
+                if trapped and ctl.opts.windows and Tactics.windowEscape(ctl, player, snap, s, t) then return end
+                go(ctl, player, best, t)
+            end
+        end
+    elseif s.level == Threat.AWARE and exposedTo(s, snap) then
+        ctl.tactic = "hide"
+        ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
+        if needsReplan(ctl, t) then
+            local best = Tactics.plan(ctl, player, snap, s, t, true)
+            if best then go(ctl, player, best, t) end
+        end
+    elseif s.level == Threat.AWARE then
+        ctl.tactic = "lurk"
+        stopMoving(ctl, player)
+        ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
+    else
+        ctl.tactic = "standby"
+        stopMoving(ctl, player)
+        ctl.holdGait = "walk"
+        Tactics.organize(ctl, player, t)
+    end
+end
+
+return Tactics

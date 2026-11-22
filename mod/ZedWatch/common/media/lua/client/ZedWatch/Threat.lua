@@ -1,0 +1,114 @@
+-- ZedWatch threat assessment. Pure Lua over snapshot tables produced by Sense.
+--
+-- A zombie snapshot entry: { id, x, y, z, vx, vy, class, dist, approach, targetsMe, sees, down }
+--   approach  = velocity component toward the player (tiles/s, positive = closing)
+--   targetsMe = the game reports the player as its target
+--   sees      = line of sight from the zombie to the player is clear
+--   down      = knocked down / on the floor and not an immediate threat
+-- Engagement is remembered: zombies walk to where they last saw the player, so a pursuer
+-- that loses sight of us is still a pursuer for a while.
+
+local Model = require "ZedWatch/Model"
+
+local Threat = {}
+
+Threat.CALM, Threat.AWARE, Threat.THREAT, Threat.DANGER, Threat.CRITICAL = 0, 1, 2, 3, 4
+Threat.LEVEL_NAME = { [0] = "calm", "aware", "threat", "danger", "critical" }
+
+Threat.ENGAGE_MEMORY = 25      -- seconds a pursuer stays engaged without fresh evidence
+Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area "aware"
+Threat.RELEVANT_RADIUS = 40    -- zombies beyond this are ignored entirely
+
+function Threat.newMemory()
+    return { engagedUntil = {}, lastSeen = nil, lastSeenT = -1e9 }
+end
+
+local function engagedEvidence(z)
+    if z.down then return false end
+    if z.targetsMe or z.sees then return true end
+    return z.approach ~= nil and z.approach > 0.35 and z.dist < 25
+end
+
+local function angleOf(dx, dy)
+    return math.atan2(dy, dx)
+end
+
+-- Fraction of the circle around the player covered by zombies within `radius`, each
+-- blocking a +-35 degree wedge. 1.0 means no free direction remains.
+function Threat.coverage(me, zeds, radius)
+    local wedges = {}
+    for _, z in ipairs(zeds) do
+        if z.dist <= radius and not z.down then
+            wedges[#wedges + 1] = angleOf(z.x - me.x, z.y - me.y)
+        end
+    end
+    if #wedges == 0 then return 0 end
+    local steps, blocked = 72, 0
+    local half = math.rad(35)
+    for i = 0, steps - 1 do
+        local a = -math.pi + (i + 0.5) * (2 * math.pi / steps)
+        for _, w in ipairs(wedges) do
+            local d = math.abs(a - w)
+            if d > math.pi then d = 2 * math.pi - d end
+            if d <= half then blocked = blocked + 1; break end
+        end
+    end
+    return blocked / steps
+end
+
+function Threat.assess(snap, model, memory)
+    local me, now = snap.me, snap.t
+    local s = {
+        engaged = {}, idle = {}, all = {},
+        nearest = 1e9, nearestEngaged = 1e9, minTtc = 1e9,
+        fastestClass = nil, pursuitSpeed = 0, seen = false, adjacent = 0,
+        level = Threat.CALM, coverage = 0,
+    }
+    for _, z in ipairs(snap.zeds) do
+        if z.dist <= Threat.RELEVANT_RADIUS and (z.z == nil or z.z == me.z) then
+            s.all[#s.all + 1] = z
+            if engagedEvidence(z) then
+                memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
+            end
+            if z.sees and not z.down then s.seen = true end
+            z.speed = model:zombieSpeed(z.class)
+            z.engaged = (memory.engagedUntil[z.id] or -1) > now and not z.down
+            if z.dist < s.nearest then s.nearest = z.dist end
+            if z.dist <= Model.REACH + 0.5 and not z.down then s.adjacent = s.adjacent + 1 end
+            if z.engaged then
+                s.engaged[#s.engaged + 1] = z
+                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05)
+                if z.dist < s.nearestEngaged then s.nearestEngaged = z.dist end
+                if z.ttc < s.minTtc then s.minTtc = z.ttc end
+                -- Far, slow pursuers do not set the pace; a sprinter at 30 tiles does.
+                local relevant = z.ttc < 20
+                if relevant and z.speed > s.pursuitSpeed then
+                    s.pursuitSpeed = z.speed
+                    s.fastestClass = z.class
+                end
+            else
+                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05)
+                s.idle[#s.idle + 1] = z
+            end
+        end
+    end
+    if s.seen then
+        memory.lastSeen = { x = me.x, y = me.y, z = me.z }
+        memory.lastSeenT = now
+    end
+    s.coverage = Threat.coverage(me, s.all, 6)
+    if s.adjacent > 0 or s.minTtc < 1.5 then
+        s.level = Threat.CRITICAL
+    elseif s.minTtc < 4.5 then
+        s.level = Threat.DANGER
+    elseif #s.engaged > 0 then
+        s.level = Threat.THREAT
+    elseif s.nearest < Threat.AWARE_RADIUS then
+        s.level = Threat.AWARE
+    end
+    s.sinceSeen = now - memory.lastSeenT
+    s.lastSeen = memory.lastSeen
+    return s
+end
+
+return Threat
