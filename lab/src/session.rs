@@ -352,10 +352,10 @@ impl Session {
         if let Some(status) = self.server.try_wait()? {
             bail!("server exited: {status}");
         }
-        if let Some(client) = self.client.as_mut() {
-            if let Some(status) = client.try_wait()? {
-                bail!("client exited: {status}");
-            }
+        if let Some(client) = self.client.as_mut()
+            && let Some(status) = client.try_wait()?
+        {
+            bail!("client exited: {status}");
         }
         Ok(())
     }
