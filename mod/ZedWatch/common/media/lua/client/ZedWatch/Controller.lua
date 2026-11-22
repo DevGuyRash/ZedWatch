@@ -142,6 +142,12 @@ local function think(ctl, player, t)
     local snap = Sense.snapshot(player, ctl)
     local s = Threat.assess(snap, ctl.model, ctl.memory)
     ctl.snap, ctl.summary = snap, s
+    -- Zombies the steering bends around (standing ones close by).
+    local obstacles = {}
+    for _, z in ipairs(s.all) do
+        if not z.down and z.dist < 4 then obstacles[#obstacles + 1] = { x = z.x, y = z.y } end
+    end
+    ctl.motor.obstacles = obstacles
     calibrate(ctl, snap, t)
     ctl.activity = Sense.activity(player, ctl, t)
     if ctl.mode == "armed" then

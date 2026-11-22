@@ -119,22 +119,35 @@ function Fight.onZombieDead(ctl, zombie)
     Combat.observeKill(statsFor(f, f.swingName or "hands"), n, f.strikeEndurance)
 end
 
+-- Closest approach of zombie z to the segment from (x0, y0) to (x1, y1).
+local function passDistance(x0, y0, x1, y1, z)
+    local dx, dy = x1 - x0, y1 - y0
+    local l2 = dx * dx + dy * dy
+    local f = l2 > 0 and math.max(0, math.min(1, ((z.x - x0) * dx + (z.y - y0) * dy) / l2)) or 0
+    return Planner.dist(x0 + dx * f, y0 + dy * f, z.x, z.y)
+end
+
 -- Step-back destination: the nearby open square that keeps every zombie farthest away in
--- time, away from walls and corners that would pin us.
+-- time, away from walls, corners and trees that would pin or slow us, reached without
+-- brushing past a standing zombie.
 function Fight.retreatPoint(me, zeds, world)
     local best, bestScore
     for _, r in ipairs({ 1.6, 3.0 }) do
         for k = 0, 15 do
             local a = k * math.pi / 8
             local x, y = me.x + math.cos(a) * r, me.y + math.sin(a) * r
-            if world:walkable(x, y, me.z) and Motor.lineClear(me.x, me.y, x, y, me.z) then
+            local brushes = false
+            for _, z in ipairs(zeds) do
+                if not z.down and passDistance(me.x, me.y, x, y, z) < 1.0 then brushes = true; break end
+            end
+            if not brushes and world:walkable(x, y, me.z) and Motor.lineClear(me.x, me.y, x, y, me.z) then
                 local p = { x = x, y = y }
                 local worst = Combat.othersTime(p, zeds, nil)
                 local open = 0
                 for _, o in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
                     if world:walkable(x + o[1], y + o[2], me.z) then open = open + 1 end
                 end
-                local score = math.min(worst, 8) + open * 0.35 - r * 0.1
+                local score = math.min(worst, 8) + open * 0.35 - r * 0.1 - world:cover(x, y, me.z) * 1.5
                 if not bestScore or score > bestScore then best, bestScore = p, score end
             end
         end
@@ -239,11 +252,13 @@ end
 -- true when a strike was made.
 function Fight.opportunity(ctl, player, snap, s, t)
     local level = ctl.opts.combatLevel or Combat.WINNABLE
-    if level == Combat.NEVER or not Sense.canStrike(player) then return false end
+    if not Sense.canStrike(player) then return false end
     local prof = Fight.profile(ctl, player)
     local zeds = nearby(s)
     local d = Combat.choose(snap.me, zeds, prof)
     if d.kind ~= "swing" and d.kind ~= "shove" then return false end
+    -- A shove at bite range is self-defence, made even when fighting is switched off.
+    if level == Combat.NEVER and not (d.kind == "shove" and d.target.d <= Combat.GRAB) then return false end
     local close = d.target.d and d.target.d <= Model.REACH + 0.25
     if not close and level < Combat.WINNABLE then return false end
     Fight.strike(ctl, player, d.target.id, prof.name, t)

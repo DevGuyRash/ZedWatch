@@ -176,3 +176,22 @@ T.case("advance ignores zombies far behind", function()
     -- (-6, 0) is 11.2 from the meeting point: 16.9 s > 7.8 s.
     T.eq(Combat.choose(me, { zed(8, 0), zed(-6, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "kind")
 end)
+
+T.case("a zombie inside bite range is shoved even with another close by", function()
+    -- Stepping back does not shake a zombie at 0.6 tiles; a shove cancels the frontal bite.
+    T.eq(Combat.choose(me, { zed(0.6, 0), zed(-1.2, 0) }, axe).kind, "shove", "kind")
+end)
+
+local Motor = require "ZedWatch/Motor"
+
+T.case("steering bends around a zombie ahead and ignores one behind", function()
+    -- Heading +x with a zombie 1.0 ahead, slightly to the left (+y): weight
+    -- ((2.2 - 1.02) / 2.2)^2 * 2.5 = 0.72 pushes the direction to -y and slows +x.
+    local m = { obstacles = { { x = 1.0, y = 0.2 } } }
+    local dx, dy = Motor.avoid(m, 0, 0, 1, 0)
+    T.truthy(dy < -0.1, "pushed away to -y")
+    T.truthy(dx < 1, "slowed toward it")
+    local bx, by = Motor.avoid({ obstacles = { { x = -1.0, y = 0 } } }, 0, 0, 1, 0)
+    T.near(bx, 1, 1e-9, "behind: unchanged x")
+    T.near(by, 0, 1e-9, "behind: unchanged y")
+end)

@@ -27,7 +27,7 @@ local Combat = {}
 
 Combat.NEVER, Combat.CORNERED, Combat.WINNABLE, Combat.CLEAR = 0, 1, 2, 3
 Combat.LEVELS = {
-    "Never: always run",
+    "Never: always run (still shoves off a zombie about to bite)",
     "Only when cornered",
     "When the fight is winnable",
     "Clear the area when it can",
@@ -40,6 +40,11 @@ Combat.LEVELS = {
 Combat.SHOVE_SECONDS = 0.7
 Combat.STOMP_SECONDS = 0.9
 Combat.MARGIN = 0.35            -- seconds of slack kept on every commitment
+-- A zombie this close is about to bite (the game starts a bite within 0.72 tiles and lands
+-- it within 1.0). Running does not shake it off; a shove does: while the shove plays a
+-- frontal bite is cancelled, and with a weapon in hand one shove pushes up to three.
+Combat.GRAB = 0.95
+Combat.LUNGE_SPEED = 2.5        -- tiles/s of a lunging zombie (bursts well above its walk)
 Combat.ZOMBIE_HEALTH = 1.8      -- prior for a default-toughness zombie
 Combat.STOMPS_TO_KILL = 4       -- prior for an unarmed stomp on a downed zombie
 Combat.SHOVES_TO_DROP = 3       -- expected shoves before one knocks the zombie over
@@ -72,7 +77,9 @@ function Combat.reachTime(me, z)
     if not z.engaged then delay = delay + 1.2 end
     if z.down then delay = delay + 2.0 end
     if z.climbing then delay = delay + 1.5 end
-    return delay + d / math.max(z.speed or 0.5, 0.05)
+    local speed = z.speed or 0.5
+    if z.lunging then speed = math.max(speed, Combat.LUNGE_SPEED) end
+    return delay + d / math.max(speed, 0.05)
 end
 
 -- Time until any zombie except `skip` could touch us.
@@ -193,6 +200,9 @@ function Combat.choose(me, zeds, prof, opts)
     local first = standing[1]
 
     -- 1. A standing zombie at grab range must be dealt with now.
+    if first and first.d <= Combat.GRAB then
+        return { kind = "shove", target = first, why = "about to bite" }
+    end
     if first and first.d <= Model.REACH + 0.25 then
         local others = Combat.othersTime(me, zeds, first)
         if not prof.unarmed and first.d >= (prof.minRange or 0) and others > swing + margin then

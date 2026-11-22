@@ -62,8 +62,36 @@ local function steerInput(wx, wy)
     return ix / len, iy / len
 end
 
+-- Bend a world direction away from zombies close to the survivor's path: brushing past
+-- one at speed can knock the survivor over (Build 42 collisions), and a knocked-down
+-- survivor is bitten. `m.obstacles` is refreshed by the controller every think step.
+Motor.AVOID_RADIUS = 2.2
+
+local function avoid(m, px, py, dx, dy)
+    local obs = m.obstacles
+    local len = math.sqrt(dx * dx + dy * dy)
+    if not obs or len < 1e-6 then return dx, dy end
+    dx, dy = dx / len, dy / len
+    local ax, ay = 0, 0
+    for _, o in ipairs(obs) do
+        local rx, ry = px - o.x, py - o.y
+        local d = math.sqrt(rx * rx + ry * ry)
+        if d > 0.01 and d < Motor.AVOID_RADIUS then
+            -- Only zombies ahead of or beside the direction of travel matter.
+            local ahead = -(rx * dx + ry * dy) / d
+            if ahead > -0.3 then
+                local w = ((Motor.AVOID_RADIUS - d) / Motor.AVOID_RADIUS) ^ 2 * 2.5
+                ax, ay = ax + rx / d * w, ay + ry / d * w
+            end
+        end
+    end
+    return dx + ax, dy + ay
+end
+Motor.avoid = avoid
+
 local function steerToward(m, player, x, y)
-    local ix, iy = steerInput(x - player:getX(), y - player:getY())
+    local wx, wy = avoid(m, player:getX(), player:getY(), x - player:getX(), y - player:getY())
+    local ix, iy = steerInput(wx, wy)
     m.autoVec = m.autoVec or Vector2.new(0, 0)
     m.autoVec:set(ix, iy)
     player:setAutoWalkDirection(m.autoVec)

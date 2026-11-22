@@ -223,7 +223,11 @@ function Sense.snapshot(player, ctl)
         if d <= Threat.RELEVANT_RADIUS and not z:isDead() then
             local zz = math.floor(z:getZ())
             local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z),
-                crawling = z:isCrawling(), climbing = stateName(z):find("Climb", 1, true) ~= nil }
+                crawling = z:isCrawling() }
+            -- On a multiplayer client the lunge state is "LungeNetworkState".
+            local state = z:getCurrentStateName() or ""
+            entry.climbing = state:find("Climb", 1, true) ~= nil
+            entry.lunging = state:find("Lunge", 1, true) ~= nil
             if me.building then
                 local zsq = z:getCurrentSquare()
                 entry.inside = zsq ~= nil and zsq:getBuilding() == me.building
