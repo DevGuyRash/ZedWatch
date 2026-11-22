@@ -4,6 +4,7 @@
 -- Faster gaits need less look-ahead because they are the fallback, not the default.
 
 local Model = require "ZedWatch/Model"
+local Planner = require "ZedWatch/Planner"
 
 local Gait = {}
 
@@ -88,6 +89,26 @@ function Gait.choose(state, summary, me, model, opts, now, wantSneak)
     state.lowerSince = nil
     state.gait = chosen
     return chosen, reason
+end
+
+-- Gait.choose assumes pursuers chase from behind. A zombie ahead of or beside the chosen
+-- route closes much faster, so the route itself also sets a minimum: the slowest permitted
+-- gait at which no zombie can cut the route off (interception risk at or below ROUTE_RISK).
+Gait.ROUTE_RISK = 0.05
+
+function Gait.forRoute(summary, me, goal, model, opts, canSprint, canRun)
+    local order = { "walk", "run", "sprint" }
+    local fastest = "walk"
+    for _, g in ipairs(order) do
+        local ok = (g == "walk") or (g == "run" and canRun) or (g == "sprint" and canSprint and opts.allowSprint ~= false)
+        if ok then
+            fastest = g
+            if Planner.interception(me, goal, summary.all, model:playerSpeed(g)) <= Gait.ROUTE_RISK then
+                return g, "route clear at " .. g
+            end
+        end
+    end
+    return fastest, "route contested"
 end
 
 return Gait

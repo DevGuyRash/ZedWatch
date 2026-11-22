@@ -4,6 +4,7 @@
 require "ISUI/ISUIElement"
 local Threat = require "ZedWatch/Threat"
 local Model = require "ZedWatch/Model"
+local Options = require "ZedWatch/Options"
 
 local Hud = ISUIElement:derive("ZedWatchHud")
 
@@ -27,6 +28,12 @@ function Hud.bearing(player, x, y)
     return cross > 0 and "right" or "left"
 end
 
+function Hud.keyName()
+    local key = Options.toggleKey()
+    if not key or key == 0 then return "the ZedWatch key" end
+    return Keyboard.getKeyName(key) or "the ZedWatch key"
+end
+
 function Hud.text(ctl, player)
     local s = ctl.summary
     if not s then return nil end
@@ -34,10 +41,10 @@ function Hud.text(ctl, player)
         local parts = { "ZedWatch: " .. (TACTIC_WORD[ctl.tactic] or ctl.tactic) }
         if ctl.moving then parts[#parts + 1] = GAIT_WORD[ctl.gait] or ctl.gait end
         if #s.engaged > 0 then
-            parts[#parts + 1] = string.format("%d pursuing, nearest %.0f tiles", #s.engaged, s.nearestEngaged)
+            parts[#parts + 1] = string.format("%d pursuing, nearest %.1f tiles", #s.engaged, s.nearestEngaged)
             if s.fastestClass then parts[#parts + 1] = Model.CLASS_NAME[s.fastestClass] end
         end
-        parts[#parts + 1] = "(hold a move key or press the ZedWatch key to take over)"
+        parts[#parts + 1] = "hold a move key or press " .. Hud.keyName() .. " to take over"
         return table.concat(parts, " | "), { 0.55, 0.9, 1 }
     end
     if ctl.assist and #s.engaged > 0 then
@@ -45,7 +52,7 @@ function Hud.text(ctl, player)
         for _, z in ipairs(s.engaged) do
             if Hud.bearing(player, z.x, z.y) == "behind" then behind = behind + 1 end
         end
-        local parts = { string.format("ZedWatch: %d pursuing, nearest %.0f tiles", #s.engaged, s.nearestEngaged) }
+        local parts = { string.format("ZedWatch: %d pursuing, nearest %.1f tiles", #s.engaged, s.nearestEngaged) }
         if behind > 0 then parts[#parts + 1] = behind .. " behind you" end
         if (s.coverage or 0) > 0.6 then parts[#parts + 1] = "nearly surrounded" end
         if ctl.advice then parts[#parts + 1] = "safest way: " .. Hud.bearing(player, ctl.advice.x, ctl.advice.y) end
@@ -57,7 +64,8 @@ end
 
 function Hud:new()
     local width = 900
-    local o = ISUIElement.new(self, (getCore():getScreenWidth() - width) / 2, 6, width, 22)
+    -- Below the top-docked inventory and loot window title bars.
+    local o = ISUIElement.new(self, (getCore():getScreenWidth() - width) / 2, 48, width, 22)
     o.anchorTop, o.anchorLeft = true, false
     return o
 end

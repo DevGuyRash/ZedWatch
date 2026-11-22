@@ -279,6 +279,14 @@ function Tactics.decide(ctl, player, snap, s, t)
                 go(ctl, player, best, t)
             end
         end
+        if ctl.goal then
+            local canSprint = snap.me.canSprint ~= false
+            local routeGait, why = Gait.forRoute(s, snap.me, ctl.goal, ctl.model, ctl.opts, canSprint, snap.me.canRun ~= false)
+            if Model.GAIT_RANK[routeGait] > Model.GAIT_RANK[ctl.gait] then
+                ctl.gait, ctl.gaitReason = routeGait, why
+                ctl.gaitState.gait, ctl.gaitState.lowerSince = routeGait, nil
+            end
+        end
     elseif s.level == Threat.AWARE and exposedTo(s, snap) then
         ctl.tactic = "hide"
         ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"

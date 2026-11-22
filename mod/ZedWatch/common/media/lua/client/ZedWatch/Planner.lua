@@ -32,7 +32,7 @@ Planner.W = {
     hidden = 4.0,       -- destination out of sight of pursuers and the last-seen spot
     open = 1.5,         -- room to keep moving from the destination
     travel = 0.06,      -- per second of travel: prefer the nearer of equal options
-    stick = 1.2,        -- keep the current goal unless something is clearly better
+    stick = 2.0,        -- keep the current goal unless something is clearly better
     detour = 1.0,       -- straight line blocked: the real path is longer and less certain
     entry = 2.5,        -- a door or window that can be put between us and pursuers
 }

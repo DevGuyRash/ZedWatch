@@ -1,0 +1,52 @@
+# Testing ZedWatch
+
+ZedWatch is tested the way it is used: inside a real Project Zomboid multiplayer game. The Rust lab (`lab/`, binary `zw-lab`) starts a loopback dedicated server and a headless game client, then stages scenarios and scores them. Pure-module unit tests run in the game's own Kahlua interpreter and cover decision boundaries that live runs cannot enumerate.
+
+## Requirements
+
+- Linux with a local Project Zomboid Build 42 install (found automatically in the default Steam library, or set `PZ_GAME_DIR` / `--game`).
+- `Xvfb` and `xdotool` for the private display, and a JDK (`javac`) for the Kahlua runner.
+- You must have accepted the game's terms in your own game once. The lab copies that recorded acceptance into its disposable cache and never accepts terms itself.
+
+Nothing touches your personal game, saves or mod selection. Every session gets fresh server and client caches under the evidence directory (keep it under `.lab/`, which Git ignores), a private X display, free loopback ports and a random admin password.
+
+## Commands
+
+```sh
+# Package exactly what ships (Workshop layout under dist/ZedWatch/Contents/mods/ZedWatch)
+cargo run -p zedwatch-lab --bin zw-lab -- build
+
+# Unit tests in the game's Kahlua interpreter
+cargo run -p zedwatch-lab --bin zw-lab -- unit
+
+# The scenario suite (one round), or a subset, or several randomised rounds
+cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-1
+cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-2 --only horde --only sprinter
+cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-3 --rounds 3
+cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/x --list
+
+# An interactive session for exploration, plus one-off fixture commands
+cargo run -p zedwatch-lab --bin zw-lab -- session --evidence .lab/explore
+cargo run -p zedwatch-lab --bin zw-lab -- send --evidence .lab/explore client "zw dump"
+cargo run -p zedwatch-lab --bin zw-lab -- send --evidence .lab/explore server "spawn 12 0 5 fast 2"
+cargo run -p zedwatch-lab --bin zw-lab -- stop --evidence .lab/explore
+```
+
+A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
+
+## How a session works
+
+1. The server runs `zombie.network.GameServer -nosteam` with ZedWatch and two development-only fixture mods. The sandbox has a zero natural population, so every zombie in a scenario is placed deliberately. Infection is off, so damage, not a slow death, measures failure. The day starts at 9 AM.
+2. The client runs `MainScreenState -nosteam` on Xvfb. The client fixture joins the server, clicks through character creation through the screens' own handlers, and holds the "click to start" press for longer than one software-rendered frame.
+3. Commands travel through sequence-numbered files in each cache's `Lua/` folder. Acknowledgements are read from the game's `console.txt`; redirected stdout is block-buffered and arrives late.
+4. The server fixture spawns zombies with an exact speed class relative to the player and heals the player (body damage is server-authoritative). The client fixture teleports, puts zombies on alert through the engine's own `IsoZombie:spotted`, starts stationary activities ZedWatch has never heard of, adds weight, counts hits from new wounds or sudden health drops, and respawns after a death.
+
+## Scenario suite
+
+`zw-lab scenario --list` prints the catalog. It covers open ground, town streets, starting indoors and woods, with shamblers, fast shamblers, sprinters and crawlers alone or in crowds of up to 40. It also covers zombies already three tiles away, unaware zombies that should never notice the survivor, over-encumbrance with a backpack, an exhausted survivor against sprinters, and automatic takeover while busy, sitting or away from the keyboard. Later rounds rotate every spawn pattern by a deterministic per-round angle, so each round meets a different layout.
+
+A run passes only if the survivor takes no zombie damage, does not die, and ZedWatch actually took control.
+
+## What the lab cannot show
+
+The lab drives one client on Linux at about 25 fps in software rendering. It does not establish behavior on Windows or macOS, at other frame rates, with other mods, or for every map location and server configuration. Taking control back through real keyboard input (holding a movement key, aiming) is covered by the controller logic and unit tests, not by injected input. Vehicles are out of scope.

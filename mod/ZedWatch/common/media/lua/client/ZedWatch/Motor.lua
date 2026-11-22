@@ -1,84 +1,163 @@
 -- ZedWatch motor control: the only module that moves the survivor or acts on the world.
 --
--- Movement uses the game's own path finder (PathFindBehavior2), driven every player update,
--- so doors open, fences are vaulted and open windows are climbed natively. Gait is asserted
--- every frame from OnPlayerUpdate, which the engine runs before it reads input: the engine
--- clears forced run/sprint whenever there is no movement input, so a one-off call would not
+-- Two ways to move:
+--   steer  the straight line to the goal is clear: drive the survivor directly through the
+--          engine's auto-walk input, which responds the same frame
+--   path   anything in the way: the game's own path finder (PathFindBehavior2), driven every
+--          player update, so doors open, fences are vaulted and open windows are climbed
+-- The path finder is asynchronous and shared with every zombie, so in a crowd a request can
+-- take a while; a pending request is never restarted for a nearby goal, and the survivor keeps
+-- steering toward the goal while it waits whenever the first stretch is clear.
+--
+-- Gait is asserted every frame from OnPlayerUpdate, which the engine runs before reading
+-- input: forced run/sprint is cleared whenever there is no movement, so one call would not
 -- stick. Every timed action ZedWatch queues is a vanilla action tagged `zedwatch = true`.
 
 local Motor = {}
 
--- Force flags live on the character input component; resolve the callable form once.
-local function inputTarget(player)
-    if Motor.useComponent == nil then
-        Motor.useComponent = not pcall(function() player:isForceRun() end)
-    end
-    if Motor.useComponent then return player:getCharacterInputComponent() end
-    return player
+Motor.ARRIVE = 0.7          -- tiles: close enough to a goal
+Motor.REPATH_NEAR = 4.0     -- a pending path is kept when the new goal is this close to it
+Motor.PATH_PATIENCE = 2.5   -- seconds before a pending path request may be replaced anyway
+Motor.STEER_LOOKAHEAD = 2.5 -- tiles that must be clear to steer while a path is pending
+
+local function dist(ax, ay, bx, by)
+    local dx, dy = ax - bx, ay - by
+    return math.sqrt(dx * dx + dy * dy)
 end
 
 function Motor.new()
-    return { goal = nil, requested = nil, status = "idle", requestT = 0, gait = "walk" }
+    return { goal = nil, status = "idle", mode = nil, requestT = 0, requested = nil }
+end
+
+-- Squares along the segment are walkable and no wall, closed door, window or fence edge lies
+-- between consecutive squares.
+function Motor.lineClear(x0, y0, x1, y1, z, limit)
+    local cell = getCell()
+    local length = dist(x0, y0, x1, y1)
+    if limit and length > limit then
+        x1, y1 = x0 + (x1 - x0) * limit / length, y0 + (y1 - y0) * limit / length
+        length = limit
+    end
+    local steps = math.max(1, math.ceil(length / 0.4))
+    local prev = cell:getGridSquare(math.floor(x0), math.floor(y0), z)
+    if not prev then return false end
+    for k = 1, steps do
+        local f = k / steps
+        local sq = cell:getGridSquare(math.floor(x0 + (x1 - x0) * f), math.floor(y0 + (y1 - y0) * f), z)
+        if not sq or not sq:isFree(false) then return false end
+        if sq ~= prev then
+            if prev:isBlockedTo(sq) or prev:getHoppableTo(sq) or prev:isWindowTo(sq) then return false end
+            prev = sq
+        end
+    end
+    return true
+end
+
+-- Convert a world direction into the engine's screen-relative input vector, which the
+-- engine maps back with world.x = in.y + in.x and world.y = in.y - in.x.
+local function steerInput(wx, wy)
+    local ix, iy = (wx - wy) / 2, (wx + wy) / 2
+    local len = math.sqrt(ix * ix + iy * iy)
+    if len < 1e-6 then return 0, 0 end
+    return ix / len, iy / len
+end
+
+local function steerToward(m, player, x, y)
+    local ix, iy = steerInput(x - player:getX(), y - player:getY())
+    m.autoVec = m.autoVec or Vector2.new(0, 0)
+    m.autoVec:set(ix, iy)
+    player:setAutoWalkDirection(m.autoVec)
+    if not player:isAutoWalk() then player:setAutoWalk(true) end
+    m.steering = true
+end
+
+local function stopSteering(m, player)
+    if m.steering then
+        player:setAutoWalk(false)
+        m.steering = false
+    end
+end
+
+local function cancelPath(m, player)
+    if m.pathing then
+        player:getPathFindBehavior2():cancel()
+        player:setPath2(nil)
+        m.pathing = false
+    end
 end
 
 -- Called every OnPlayerUpdate while ZedWatch is in control.
 function Motor.applyGait(player, gait)
-    local input = inputTarget(player)
     local sneak = gait == "sneak"
     if player:isSneaking() ~= sneak then player:setSneaking(sneak) end
-    input:setForceRun(gait == "run")
-    input:setForceSprint(gait == "sprint")
+    player:setForceRun(gait == "run")
+    player:setForceSprint(gait == "sprint")
 end
 
 function Motor.releaseGait(player)
-    local input = inputTarget(player)
-    input:setForceRun(false)
-    input:setForceSprint(false)
+    player:setForceRun(false)
+    player:setForceSprint(false)
     if player:isSneaking() then player:setSneaking(false) end
 end
 
-local function pathDistance(a, x, y)
-    local dx, dy = a.x - x, a.y - y
-    return math.sqrt(dx * dx + dy * dy)
-end
-
--- Request travel to (x, y, z). A new path is only computed when the goal moved noticeably,
--- so frequent re-planning toward the same place does not restart the path finder.
+-- Request travel to (x, y, z).
 function Motor.goTo(m, player, x, y, z, t)
-    if m.requested and m.status == "working" and pathDistance(m.requested, x, y) < 1.2 then
+    local px, py = player:getX(), player:getY()
+    m.goal = { x = x, y = y, z = z }
+    m.status = "working"
+    if Motor.lineClear(px, py, x, y, z) then
+        cancelPath(m, player)
+        m.mode = "steer"
+        return
+    end
+    m.mode = "path"
+    local pending = m.pathing and player:getPath2() == nil
+    if m.pathing and m.requested and dist(m.requested.x, m.requested.y, x, y) < (pending and Motor.REPATH_NEAR or 1.2)
+        and t - m.requestT < Motor.PATH_PATIENCE * (pending and 1 or 4) then
         return
     end
     m.requested = { x = x, y = y, z = z }
     m.requestT = t
-    m.status = "working"
-    m.failures = m.failures or 0
+    m.pathing = true
     player:getPathFindBehavior2():pathToLocationF(x, y, z)
 end
 
--- Advance the path every frame. Returns the current status: working, arrived, failed, idle.
+-- Advance movement every frame. Returns the current status: working, arrived, failed, idle.
 function Motor.update(m, player)
     if m.status ~= "working" or m.action then return m.status end
     if player:isSitOnGround() then player:setSitOnGround(false) end
+    local g = m.goal
+    local px, py = player:getX(), player:getY()
+    if dist(px, py, g.x, g.y) < Motor.ARRIVE then
+        Motor.stop(m, player)
+        m.status = "arrived"
+        return m.status
+    end
+    if m.mode == "steer" then
+        steerToward(m, player, g.x, g.y)
+        return m.status
+    end
+    -- Path mode. While the request is still pending, steer if the first stretch is clear.
+    if player:getPath2() == nil and Motor.lineClear(px, py, g.x, g.y, g.z, Motor.STEER_LOOKAHEAD) then
+        steerToward(m, player, g.x, g.y)
+    else
+        stopSteering(m, player)
+    end
     local result = player:getPathFindBehavior2():update()
     if result == BehaviorResult.Succeeded then
+        Motor.stop(m, player)
         m.status = "arrived"
-        player:getPathFindBehavior2():cancel()
-        player:setPath2(nil)
     elseif result == BehaviorResult.Failed then
+        Motor.stop(m, player)
         m.status = "failed"
-        m.failures = (m.failures or 0) + 1
-        player:getPathFindBehavior2():cancel()
-        player:setPath2(nil)
     end
     return m.status
 end
 
 function Motor.stop(m, player)
-    if m.status == "working" then
-        player:getPathFindBehavior2():cancel()
-        player:setPath2(nil)
-    end
-    m.status, m.requested = "idle", nil
+    stopSteering(m, player)
+    cancelPath(m, player)
+    m.status, m.requested, m.mode = "idle", nil, nil
 end
 
 -- Remove the player's own queued actions (or another mod's) when taking control.
@@ -86,7 +165,7 @@ function Motor.clearActions(player)
     ISTimedActionQueue.clear(player)
 end
 
--- Queue a vanilla timed action as ZedWatch's own. `m.action` blocks path updates until done.
+-- Queue a vanilla timed action as ZedWatch's own. `m.action` pauses movement until done.
 function Motor.queue(m, player, action, label)
     action.zedwatch = true
     m.action = { action = action, label = label }

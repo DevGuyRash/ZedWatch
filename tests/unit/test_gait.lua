@@ -65,3 +65,24 @@ T.case("unseen with no close pursuer sneaks", function()
     local s, model = summaryFor({})
     T.eq((Gait.choose(Gait.newState(), s, fresh, model, opts, 0, true)), "sneak", "gait")
 end)
+
+local function routeFor(zed)
+    local model = Model.new()
+    local me = { x = 0.5, y = 0.5, z = 0 }
+    local dx, dy = zed.x - me.x, zed.y - me.y
+    zed.dist = math.sqrt(dx * dx + dy * dy)
+    local s = Threat.assess({ t = 0, me = me, zeds = { zed } }, model, Threat.newMemory())
+    return (Gait.forRoute(s, me, { x = 10.5, y = 0.5 }, model, opts, true, true))
+end
+
+T.case("route with only a chaser behind is walkable", function()
+    -- Fast shambler 4 tiles behind: every route point is reached long before it can get there.
+    T.eq(routeFor(T.zed(1, -3.5, 0.5, Model.FAST, { targetsMe = true })), "walk", "gait")
+end)
+
+T.case("route crossing in front of a fast shambler needs a sprint", function()
+    -- Zombie at (6.5, 5.5), 5 tiles off the route: at (6.5, 0.5) it needs (5-1.05)/1.3 = 3.04 s.
+    -- walk 6/1.9 = 3.16 s and jog 6/3.7 = 1.62 s leave less than the 1.6 s safety margin;
+    -- sprint 6/4.6 = 1.30 s and every later point stay within it.
+    T.eq(routeFor(T.zed(1, 6.5, 5.5, Model.FAST, { targetsMe = true })), "sprint", "gait")
+end)

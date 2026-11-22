@@ -139,19 +139,27 @@ function Sense.snapshot(player, ctl)
             local zz = math.floor(z:getZ())
             local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z) }
             local p = prev[z]
+            local window = { x = zx, y = zy, t = t }
             if p and t > p.t then
                 local dt = t - p.t
                 entry.vx, entry.vy = (zx - p.x) / dt, (zy - p.y) / dt
                 if d > 0.01 then entry.approach = -(entry.vx * dx + entry.vy * dy) / d end
+                window = p.window
             end
-            nextPrev[z] = { x = zx, y = zy, t = t }
+            nextPrev[z] = { x = zx, y = zy, t = t, window = window }
             entry.targetsMe = z:getTarget() == player
             if entry.targetsMe and zz == me.z and d < 30 then
                 entry.sees = Sense.sightClear(cell, zx, zy, me.x, me.y, me.z)
             end
-            -- Learn the real pursuit speed of each class from zombies actively closing in.
-            if entry.targetsMe and entry.approach and entry.approach > 0.2 and not entry.down then
-                ctl.model:observeZombie(entry.class, math.sqrt(entry.vx * entry.vx + entry.vy * entry.vy))
+            -- Learn the real pursuit speed of each class from zombies actively closing in,
+            -- measured over at least a second so lunges and position jitter average out.
+            local win = nextPrev[z].window
+            if t - win.t >= 1.0 then
+                if entry.targetsMe and entry.approach and entry.approach > 0.2 and not entry.down then
+                    local wx, wy = zx - win.x, zy - win.y
+                    ctl.model:observeZombie(entry.class, math.sqrt(wx * wx + wy * wy) / (t - win.t))
+                end
+                nextPrev[z].window = { x = zx, y = zy, t = t }
             end
             zeds[#zeds + 1] = entry
         end
