@@ -436,10 +436,11 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     if !sc.spawns.is_empty() && !saw_zombies && out.verdict.is_empty() {
         out.verdict = "lab error: no zombies reached the survivor's area".into();
     }
-    if let Some(tactic) = sc.expect_tactic {
-        if out.verdict.is_empty() && !out.tactics.iter().any(|t| t == tactic) {
-            out.verdict = format!("never used the {tactic} tactic");
-        }
+    if let Some(tactic) = sc.expect_tactic
+        && out.verdict.is_empty()
+        && !out.tactics.iter().any(|t| t == tactic)
+    {
+        out.verdict = format!("never used the {tactic} tactic");
     }
     let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
     if !final_ok && out.verdict.is_empty() {
