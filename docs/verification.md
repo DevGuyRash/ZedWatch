@@ -107,6 +107,46 @@ Both point at the same remaining gap: contact that is already unavoidable can la
 - Every Java method the mod calls was checked against the installed `projectzomboid.jar` with `javap`.
 - The rounds ran from the 9 AM start into the night (the default day length is one real hour), so the suite covered both daylight and darkness.
 
+## Fighting back (second development round)
+
+The second round added fighting, resting, arming, bandaging, trip avoidance and the "clear the area" level, plus 16 scenarios: 5 fights, 4 five-minute wave runs, and one each for no-bag encumbrance, clearing, bandaging and resting. Probes in the live game came first. `DoAttack` from Lua swings, shoves and stomps in multiplayer, and the timings in [design](design.md) were measured there. Each run then exposed a failure, which was traced in ZedWatch's decision log and fixed:
+
+| Run | Result | What the failures showed |
+|---|---|---|
+| f1 | 5/8 | The bare-handed fight never stomped: the game stomps only within 0.6 tiles, and the survivor stopped at 0.7. A downed zombie was not counted as a threat, so fights ended with zombies on the floor. The lab set endurance on the client, where the server overwrote it. |
+| f2 | 3/10 | Wave runs died. One zombie stayed latched on at half a tile while the survivor tried to run or step back. Several zombies created in one server tick never reached the client. |
+| f3, f4 | partial (stopped) | A shove lock: the survivor stood still, shoving the zombie in front while others bit from the sides. Sprinting into a tree square always knocks the player over (`BumpFall`), as does a hedge. A zombie climbing through a window can lunge and knock the player down. |
+| f5 | full suite, stopped at 32 of 41 | Three escape runs regressed. Bare-handed fights started when only one of several nearby zombies had noticed the survivor. |
+| f6 | 13/16 | All five fights and all four regressed escape runs passed. Field and forest waves survived; the town wave died starting a seven-second window escape with a zombie at hand. |
+| f7 | 33/39 (full suite, final code but for the last two fixes below) | See below. |
+| f8 | 0/2 (stopped) | Leaving crowds closing from several sides sooner made both wave runs worse. The waves always spawn relative to the survivor's current position, so running never shakes them and they build up. The change was reverted. |
+
+### Final full suite (f7)
+
+All 26 escape and handover scenarios from the first round passed but one, each with no zombie damage. The exception was `indoor-breach`. It died starting in the middle of a get-up animation: the previous scenario had ended with ZedWatch resting, and the lab only cleared the sitting flag. The lab now stands the survivor up properly between scenarios. In `encumbered`, health fell to 89 with no wound and no zombie near, while the survivor carried 16 kg against a 12 kg limit. The run counts as passed because no zombie touched the survivor; Build 42 appears to injure a badly overloaded survivor on the move.
+
+| Scenario | Result | Hits | Kills |
+|---|---|---|---|
+| fight-lone-shambler (axe) | PASS | 0 | 1 |
+| fight-unarmed-shambler | PASS | 0 | 1 |
+| fight-shambler-trio (bat) | PASS | 0 | 3 |
+| fight-fast-pair (axe) | PASS | 0 | 2 |
+| fight-crawlers (crowbar) | PASS | 0 | 2 |
+| encumbered-no-bag | PASS | 0 | 0 |
+| treat-wounds | PASS | 0 | 0 |
+| rest-recovers | PASS | 0 | 0 |
+| clear-lone-idle | FAIL, 1 hit | 1 | 1 |
+| waves-field | FAIL, survived with 3 hits | 3 | 3 |
+| waves-house | FAIL, survived untouched, 2 of 3 kills | 0 | 2 |
+| waves-forest | FAIL, died | 6 | 0 |
+| waves-town | FAIL, died | 4 | 0 |
+
+`clear-lone-idle` swung at an unaware zombie from the very edge of the axe's range and missed. Sneak attacks now strike from 0.3 tiles inside weapon range. A confirmation run of that scenario, `indoor-breach`, the fights and bandaging on the final code is recorded below.
+
+### What is not solved
+
+The five-minute wave runs are not reliably survived. Over runs f6 and f7 on comparable code, the field and house waves always survived and the forest survived once, but the town waves died both times, and the forest once. Every death follows the same chain. A fight is judged winnable while more pursuers converge; when it is given up, a zombie is already within a tile or two; a bite also knocks the survivor down; and with three or more around, the game's drag-down kills. Fighting less makes it worse in this scenario (f8), because reinforcements keep arriving wherever the survivor goes. The next step is a better way to thin a growing crowd: lead it in a loop so it strings out, and fight only the head of the line. A tighter rule for when to start a fight was tried and did not do it.
+
 ## Limits of this evidence
 
-One client at about 25 fps in software rendering on Linux. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
+One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
