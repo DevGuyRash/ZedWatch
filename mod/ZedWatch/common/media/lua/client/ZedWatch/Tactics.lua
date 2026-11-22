@@ -127,6 +127,8 @@ end
 -- Choose a window whose far side is safer than anything reachable on foot.
 function Tactics.windowEscape(ctl, player, snap, s, t)
     local me = snap.me
+    -- Window work takes seconds of standing still: never with a zombie already at hand.
+    if s.nearest < 2.5 then return false end
     local mySpeed = ctl.model:playerSpeed("run")
     local best, bestScore
     for _, e in ipairs(Tactics.entries(ctl, player, t)) do
@@ -200,6 +202,12 @@ function Tactics.windowStep(ctl, player, snap, s, t)
         return true
     end
     if w.stage == "acting" then
+        -- A zombie at arm's length while we stand at the window: give up, fight or run.
+        if not me.indoors == not w.wasIndoors and s.nearest < 1.2 then
+            Motor.cancelAction(ctl.motor, player)
+            giveUpWindow(ctl, t, "a zombie reached us at the window")
+            return false
+        end
         if Motor.actionBusy(ctl.motor, player) and t - w.acted < 12 then return true end
         Motor.cancelAction(ctl.motor, player)
         -- Success means we ended up on the other side of the wall.

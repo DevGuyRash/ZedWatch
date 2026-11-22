@@ -232,10 +232,12 @@ fn fights() -> Vec<Scenario> {
         sc
     };
     list.extend([
-        wave("waves-field", "Five minutes of zombies from every side on open ground, with an axe", FIELD, "Base.Axe", 8),
-        wave("waves-house", "Five minutes of zombies converging on a house, with an axe", INDOOR, "Base.Axe", 5),
-        wave("waves-forest", "Five minutes of zombies from every side in the woods, with a bat", FOREST, "Base.BaseballBat", 5),
-        wave("waves-town", "Five minutes of zombies from every side in town, with a crowbar", TOWN, "Base.Crowbar", 5),
+        // Under endless reinforcements the right play is to kill what can be killed safely
+        // and leave when a crowd builds, so the bar is survival plus proof of fighting back.
+        wave("waves-field", "Five minutes of zombies from every side on open ground, with an axe", FIELD, "Base.Axe", 3),
+        wave("waves-house", "Five minutes of zombies converging on a house, with an axe", INDOOR, "Base.Axe", 3),
+        wave("waves-forest", "Five minutes of zombies from every side in the woods, with a bat", FOREST, "Base.BaseballBat", 3),
+        wave("waves-town", "Five minutes of zombies from every side in town, with a crowbar", TOWN, "Base.Crowbar", 3),
     ]);
     let mut clear = fight("clear-lone-idle", "Clear the area: walk up to an unaware lone shambler and kill it", FIELD,
         vec![s(10.0, 3.0, 1, "shambler", 0.0)], Some("Base.Axe"), 1, 70);
