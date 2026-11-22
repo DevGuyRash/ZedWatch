@@ -89,8 +89,11 @@ function Sense.zombieClass(z)
     return Model.FAST
 end
 
+-- Down means temporarily harmless: knocked over or dead. Crawlers and fake-dead zombies are
+-- on the floor too, but they bite whoever comes close, so they are never "down".
 local function isDown(z)
-    return z:isOnFloor() or z:isKnockedDown() or z:isDead()
+    if z:isDead() or z:isKnockedDown() then return true end
+    return z:isOnFloor() and not z:isCrawling() and not z:isFakeDead()
 end
 
 -- What the player is doing, detected generically: any timed action that is not movement is
