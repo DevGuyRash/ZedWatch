@@ -16,7 +16,7 @@ Each round ran the complete catalog on the code of that moment. Failures were di
 | 6 | reviewed HUD, bag packing | 7/8, then lab errors | Town-mixed died pressed against a house wall: the planner kept choosing walkable rooms behind a locked door. After that death and respawn, the lab missed server acknowledgements because redirected server stdout is buffered. Both were fixed: from outdoors, buildings are entered only through door and window candidates, and the lab reads the server's own console file. |
 | 7 | planner and server-log fixes | 26/26 (first pass; stopped) | Every scenario passed. The decision log showed one remaining flaw: once stuck, recording the stuck goal made every later step count as stuck, so the survivor hopped and climbed walls back and forth (26 climbs in one run, though it survived). Packing was never exercised because the lab's test backpack was worn at the wrong body location. Both were fixed. |
 | 8 | unstick-loop fix, bag packing exercised (first pass; stopped) | 24/26 | Packing ran in the live game ("moving 9 loose item(s) into bags") and wall climbs fell from 26 to 2. Crawlers bit a lurking survivor: Build 42 crawlers are "on the floor", and floored zombies were treated as downed and ignored (fixed: crawlers and fake-dead zombies are always threats). Indoor breach took one hit: two fast shamblers spawned 1.6 tiles away inside a small room, 0.4 s from contact at takeover. The survivor sprinted out, closed the door behind it and got clear; this scenario passed in rounds 3 and 7. |
-| 9 | final code | see below | |
+| 9 + 10 | final code (mod files unchanged since commit bea7fe2) | 50 of 52 scenario passes, plus one re-run | See below. Round 9's second pass broke the lab after a death. The server fixture kept addressing the dead character, so later runs had no zombies at all. Those runs are discarded, the lab was fixed (living player, heals on both sides, runs without zombies are lab errors), and round 10 re-ran them. |
 
 Between rounds 4 and 5, an independent audit of the core logic found 13 defects. All are fixed. The main ones:
 
@@ -59,9 +59,45 @@ The HUD was written, then reviewed by a Claude model and in parallel by a GPT mo
 | reclaim-hold-releases | 1 | PASS survived untouched | 0 | 17.3 | 1.7s | stop, walk | evade | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
 | toggle-key | 1 | PASS survived untouched | 0 | 15.7 | 5.1s | walk | evade | 1.00 | trees=3% bushes=3% buildings=0% loaded=100% here=outdoors |
 
-## Final round
+## Final results (final mod code)
 
-Filled in from `report.md` of the final run.
+Two passes of all 26 scenarios: pass 1 uses the canonical layouts, pass 2 rotates every spawn pattern by a deterministic per-round angle. Pass 1 and the first nine scenarios of pass 2 come from round 9. The other seventeen pass-2 scenarios, plus a re-run of indoor-start, come from round 10.
+
+| Scenario | Pass 1 (canonical layout) | Pass 2 (rotated layout) |
+|---|---|---|
+| field-shamblers | PASS | PASS |
+| field-fast-ring | FAIL (1 hit) | PASS |
+| field-sprinter | PASS | PASS |
+| field-sprinter-pack | PASS | PASS |
+| horde-surround | PASS | PASS |
+| horde-center | PASS | PASS |
+| horde-with-sprinters | PASS | PASS |
+| town-mixed | PASS | PASS |
+| indoor-start | PASS | FAIL (1 hit) -> re-run: PASS |
+| forest-few | PASS | PASS |
+| forest-horde | PASS | PASS |
+| close-emergency | PASS | PASS |
+| sprinter-close | PASS | PASS |
+| horde-massive | PASS | PASS |
+| crawlers-and-shamblers | PASS | PASS |
+| busy-autotrigger | PASS | PASS |
+| sitting-autotrigger | PASS | PASS |
+| away-autotrigger | PASS | PASS |
+| stealth-unaware | PASS | PASS |
+| encumbered | PASS | PASS |
+| low-endurance-sprinters | PASS | PASS |
+| indoor-breach | PASS | PASS |
+| fighting-stays-manual | PASS (hands-off) | PASS (hands-off) |
+| reclaim-tap-ignored | PASS | PASS |
+| reclaim-hold-releases | PASS | PASS |
+| toggle-key | PASS | PASS |
+
+**50 of 52 scenario passes, plus a pass on re-run.** Every scenario passed in at least one layout. Survival scenarios ended with no zombie damage and no death, and the handover scenarios ended with control where required. The two misses were one hit each:
+
+- **field-fast-ring, pass 1.** Eight fast shamblers evenly spaced around the survivor leave about six tiles between neighbours. The planner rated its best route "contested", meaning no zero-risk route existed. The survivor sprinted through a gap, a zombie connected on the way past (contact briefly slows the player), and it broke free. The same scenario passed cleanly in rounds 3, 7, 8 and in pass 2.
+- **indoor-start, pass 2 (first try).** Zombies broke a window beside the sheltering survivor and the glass cut it (two wounds with the nearest zombie 8.5 tiles away). It then left through the back door and was caught once by zombies circling the house. The re-run of the same layout passed.
+
+Both point at the same remaining gap: contact that is already unavoidable can land one hit, because ZedWatch evades but does not shove or fight. Neither run came close to death from zombies.
 
 ## Other checks
 
