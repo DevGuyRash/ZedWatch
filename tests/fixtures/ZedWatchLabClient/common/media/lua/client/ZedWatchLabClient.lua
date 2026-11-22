@@ -310,10 +310,19 @@ function Lab.trackHealth(p)
     local body = p:getBodyDamage()
     local hp = body:getOverallBodyHealth()
     local wounds = body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
-    -- A new wound or a sudden drop is a hit; slow bleeding from earlier wounds is not.
+    -- A new wound or a sudden drop is a zombie hit only with a zombie in attack range; slow
+    -- bleeding is not, and wounds with no zombie near are vegetation scratches (Build 42).
     if Lab.lastHp and (hp < Lab.lastHp - 3 or wounds > (Lab.lastWounds or 0)) then
-        Lab.hits = Lab.hits + 1
-        say("DAMAGE", string.format("hp=%.1f->%.1f wounds=%d->%d", Lab.lastHp, hp, Lab.lastWounds or 0, wounds), Lab.status())
+        local near = false
+        for _, z in ipairs(Lab.zombiesNear(2.5)) do near = true end
+        local detail = string.format("hp=%.1f->%.1f wounds=%d->%d", Lab.lastHp, hp, Lab.lastWounds or 0, wounds)
+        if near then
+            Lab.hits = Lab.hits + 1
+            say("DAMAGE", detail, Lab.status())
+        else
+            Lab.scratches = (Lab.scratches or 0) + 1
+            say("SCRATCH", detail, Lab.status())
+        end
     end
     Lab.lastHp, Lab.lastWounds = hp, wounds
 end

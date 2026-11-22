@@ -28,7 +28,7 @@ Planner.W = {
     progress = 3.0,     -- moving away from pursuers
     intercept = 9.0,    -- some zombie can reach a route point before us
     crowd = 2.5,        -- zombies around the destination (idle ones included)
-    tree = 2.2,         -- forest drag along the route and at the destination
+    tree = 3.0,         -- forest drag along the route (moving through trees also scratches)
     hidden = 4.0,       -- destination out of sight of pursuers and the last-seen spot
     open = 1.5,         -- room to keep moving from the destination
     travel = 0.06,      -- per second of travel: prefer the nearer of equal options
@@ -187,8 +187,9 @@ function Planner.plan(ctx)
             entry = (c.poi and c.poi.entry) and (c.poi.safehouse and 2 or 1) or 0,
         }
         local t = c.terms
-        -- Trees cost less when they are the way to break sight of slow pursuers.
-        local treeWeight = W.tree * ((summary.seen and not outpaced) and 0.5 or 1)
+        -- Trees cost less when they are the way to break sight of slow pursuers, but never
+        -- little: moving through them slows the survivor and scratches every ~1.3 s.
+        local treeWeight = W.tree * ((summary.seen and not outpaced) and 0.7 or 1)
         c.score = W.progress * t.progress - W.intercept * t.intercept - W.crowd * t.crowd
             - treeWeight * t.tree + W.open * t.open - W.travel * t.travel - W.detour * t.detour
             + W.stick * t.stick + W.entry * t.entry * hideValue

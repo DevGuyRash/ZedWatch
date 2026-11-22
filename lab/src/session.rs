@@ -105,6 +105,7 @@ fn start_display(log: &Path) -> Result<(Child, String)> {
             Ok(())
         });
     }
+    die_with_parent(&mut command);
     let child = command.spawn().context("start Xvfb")?;
     drop(write);
     let mut reader = BufReader::new(File::from(read));
@@ -121,6 +122,23 @@ unsafe extern "C" {
     #[link_name = "pipe"]
     fn libc_pipe(fds: *mut i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn prctl(option: i32, arg2: u64, ...) -> i32;
+}
+
+/// Have the kernel terminate a child if the lab process dies first (PR_SET_PDEATHSIG), so an
+/// interrupted run never leaves a server, client or display behind.
+fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            const PR_SET_PDEATHSIG: i32 = 1;
+            const SIGTERM: u64 = 15;
+            if prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 fn fcntl_clear_cloexec(fd: i32) -> i32 {
@@ -161,7 +179,9 @@ impl Session {
         )?;
         std::fs::write(server_cache.join("Server/zwlab_SandboxVars.lua"), SANDBOX)?;
         let server_log = dir.join("server.log");
-        let mut server = game::java(game_dir)
+        let mut server_command = game::java(game_dir);
+        die_with_parent(&mut server_command);
+        let mut server = server_command
             .args(["-Xms512m", "-Xmx3072m", "-Djava.awt.headless=true", "-Dzomboid.steam=0"])
             .args(["-cp", ".:projectzomboid.jar", "zombie.network.GameServer"])
             .arg(format!("-cachedir={}", server_cache.display()))
@@ -174,6 +194,10 @@ impl Session {
             .spawn()
             .context("start dedicated server")?;
         let server_stdin = server.stdin.take();
+        std::fs::write(
+            dir.join("session.json"),
+            format!("{{\"owner_pid\": {}, \"server_pid\": {}}}\n", std::process::id(), server.id()),
+        )?;
 
         let (display, display_name) = start_display(&dir.join("display.log"))?;
         let mut session = Session {
@@ -209,7 +233,9 @@ impl Session {
         std::fs::write(client_cache.join("mods/reset-mods-42_00.txt"), "disposable lab cache\n")?;
         let menu_mods: String = ids.iter().map(|id| format!("    mod = {id},\n")).collect();
         std::fs::write(client_cache.join("mods/default.txt"), format!("VERSION = 1,\nmods\n{{\n{menu_mods}}}\nmaps\n{{\n}}\n"))?;
-        let client = game::java(game_dir)
+        let mut client_command = game::java(game_dir);
+        die_with_parent(&mut client_command);
+        let client = client_command
             .args(["-Xms1024m", "-Xmx4096m", "-Dzomboid.steam=0", "-Djava.awt.headless=true"])
             .args(["-cp", ".:projectzomboid.jar", "zombie.gameStates.MainScreenState"])
             .arg(format!("-cachedir={}", client_cache.display()))

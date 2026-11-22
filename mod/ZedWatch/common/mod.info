@@ -1,5 +1,6 @@
 name=ZedWatch
 id=ZedWatch
 description=Client-side zombie avoidance autopilot. ZedWatch watches the zombies around you, steps in when you are stuck in a stationary task or away from the keyboard, and walks, jogs, sprints, sneaks, closes doors and climbs windows only as much as it needs to keep you alive. Client Lua only; no server code.
+poster=poster.png
 modversion=0.1.0
 versionMin=42.22
