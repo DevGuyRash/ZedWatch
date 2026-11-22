@@ -555,7 +555,7 @@ function Tactics.decide(ctl, player, snap, s, t)
 
     if s.level >= Threat.THREAT and Tactics.shelterViable(ctl, player, snap, s, t) then
         Tactics.shelter(ctl, player, snap, s, t)
-    elseif s.level >= Threat.THREAT and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t)
+    elseif s.level >= Threat.THREAT and s.nearest > 1.5 and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t)
         and Tactics.unstick(ctl, player, snap, s, t) then
         ctl.tactic = "evade"
         -- The goal that got us stuck is not worth chasing again for a while.
