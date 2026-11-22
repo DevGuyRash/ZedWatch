@@ -141,7 +141,14 @@ All 26 escape and handover scenarios from the first round passed but one, each w
 | waves-forest | FAIL, died | 6 | 0 |
 | waves-town | FAIL, died | 4 | 0 |
 
-`clear-lone-idle` swung at an unaware zombie from the very edge of the axe's range and missed. Sneak attacks now strike from 0.3 tiles inside weapon range. A confirmation run of that scenario, `indoor-breach`, the fights and bandaging on the final code is recorded below.
+`clear-lone-idle` swung at an unaware zombie from the very edge of the axe's range and missed. Sneak attacks now strike from 0.3 tiles inside weapon range. ### Confirmation on the final code (f9)
+
+This run covered `clear-lone-idle`, `indoor-breach`, the five fights and bandaging; 6 of 8 passed.
+- `clear-lone-idle` killed its zombie untouched.
+- `indoor-breach` took no zombie damage, but climbing out through a window cost two glass cuts (health 66).
+- The lone shambler (axe and bare hands), fast pair and bandaging runs passed with every required kill.
+- The trio killed two of three; the third lost interest and wandered off to 16 tiles.
+- `fight-crawlers` was a lab error: one status acknowledgement timed out.
 
 ### What is not solved
 
