@@ -142,7 +142,7 @@ pub fn catalog() -> Vec<Scenario> {
     let mut fighting = base("fighting-stays-manual", "Aiming at approaching zombies: ZedWatch only warns",
         FIELD, vec![s(12.0, 0.0, 3, "shambler", 2.0)]);
     fighting.start = Start::Away;
-    fighting.setup = vec!["aim on"];
+    fighting.setup = vec!["aim on", "fight on"];
     fighting.expect_engage = false;
     fighting.expect_hands_off = true;
     fighting.seconds = 30;
@@ -206,6 +206,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let mut out = Outcome { scenario: sc.name.into(), round, min_closest: 999.0, ..Default::default() };
     session.client("zw reset")?;
     session.client("idle")?;
+    session.client("unencumber")?;
     session.client(&format!("tp {} {} 0", sc.place.0, sc.place.1))?;
     std::thread::sleep(Duration::from_secs(3));
     out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
@@ -280,6 +281,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         if dead { out.died = true; break; }
     }
     session.client("aim off").ok();
+    session.client("fight off").ok();
     let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
     if !final_ok && out.verdict.is_empty() {
         out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));

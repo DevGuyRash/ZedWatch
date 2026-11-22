@@ -191,6 +191,42 @@ function commands.aim(args)
     return tostring(on)
 end
 
+-- Swing like a fighter: raise the game's own OnWeaponSwing event every 1.2 s while on.
+function commands.fight(args)
+    Lab.fighting = args[1] ~= "off"
+    return tostring(Lab.fighting)
+end
+
+Events.OnTick.Add(function()
+    if not Lab.fighting then return end
+    local now = getTimestampMs()
+    if now < (Lab.nextSwing or 0) then return end
+    Lab.nextSwing = now + 1200
+    local p = Lab.player()
+    if p then triggerEvent("OnWeaponSwing", p, p:getPrimaryHandItem()) end
+end)
+
+-- Undo `encumber`: drop the lab's planks and its school bag.
+function commands.unencumber()
+    local p = Lab.player()
+    local inv = p:getInventory()
+    local removed = 0
+    for _, kind in ipairs({ "Base.Plank" }) do
+        local items = inv:getAllTypeRecurse(kind)
+        for i = items:size() - 1, 0, -1 do
+            local item = items:get(i)
+            item:getContainer():Remove(item)
+            removed = removed + 1
+        end
+    end
+    local back = p:getClothingItem_Back()
+    if back and back:getFullType() == "Base.Bag_Schoolbag" then
+        p:removeWornItem(back)
+        inv:Remove(back)
+    end
+    return string.format("removed=%d weight=%.1f", removed, p:getInventoryWeight())
+end
+
 function commands.endurance(args)
     Lab.player():getStats():set(CharacterStat.ENDURANCE, tonumber(args[1]))
     return args[1]
