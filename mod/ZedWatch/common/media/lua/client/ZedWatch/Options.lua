@@ -69,9 +69,15 @@ end
 Options.overrides = {}
 
 function Options.values()
+    -- The combo box stores a 1-based index; anything else in a saved file (0, 5, 2.5) is
+    -- corrupt and falls back to the default instead of silently changing takeover behaviour.
     local level = 2
     local selected = auto:getValue()
-    if type(selected) == "number" then level = selected - 1 end
+    if type(selected) == "number" and selected == math.floor(selected) and selected >= 1 and selected <= #Trigger.LEVELS then
+        level = selected - 1
+    elseif auto.setValue then
+        auto:setValue(3)
+    end
     Options._values = {
         autoLevel = math.max(0, math.min(3, level)),
         holdRelease = num(holdRelease, 1.5),

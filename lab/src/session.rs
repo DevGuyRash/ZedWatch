@@ -383,6 +383,16 @@ impl Session {
         }
     }
 
+    /// Hold a key on the private display for `hold` (xdotool key names, e.g. "w", "Insert").
+    pub fn press(&self, key: &str, hold: Duration) -> Result<()> {
+        let run = |args: &[&str]| Command::new("xdotool").env("DISPLAY", &self.display_name).args(args).status();
+        run(&["mousemove", "900", "300"])?;
+        run(&["keydown", key])?;
+        std::thread::sleep(hold);
+        run(&["keyup", key])?;
+        Ok(())
+    }
+
     pub fn wait_forever(&mut self) -> Result<()> {
         loop {
             self.check_alive()?;

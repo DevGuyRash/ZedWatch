@@ -52,6 +52,10 @@ pub struct Scenario {
     pub expect_engage: bool,
     /// Inverted check: ZedWatch must never take control (survival is not scored).
     pub expect_hands_off: bool,
+    /// Real key presses on the game window: (seconds after start, xdotool key, hold ms).
+    pub keys: Vec<(f32, &'static str, u64)>,
+    /// ZedWatch mode required when the run ends ("engaged" or "armed").
+    pub expect_final_mode: Option<&'static str>,
 }
 
 /// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
@@ -66,7 +70,7 @@ fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<S
     Scenario {
         name, summary, place: at, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
-        expect_hands_off: false,
+        expect_hands_off: false, keys: vec![], expect_final_mode: None,
     }
 }
 
@@ -142,7 +146,24 @@ pub fn catalog() -> Vec<Scenario> {
     fighting.expect_engage = false;
     fighting.expect_hands_off = true;
     fighting.seconds = 30;
-    list.extend([busy, sitting, away, stealth, heavy, tired, breach, fighting]);
+    // Taking control back must be deliberate: a tap is ignored, a held key releases.
+    let mut tap = base("reclaim-tap-ignored", "A brief movement key tap while ZedWatch evades: it keeps control",
+        FIELD, vec![s(14.0, 0.0, 3, "shambler", 2.0)]);
+    tap.keys = vec![(6.0, "w", 300)];
+    tap.seconds = 18;
+    tap.expect_final_mode = Some("engaged");
+    let mut hold = base("reclaim-hold-releases", "Holding a movement key gives control back",
+        FIELD, vec![s(16.0, 0.0, 2, "shambler", 2.0)]);
+    hold.keys = vec![(6.0, "w", 2500)];
+    hold.seconds = 16;
+    hold.expect_final_mode = Some("armed");
+    let mut key_on = base("toggle-key", "The ZedWatch key takes control (Insert)",
+        FIELD, vec![s(18.0, 0.0, 2, "shambler", 2.0)]);
+    key_on.start = Start::Away;
+    key_on.keys = vec![(3.0, "Insert", 150)];
+    key_on.seconds = 12;
+    key_on.expect_final_mode = Some("engaged");
+    list.extend([busy, sitting, away, stealth, heavy, tired, breach, fighting, tap, hold, key_on]);
     list
 }
 
@@ -223,7 +244,14 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let started = Instant::now();
     let deadline = started + Duration::from_secs(sc.seconds);
     let mut last_status = String::new();
+    let mut keys = sc.keys.clone();
+    let mut final_mode = String::new();
     while Instant::now() < deadline {
+        while let Some(&(at, key, hold)) = keys.first() {
+            if started.elapsed().as_secs_f32() < at { break; }
+            keys.remove(0);
+            session.press(key, Duration::from_millis(hold))?;
+        }
         std::thread::sleep(Duration::from_millis(1500));
         let line = match session.client("status") {
             Ok(line) => line,
@@ -234,6 +262,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         let dead = field(&line, "dead") == Some("true");
         let closest: f32 = field(&line, "closest").and_then(|v| v.parse().ok()).unwrap_or(999.0);
         let mode = field(&line, "zw").unwrap_or("");
+        final_mode = mode.to_string();
         let gait = field(&line, "gait").unwrap_or("").to_string();
         let tactic = field(&line, "tactic").unwrap_or("").to_string();
         out.end_endurance = field(&line, "end").and_then(|v| v.parse().ok()).unwrap_or(0.0);
@@ -251,6 +280,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         if dead { out.died = true; break; }
     }
     session.client("aim off").ok();
+    let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
+    if !final_ok && out.verdict.is_empty() {
+        out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));
+    }
     out.passed = if sc.expect_hands_off {
         out.verdict.is_empty() && !out.engaged
     } else {
