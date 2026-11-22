@@ -12,6 +12,7 @@ local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
 local Options = require "ZedWatch/Options"
 local Tactics = require "ZedWatch/Tactics"
+local Fight = require "ZedWatch/Fight"
 
 local Controller = {}
 
@@ -27,7 +28,7 @@ function Controller.new(player)
         lastThinkT = 0, lastPlanT = -1e9, entriesT = -1e9, entries = {},
         lastInputT = t, lastAttackT = -1e9, moveSince = nil, aimSince = nil,
         moving = false, assist = false, advice = nil, closed = {}, badGoals = {},
-        badWindows = {}, badDoors = {},
+        badWindows = {}, badDoors = {}, fight = Fight.newState(),
     }
 end
 
@@ -43,6 +44,7 @@ local function clearTransient(ctl)
     ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
+    ctl.fight.waitFor, ctl.trappedT = nil, nil
 end
 
 function Controller.engage(ctl, player, reason)
@@ -87,6 +89,8 @@ end
 -- Movement or aiming held long enough is an explicit request for control.
 local function checkReclaim(ctl, player, t)
     local moving, aiming = player:pressedMovement(false), player:isAiming()
+    -- Our own attacks can raise the aiming flag; they are not the player's input.
+    if ctl.mode == "engaged" and t - (ctl.fight.lastStrikeT or -1e9) < 1.5 then aiming = false end
     -- Movement and aiming are player input on keyboard and gamepad alike.
     if moving or aiming then ctl.lastInputT = t end
     if not moving then ctl.needFreshMove = false end
@@ -189,6 +193,7 @@ function Controller.update(ctl, player)
             if status ~= "working" then ctl.moving = false end
         end
         doorsBehind(ctl, player, t)
+        Fight.frame(ctl, player, t)
     end
 end
 

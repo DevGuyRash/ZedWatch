@@ -79,7 +79,46 @@ function Lab.heal()
     return string.format("hp=%.1f", body:getOverallBodyHealth())
 end
 
+-- Items for the survivor: inventories are server-authoritative, so lab items are created
+-- here and replicated; equipping then works through vanilla timed actions on the client.
+Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
+    "Base.Plank", "Base.HuntingKnife", "Base.Hammer" }
+
+function Lab.give(fullType, condition)
+    local p = Lab.player()
+    if not p then return "no player" end
+    local item = instanceItem(fullType)
+    if not item then return "no such item" end
+    if condition then item:setCondition(condition) end
+    p:getInventory():AddItem(item)
+    sendAddItemToContainer(p:getInventory(), item)
+    return item:getFullType() .. " id=" .. item:getID()
+end
+
+function Lab.strip()
+    local p = Lab.player()
+    if not p then return "no player" end
+    local inv, n = p:getInventory(), 0
+    for _, kind in ipairs(Lab.LAB_ITEMS) do
+        local items = inv:getAllTypeRecurse(kind)
+        for i = items:size() - 1, 0, -1 do
+            local item = items:get(i)
+            if p:getPrimaryHandItem() == item then p:setPrimaryHandItem(nil) end
+            if p:getSecondaryHandItem() == item then p:setSecondaryHandItem(nil) end
+            local c = item:getContainer()
+            c:Remove(item)
+            sendRemoveItemFromContainer(c, item)
+            n = n + 1
+        end
+    end
+    return n
+end
+
 local commands = {}
+
+function commands.give(a) return Lab.give(a[1], tonumber(a[2])) end
+
+function commands.strip() return Lab.strip() end
 
 function commands.heal() return Lab.heal() end
 

@@ -95,10 +95,11 @@ function Lab.status()
         if d < close then close = d end
     end
     local zw = ZedWatch and ZedWatch.status and ZedWatch.status(p) or {}
-    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d dead=%s zw=%s gait=%s tactic=%s",
+    local weapon = p:getPrimaryHandItem()
+    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s",
         p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
-        p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, tostring(p:isDead()),
-        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic))
+        p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, Lab.kills or 0, tostring(p:isDead()),
+        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none")
 end
 
 -- Commands ------------------------------------------------------------------------------
@@ -126,7 +127,35 @@ function commands.heal()
     return healthSummary(p)
 end
 
-function commands.resetHits() Lab.hits = 0; return "0" end
+function commands.resetHits() Lab.hits, Lab.kills = 0, 0; return "0" end
+
+-- Kills near the survivor, from the game's own death event.
+Events.OnZombieDead.Add(function(zombie)
+    local p = Lab.player()
+    if p and IsoUtils.DistanceTo(zombie:getX(), zombie:getY(), p:getX(), p:getY()) < 30 then
+        Lab.kills = (Lab.kills or 0) + 1
+        say("KILL", Lab.kills)
+    end
+end)
+
+-- equip <fullType>: equip a carried weapon the vanilla way (both hands for two-handers).
+-- Lab items are created on the server (`give`), where inventories are authoritative.
+function commands.equip(args)
+    local p = Lab.player()
+    local item = p:getInventory():getFirstTypeRecurse(args[1])
+    if not item then return "not carried" end
+    ISTimedActionQueue.add(ISEquipWeaponAction:new(p, item, 20, true, item:isTwoHandWeapon()))
+    return item:getFullType()
+end
+
+-- Drop whatever the lab put in the survivor's hands before the server removes the items.
+function commands.unequip()
+    local p = Lab.player()
+    ISTimedActionQueue.clear(p)
+    p:setPrimaryHandItem(nil)
+    p:setSecondaryHandItem(nil)
+    return "ok"
+end
 
 Lab.deaths = Lab.deaths or 0
 

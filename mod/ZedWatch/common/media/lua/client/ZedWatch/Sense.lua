@@ -96,6 +96,74 @@ local function isDown(z)
     return z:isOnFloor() and not z:isCrawling() and not z:isFakeDead()
 end
 
+local function stateName(obj)
+    local st = obj:getCurrentState()
+    return st and tostring(st) or ""
+end
+Sense.stateName = stateName
+
+-- Busy with a melee move (swing, shove or stomp): the next one cannot start yet.
+function Sense.attacking(player)
+    if player:isAttacking() or player:isPerformingStompAnimation() then return true end
+    return stateName(player):find("SwipeStatePlayer", 1, true) ~= nil
+end
+
+-- On the floor after a fall, a failed vault or a knock-down: nothing can be done until the
+-- survivor is up again.
+function Sense.playerDown(player)
+    if player:isKnockedDown() then return true end
+    local name = stateName(player)
+    return name:find("FallDown", 1, true) ~= nil or name:find("GetUp", 1, true) ~= nil
+        or name:find("KnockedDown", 1, true) ~= nil
+end
+
+-- Fighting profile of a held item (see Combat). Anything that is not a melee weapon in
+-- working order counts as bare hands: the survivor shoves and stomps.
+Sense.UNARMED = { name = "hands", unarmed = true, range = 1.3, minRange = 0, swing = 0.65, damage = 0,
+    hits = 1, endurance = 0.005 }
+
+function Sense.weaponProfile(player, item)
+    if not item or not instanceof(item, "HandWeapon") or item:isRanged() or item:isBroken()
+        or item:getCondition() <= 0 or item:getMaxDamage() <= 0 then
+        return Sense.UNARMED
+    end
+    local speed = item:getBaseSpeed()
+    if not speed or speed <= 0 then speed = 1 end
+    return {
+        name = item:getType(), item = item,
+        range = item:getMaxRange(player), minRange = item:getMinRange(),
+        -- Prior: a 1.0-speed weapon swings in about 0.95 s (measured, axe); refined online.
+        swing = 0.95 / speed,
+        damage = (item:getMinDamage() + item:getMaxDamage()) / 2 * 0.3,
+        hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
+        condition = item:getCondition(), conditionMax = item:getConditionMax(),
+        twoHanded = item:isTwoHandWeapon(),
+    }
+end
+
+-- Every usable melee weapon the survivor carries (hands, main inventory, worn bags).
+function Sense.weapons(player)
+    local out, seen = {}, {}
+    local function add(item)
+        if item and not seen[item] and instanceof(item, "HandWeapon") then
+            seen[item] = true
+            local prof = Sense.weaponProfile(player, item)
+            if not prof.unarmed then out[#out + 1] = prof end
+        end
+    end
+    add(player:getPrimaryHandItem())
+    local items = player:getInventory():getItems()
+    for i = 0, items:size() - 1 do
+        local item = items:get(i)
+        add(item)
+        if instanceof(item, "InventoryContainer") and player:isEquippedClothing(item) then
+            local inner = item:getInventory():getItems()
+            for j = 0, inner:size() - 1 do add(inner:get(j)) end
+        end
+    end
+    return out
+end
+
 -- What the player is doing, detected generically: any timed action that is not movement is
 -- "busy", any seat is "sitting"; no mod or action names are involved.
 function Sense.activity(player, ctl, t)
@@ -126,6 +194,8 @@ function Sense.snapshot(player, ctl)
         canSprint = player:canSprint() and player:isAllowSprint(),
         canRun = player:isAllowRun(),
         sneaking = player:isSneaking(),
+        down = Sense.playerDown(player),
+        sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,
         building = player:getCurrentBuilding(),
     }
@@ -141,7 +211,8 @@ function Sense.snapshot(player, ctl)
         local d = math.sqrt(dx * dx + dy * dy)
         if d <= Threat.RELEVANT_RADIUS and not z:isDead() then
             local zz = math.floor(z:getZ())
-            local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z) }
+            local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z),
+                crawling = z:isCrawling(), climbing = stateName(z):find("Climb", 1, true) ~= nil }
             if me.building then
                 local zsq = z:getCurrentSquare()
                 entry.inside = zsq ~= nil and zsq:getBuilding() == me.building

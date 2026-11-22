@@ -201,6 +201,41 @@ function Motor.closeDoor(player, door)
     return not door:isOpen()
 end
 
+-- Melee: face the zombie and attack the way the attack button does (vanilla calls
+-- DoAttack from its attack handler). The engine picks the move itself: a swing with a
+-- weapon, a shove with bare hands or at point-blank range, a stomp on a zombie on the floor.
+function Motor.strike(m, player, zombie)
+    Motor.stop(m, player)
+    Motor.standUp(player)
+    player:faceThisObject(zombie)
+    m.ownSwingT = getTimestampMs() / 1000
+    player:DoAttack(0)
+end
+
+-- Turn to watch a zombie without moving.
+function Motor.face(player, zombie)
+    player:faceThisObject(zombie)
+end
+
+-- Equip a melee weapon with the vanilla action (both hands for two-handed weapons), after
+-- taking it out of a bag first when needed.
+function Motor.equip(m, player, item)
+    local inv = player:getInventory()
+    if item:getContainer() ~= inv then
+        local move = ISInventoryTransferAction:new(player, item, item:getContainer(), inv)
+        move.zedwatch = true
+        ISTimedActionQueue.add(move)
+    end
+    Motor.queue(m, player, ISEquipWeaponAction:new(player, item, 50, true, item:isTwoHandWeapon()), "equip")
+end
+
+-- Sit on the ground to recover endurance faster (vanilla action).
+function Motor.sit(m, player)
+    Motor.stop(m, player)
+    if player:isSitOnGround() then return end
+    Motor.queue(m, player, ISSitOnGround:new(player), "sit")
+end
+
 -- Stand up from the ground or furniture the way vanilla does.
 function Motor.standUp(player)
     if player:isSitOnGround() or player:isSittingOnFurniture() then

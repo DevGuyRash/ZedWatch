@@ -56,6 +56,15 @@ pub struct Scenario {
     pub keys: Vec<(f32, &'static str, u64)>,
     /// ZedWatch mode required when the run ends ("engaged" or "armed").
     pub expect_final_mode: Option<&'static str>,
+    /// Reinforcements: (seconds after start, spawn relative to the survivor at that moment).
+    /// Every wave is put on alert as it arrives.
+    pub waves: Vec<(f32, Spawn)>,
+    /// The run only passes with at least this many kills near the survivor.
+    pub expect_kills: u32,
+    /// Items the survivor carries, created on the server: (full type, equip it).
+    pub items: Vec<(&'static str, bool)>,
+    /// The run only passes if ZedWatch used this tactic at some point.
+    pub expect_tactic: Option<&'static str>,
 }
 
 /// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
@@ -70,7 +79,8 @@ fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<S
     Scenario {
         name, summary, place: at, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
-        expect_hands_off: false, keys: vec![], expect_final_mode: None,
+        expect_hands_off: false, keys: vec![], expect_final_mode: None, waves: vec![], expect_kills: 0,
+        expect_tactic: None, items: vec![],
     }
 }
 
@@ -167,6 +177,65 @@ pub fn catalog() -> Vec<Scenario> {
     key_on.seconds = 12;
     key_on.expect_final_mode = Some("engaged");
     list.extend([busy, sitting, away, stealth, heavy, tired, breach, fighting, tap, hold, key_on]);
+    list.extend(fights());
+    list
+}
+
+/// Reinforcements arriving every `every` seconds from a new side each time (golden-angle
+/// steps), `count` at a time, alternating shamblers and fast shamblers.
+fn waves(first: f32, every: f32, n: u32, dist: f32, count: u32) -> Vec<(f32, Spawn)> {
+    (0..n)
+        .map(|k| {
+            let a = k as f32 * 2.399_963;
+            let speed = if k % 2 == 0 { "shambler" } else { "fast" };
+            (first + k as f32 * every, s(a.cos() * dist, a.sin() * dist, count, speed, 2.0))
+        })
+        .collect()
+}
+
+/// Fighting back: winnable fights must be won, and sustained pressure from every side must
+/// be survived for minutes, killing what can be killed safely.
+fn fights() -> Vec<Scenario> {
+    use place::*;
+    let fight = |name, summary, at, spawns, weapon: Option<&'static str>, kills: u32, seconds: u64| {
+        let mut sc = base(name, summary, at, spawns);
+        if let Some(w) = weapon {
+            sc.items = vec![(w, true)];
+        }
+        sc.expect_kills = kills;
+        sc.seconds = seconds;
+        sc
+    };
+    let mut list = vec![
+        fight("fight-lone-shambler", "One shambler and an axe: kill it", FIELD,
+            vec![s(9.0, 0.0, 1, "shambler", 0.0)], Some("Base.Axe"), 1, 60),
+        fight("fight-unarmed-shambler", "One shambler and bare hands: shove it down and stomp it", FIELD,
+            vec![s(9.0, 0.0, 1, "shambler", 0.0)], None, 1, 75),
+        fight("fight-shambler-trio", "Three shamblers from one side and a baseball bat", FIELD,
+            vec![s(10.0, 0.0, 3, "shambler", 2.5)], Some("Base.BaseballBat"), 3, 100),
+        fight("fight-fast-pair", "Two fast shamblers and an axe", FIELD,
+            vec![s(12.0, 2.0, 1, "fast", 0.0), s(-11.0, -3.0, 1, "fast", 0.0)], Some("Base.Axe"), 2, 90),
+        fight("fight-crawlers", "Crawlers underfoot and a crowbar: stomp or swing them dead", FIELD,
+            vec![s(4.0, 2.0, 1, "crawler", 0.0), s(-4.0, 3.0, 1, "crawler", 0.0)], Some("Base.Crowbar"), 2, 75),
+    ];
+    let wave = |name, summary, at, weapon, kills| {
+        let mut sc = fight(name, summary, at, vec![s(12.0, 0.0, 3, "shambler", 2.0)], Some(weapon), kills, 300);
+        sc.waves = waves(25.0, 25.0, 10, 17.0, 3);
+        sc
+    };
+    list.extend([
+        wave("waves-field", "Five minutes of zombies from every side on open ground, with an axe", FIELD, "Base.Axe", 8),
+        wave("waves-house", "Five minutes of zombies converging on a house, with an axe", INDOOR, "Base.Axe", 5),
+        wave("waves-forest", "Five minutes of zombies from every side in the woods, with a bat", FOREST, "Base.BaseballBat", 5),
+        wave("waves-town", "Five minutes of zombies from every side in town, with a crowbar", TOWN, "Base.Crowbar", 5),
+    ]);
+    let mut rest = base("rest-recovers", "Exhausted after a fight with nothing near: sit down and recover", FIELD,
+        vec![s(35.0, 0.0, 1, "shambler", 0.0)]);
+    rest.setup = vec!["endurance 0.2"];
+    rest.aggro = false;
+    rest.seconds = 50;
+    rest.expect_tactic = Some("rest");
+    list.push(rest);
     list
 }
 
@@ -180,6 +249,7 @@ struct Outcome {
     died: bool,
     engaged: bool,
     engaged_after_s: Option<f32>,
+    kills: u32,
     min_closest: f32,
     gaits: Vec<String>,
     tactics: Vec<String>,
@@ -211,6 +281,8 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     session.client("zw reset")?;
     session.client("idle")?;
     session.client("unencumber")?;
+    session.client("unequip")?;
+    session.server("strip")?;
     session.client(&format!("tp {} {} 0", sc.place.0, sc.place.1))?;
     std::thread::sleep(Duration::from_secs(3));
     out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
@@ -228,6 +300,14 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     for cmd in &sc.setup {
         session.client(cmd)?;
     }
+    for (item, equip) in &sc.items {
+        session.server(&format!("give {item}"))?;
+        if *equip {
+            std::thread::sleep(Duration::from_millis(800));
+            session.client(&format!("equip {item}"))?;
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+    }
     match sc.start {
         Start::Busy => { session.client("busy")?; }
         Start::Sitting => { session.client("sit")?; }
@@ -236,10 +316,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     std::thread::sleep(Duration::from_secs(2));
     let angle = rotation(sc.name, round);
     for sp in &sc.spawns {
-        let (dx, dy) = (sp.dx * angle.cos() - sp.dy * angle.sin(), sp.dx * angle.sin() + sp.dy * angle.cos());
-        let crawler = sp.speed == "crawler";
-        let speed = if crawler { "shambler" } else { sp.speed };
-        session.server(&format!("spawn {dx:.1} {dy:.1} {} {speed} {:.1}{}", sp.count, sp.spread, if crawler { " crawler" } else { "" }))?;
+        spawn(session, sp, angle)?;
     }
     std::thread::sleep(Duration::from_millis(1500));
     if sc.aggro {
@@ -253,12 +330,24 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let deadline = started + Duration::from_secs(sc.seconds);
     let mut last_status = String::new();
     let mut keys = sc.keys.clone();
+    let mut waves = sc.waves.clone();
     let mut final_mode = String::new();
     while Instant::now() < deadline {
         while let Some(&(at, key, hold)) = keys.first() {
             if started.elapsed().as_secs_f32() < at { break; }
             keys.remove(0);
             session.press(key, Duration::from_millis(hold))?;
+        }
+        let mut spawned = false;
+        while let Some(&(at, sp)) = waves.first() {
+            if started.elapsed().as_secs_f32() < at { break; }
+            waves.remove(0);
+            spawn(session, &sp, angle)?;
+            spawned = true;
+        }
+        if spawned {
+            std::thread::sleep(Duration::from_millis(1000));
+            session.client("aggro 45")?;
         }
         std::thread::sleep(Duration::from_millis(1500));
         let line = match session.client("status") {
@@ -275,6 +364,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         let tactic = field(&line, "tactic").unwrap_or("").to_string();
         out.end_endurance = field(&line, "end").and_then(|v| v.parse().ok()).unwrap_or(0.0);
         out.hits = out.hits.max(hits);
+        out.kills = out.kills.max(field(&line, "kills").and_then(|v| v.parse().ok()).unwrap_or(0));
         out.min_closest = out.min_closest.min(closest);
         if closest < 30.0 { saw_zombies = true; }
         if mode == "engaged" && !out.engaged {
@@ -294,6 +384,11 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     if !sc.spawns.is_empty() && !saw_zombies && out.verdict.is_empty() {
         out.verdict = "lab error: no zombies reached the survivor's area".into();
     }
+    if let Some(tactic) = sc.expect_tactic {
+        if out.verdict.is_empty() && !out.tactics.iter().any(|t| t == tactic) {
+            out.verdict = format!("never used the {tactic} tactic");
+        }
+    }
     let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
     if !final_ok && out.verdict.is_empty() {
         out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));
@@ -302,6 +397,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         out.verdict.is_empty() && !out.engaged
     } else {
         out.verdict.is_empty() && out.hits == 0 && !out.died && (out.engaged || !sc.expect_engage)
+            && out.kills >= sc.expect_kills
     };
     if out.verdict.is_empty() && sc.expect_hands_off {
         out.verdict = if out.passed { "stayed hands-off while fighting".into() } else { "took control from a fighter".into() };
@@ -310,6 +406,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         out.verdict = if out.passed { "survived untouched".into() }
             else if out.died { "died".into() }
             else if out.hits > 0 { format!("took {} hit(s)", out.hits) }
+            else if out.kills < sc.expect_kills { format!("killed {} of the {} required", out.kills, sc.expect_kills) }
             else { "never took control".into() };
     }
     let dump = session.client("zw dump").unwrap_or_default();
@@ -325,15 +422,24 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     Ok(out)
 }
 
+/// Place one group of zombies relative to the survivor, rotated by the round's angle.
+fn spawn(session: &mut Session, sp: &Spawn, angle: f32) -> Result<()> {
+    let (dx, dy) = (sp.dx * angle.cos() - sp.dy * angle.sin(), sp.dx * angle.sin() + sp.dy * angle.cos());
+    let crawler = sp.speed == "crawler";
+    let speed = if crawler { "shambler" } else { sp.speed };
+    session.server(&format!("spawn {dx:.1} {dy:.1} {} {speed} {:.1}{}", sp.count, sp.spread, if crawler { " crawler" } else { "" }))?;
+    Ok(())
+}
+
 fn write_report(dir: &Path, outcomes: &[Outcome]) -> Result<()> {
     std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(outcomes)? + "\n")?;
     let passed = outcomes.iter().filter(|o| o.passed).count();
     let mut md = format!("# ZedWatch scenario report\n\n{passed}/{} runs passed (survival runs: no zombie damage, no death, ZedWatch took control; handover runs: control ended where required).\n\n", outcomes.len());
-    md.push_str("| Scenario | Round | Result | Hits | Closest | Took control after | Gaits | Tactics | End endurance | Terrain (r=10) |\n");
-    md.push_str("|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("| Scenario | Round | Result | Hits | Kills | Closest | Took control after | Gaits | Tactics | End endurance | Terrain (r=10) |\n");
+    md.push_str("|---|---|---|---|---|---|---|---|---|---|---|\n");
     for o in outcomes {
-        let _ = writeln!(md, "| {} | {} | {} {} | {} | {:.1} | {} | {} | {} | {:.2} | {} |", o.scenario, o.round,
-            if o.passed { "PASS" } else { "FAIL" }, o.verdict, o.hits, o.min_closest,
+        let _ = writeln!(md, "| {} | {} | {} {} | {} | {} | {:.1} | {} | {} | {} | {:.2} | {} |", o.scenario, o.round,
+            if o.passed { "PASS" } else { "FAIL" }, o.verdict, o.hits, o.kills, o.min_closest,
             o.engaged_after_s.map(|s| format!("{s:.1}s")).unwrap_or_else(|| "-".into()),
             o.gaits.join(", "), o.tactics.join(", "), o.end_endurance, o.terrain);
     }

@@ -6,6 +6,7 @@ local Options = require "ZedWatch/Options"
 local Hud = require "ZedWatch/Hud"
 local Sense = require "ZedWatch/Sense"
 local Threat = require "ZedWatch/Threat"
+local Fight = require "ZedWatch/Fight"
 
 ZedWatch = ZedWatch or {}
 ZedWatch.controllers = ZedWatch.controllers or {}
@@ -46,8 +47,15 @@ Events.OnMouseMove.Add(noteInput)
 
 Events.OnWeaponSwing.Add(function(character)
     if instanceof(character, "IsoPlayer") and character:isLocalPlayer() then
-        controllerFor(character).lastAttackT = Sense.now()
+        local ctl = controllerFor(character)
+        -- ZedWatch's own swings are not the player fighting.
+        local now = Sense.now()
+        if now - (ctl.fight.lastStrikeT or -1e9) > 0.5 then ctl.lastAttackT = now end
     end
+end)
+
+Events.OnZombieDead.Add(function(zombie)
+    for _, ctl in pairs(ZedWatch.controllers) do Fight.onZombieDead(ctl, zombie) end
 end)
 
 Events.OnPlayerDeath.Add(function(player)
@@ -65,7 +73,7 @@ function ZedWatch.status(player)
     return {
         mode = ctl.mode, tactic = ctl.tactic, gait = ctl.moving and ctl.gait or "stop",
         level = s and Threat.LEVEL_NAME[s.level], engaged = s and #s.engaged or 0,
-        reason = ctl.reason, activity = ctl.activity,
+        reason = ctl.reason, activity = ctl.activity, kills = ctl.fight.kills or 0,
     }
 end
 
@@ -94,7 +102,7 @@ function ZedWatch.labCommand(player, args)
         return string.format("mode=%s tactic=%s gait=%s level=%s engaged=%d minTtc=%.1f nearest=%.1f cov=%.2f why=%s model=%s",
             ctl.mode, tostring(ctl.tactic), tostring(ctl.gait), tostring(Threat.LEVEL_NAME[s.level or 0]),
             s.engaged and #s.engaged or 0, math.min(s.minTtc or 0, 999), math.min(s.nearest or 0, 999),
-            s.coverage or 0, tostring(ctl.planWhy),
+            s.coverage or 0, tostring(ctl.planWhy) .. " fight=" .. tostring(ctl.fightWhy),
             string.format("w%.2f r%.2f s%.2f z%.2f/%.2f/%.2f", ctl.model.player.walk, ctl.model.player.run,
                 ctl.model.player.sprint, ctl.model.zombie[1], ctl.model.zombie[2], ctl.model.zombie[3]))
     end

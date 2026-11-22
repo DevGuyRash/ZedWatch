@@ -3,6 +3,7 @@
 
 require "PZAPI/ModOptions"
 local Trigger = require "ZedWatch/Trigger"
+local Combat = require "ZedWatch/Combat"
 
 local Options = {}
 
@@ -34,6 +35,17 @@ if not auto then
         "When ZedWatch may take control without being asked. It never takes over while you drive.")
     for _, label in ipairs(Trigger.LEVELS) do auto:addItem(label, label == Trigger.LEVELS[3]) end
 end
+
+local combat = get("combatLevel")
+if not combat then
+    combat = settings:addComboBox("combatLevel", "Fight back",
+        "When ZedWatch may fight instead of only running. It swings, shoves and stomps only when no other zombie can reach you before the move is done, and runs when a fight cannot be won.")
+    for _, label in ipairs(Combat.LEVELS) do combat:addItem(label, label == Combat.LEVELS[3]) end
+end
+local rest = tick("rest", "Sit down to recover endurance when safe", true,
+    "With nothing close, ZedWatch sits on the ground to recover endurance faster, and stands up as soon as anything approaches.")
+local swapWeapons = tick("swapWeapons", "Switch to a better or unbroken weapon", true,
+    "When it is safe, ZedWatch equips the best weapon you carry, and replaces a broken one.")
 
 local holdRelease = slider("holdRelease", "Hold movement to take control back (seconds)", 0, 5, 0.25, 1.5,
     "Holding a movement key this long gives control back. Brief or accidental key presses are ignored. 0 disables taking control back by moving; use the key instead.")
@@ -78,7 +90,17 @@ function Options.values()
     elseif auto.setValue then
         auto:setValue(3)
     end
+    local combatLevel = 2
+    local cv = combat:getValue()
+    if type(cv) == "number" and cv == math.floor(cv) and cv >= 1 and cv <= #Combat.LEVELS then
+        combatLevel = cv - 1
+    elseif combat.setValue then
+        combat:setValue(3)
+    end
     Options._values = {
+        combatLevel = combatLevel,
+        rest = rest:getValue() == true,
+        swapWeapons = swapWeapons:getValue() == true,
         autoLevel = math.max(0, math.min(3, level)),
         holdRelease = num(holdRelease, 1.5),
         aimRelease = aimRelease:getValue() == true,

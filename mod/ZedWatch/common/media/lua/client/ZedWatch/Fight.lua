@@ -1,0 +1,254 @@
+-- ZedWatch fighting: carries out Combat's decisions in the world.
+--   fight    the crowd is beatable (or there is no way out): swing, shove and stomp one
+--            zombie at a time, stepping back to keep them from arriving together (kiting)
+--   rest     nothing close and endurance low: sit on the ground to recover faster
+--   arm      safe moment: equip the best melee weapon carried, replace a broken one
+-- Combat (pure) decides; Fight reads the controller's snapshot and acts through Motor.
+
+local Model = require "ZedWatch/Model"
+local Combat = require "ZedWatch/Combat"
+local Planner = require "ZedWatch/Planner"
+local Sense = require "ZedWatch/Sense"
+local Motor = require "ZedWatch/Motor"
+
+local Fight = {}
+
+Fight.NEAR = 12              -- zombies within this radius take part in fight decisions
+Fight.EXIT_THINKS = 3        -- consecutive "not viable" verdicts before giving a fight up
+Fight.ARM_INTERVAL = 8
+Fight.REST_FULL = 0.95
+
+local function log(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+    print("[ZedWatch] " .. table.concat(parts, " "))
+end
+
+function Fight.newState()
+    return { stats = {}, struck = {}, swing = {}, notViable = 0 }
+end
+
+local function statsFor(f, name)
+    local st = f.stats[name]
+    if not st then st = Combat.newStats(); f.stats[name] = st end
+    return st
+end
+
+-- The held weapon's profile with what this session has learned about it: how long a swing
+-- really takes and how many hits a kill really needs.
+function Fight.profile(ctl, player)
+    local prof = Sense.weaponProfile(player, player:getPrimaryHandItem())
+    local f = ctl.fight
+    local learned = f.swing[prof.name]
+    if learned then
+        local copy = {}
+        for k, v in pairs(prof) do copy[k] = v end
+        copy.swing = learned
+        prof = copy
+    end
+    return prof, statsFor(f, prof.name).perKill
+end
+
+-- Per frame: learn swing duration from our own attacks, and fire a pending "wait for it"
+-- strike the moment the zombie walks into range (a 0.2 s think step is too coarse).
+function Fight.frame(ctl, player, t)
+    local f = ctl.fight
+    local m = ctl.motor
+    if f.swingStart then
+        if not Sense.attacking(player) and t - f.swingStart > 0.15 then
+            local d = t - f.swingStart
+            if d > 0.3 and d < 3 then
+                local prev = f.swing[f.swingName]
+                f.swing[f.swingName] = prev and (prev * 0.7 + d * 0.3) or d
+            end
+            f.swingStart = nil
+        end
+        return
+    end
+    local w = f.waitFor
+    if not w or t > w.untilT then f.waitFor = nil; return end
+    local z = w.target
+    if z:isDead() then f.waitFor = nil; return end
+    local d = Planner.dist(z:getX(), z:getY(), player:getX(), player:getY())
+    if d <= w.range then
+        f.waitFor = nil
+        Fight.strike(ctl, player, z, w.name, t)
+    else
+        Motor.face(player, z)
+    end
+end
+
+function Fight.strike(ctl, player, z, name, t)
+    local f = ctl.fight
+    Motor.strike(ctl.motor, player, z)
+    ctl.moving = false
+    f.swingStart, f.swingName = t, name
+    f.struck[z] = (f.struck[z] or 0) + 1
+    f.lastStrikeT = t
+end
+
+-- A zombie died: if we had been hitting it, learn how many blows a kill takes.
+function Fight.onZombieDead(ctl, zombie)
+    local f = ctl.fight
+    local n = f.struck[zombie]
+    if not n then return end
+    f.struck[zombie] = nil
+    f.kills = (f.kills or 0) + 1
+    Combat.observeKill(statsFor(f, f.swingName or "hands"), n)
+end
+
+-- Step-back destination: the nearby open square that keeps every zombie farthest away in
+-- time, away from walls and corners that would pin us.
+function Fight.retreatPoint(me, zeds, world)
+    local best, bestScore
+    for _, r in ipairs({ 1.6, 3.0 }) do
+        for k = 0, 15 do
+            local a = k * math.pi / 8
+            local x, y = me.x + math.cos(a) * r, me.y + math.sin(a) * r
+            if world:walkable(x, y, me.z) and Motor.lineClear(me.x, me.y, x, y, me.z) then
+                local p = { x = x, y = y }
+                local worst = Combat.othersTime(p, zeds, nil)
+                local open = 0
+                for _, o in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+                    if world:walkable(x + o[1], y + o[2], me.z) then open = open + 1 end
+                end
+                local score = math.min(worst, 8) + open * 0.35 - r * 0.1
+                if not bestScore or score > bestScore then best, bestScore = p, score end
+            end
+        end
+    end
+    return best
+end
+
+-- Zombies that matter for the next few seconds of fighting.
+local function nearby(s)
+    local out = {}
+    for _, z in ipairs(s.all) do
+        if z.dist <= Fight.NEAR then out[#out + 1] = z end
+    end
+    return out
+end
+Fight.nearby = nearby
+
+-- Carry out one Combat decision. Returns the decision.
+local function act(ctl, player, snap, s, t, prof, zeds)
+    local me = snap.me
+    local f = ctl.fight
+    local d = Combat.choose(me, zeds, prof)
+    f.last = d
+    if d.kind == "swing" or d.kind == "shove" or d.kind == "stomp" then
+        Fight.strike(ctl, player, d.target.id, prof.name, t)
+    elseif d.kind == "wait" then
+        if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
+        ctl.goal = nil
+        local range = prof.unarmed and (Model.REACH + 0.3) or prof.range
+        f.waitFor = { target = d.target.id, range = range, name = prof.name, untilT = t + 0.6 }
+        Motor.face(player, d.target.id)
+    elseif d.kind == "approach" then
+        ctl.gait = "walk"
+        ctl.goal = { x = d.target.x, y = d.target.y, z = me.z, why = "finishing a downed zombie" }
+        Motor.goTo(ctl.motor, player, d.target.x, d.target.y, me.z, t)
+        ctl.moving = true
+    elseif d.kind == "retreat" then
+        local p = Fight.retreatPoint(me, zeds, Sense.world())
+        if p then
+            local fast = false
+            for _, z in ipairs(zeds) do
+                if not z.down and z.class == Model.FAST and z.d and z.d < 5 then fast = true end
+                if not z.down and z.class == Model.SPRINTER and z.d and z.d < 12 then fast = true end
+            end
+            ctl.gait = fast and "run" or "walk"
+            ctl.goal = { x = p.x, y = p.y, z = me.z, why = "stepping back: " .. d.why }
+            Motor.goTo(ctl.motor, player, p.x, p.y, me.z, t)
+            ctl.moving = true
+        end
+    end
+    return d
+end
+
+-- Fight when Combat says it can be won (or there is no way out). Returns true while the
+-- fight owns the turn.
+function Fight.step(ctl, player, snap, s, t, cornered)
+    local f = ctl.fight
+    local me = snap.me
+    local prof, learned = Fight.profile(ctl, player)
+    local ok, why = Combat.viable(s, me, prof, ctl.opts.combatLevel or Combat.WINNABLE, cornered, learned)
+    if ok then
+        f.notViable = 0
+    elseif ctl.tactic == "fight" and f.notViable < Fight.EXIT_THINKS and why ~= "several sprinters" then
+        f.notViable = f.notViable + 1
+        ok = true
+    end
+    if not ok then
+        if ctl.tactic == "fight" then log("fight over:", why) end
+        f.waitFor = nil
+        return false
+    end
+    if ctl.tactic ~= "fight" then log("fighting:", why, "with", prof.name) end
+    ctl.tactic, ctl.fightWhy = "fight", why
+    if me.sitting then Motor.standUp(player); return true end
+    if Sense.attacking(player) then return true end
+    local d = act(ctl, player, snap, s, t, prof, nearby(s))
+    ctl.planWhy = d.kind .. ": " .. d.why
+    return true
+end
+
+-- While running away: a zombie at arm's length gets shoved (or hit) when that is safe, and
+-- a lone leader of a chasing line gets hit when nothing else is close (kiting). Returns
+-- true when a strike was made.
+function Fight.opportunity(ctl, player, snap, s, t)
+    local level = ctl.opts.combatLevel or Combat.WINNABLE
+    if level == Combat.NEVER or Sense.attacking(player) or snap.me.sitting then return false end
+    local prof = Fight.profile(ctl, player)
+    local zeds = nearby(s)
+    local d = Combat.choose(snap.me, zeds, prof)
+    if d.kind ~= "swing" and d.kind ~= "shove" then return false end
+    local close = d.target.d and d.target.d <= Model.REACH + 0.25
+    if not close and level < Combat.WINNABLE then return false end
+    Fight.strike(ctl, player, d.target.id, prof.name, t)
+    ctl.planWhy = "strike while escaping: " .. d.why
+    return true
+end
+
+-- Sit down to recover when nothing is close; stand when rested. Returns true while resting.
+function Fight.rest(ctl, player, snap, s, t)
+    local me = snap.me
+    if not ctl.opts.rest then return false end
+    local sitting = me.sitting
+    if sitting and (me.endurance or 1) >= Fight.REST_FULL then
+        Motor.standUp(player)
+        return false
+    end
+    if not sitting and (me.endurance or 1) >= Combat.REST_ENDURANCE then return false end
+    if #s.engaged > 0 or s.nearest < 15 then
+        if sitting then Motor.standUp(player) end
+        return false
+    end
+    if not sitting and not Motor.actionBusy(ctl.motor, player) then
+        Motor.sit(ctl.motor, player)
+        log(string.format("resting (endurance %.2f)", me.endurance or 0))
+    end
+    ctl.tactic = "rest"
+    ctl.moving = false
+    return true
+end
+
+-- Equip the best weapon carried when there is time. Returns true when an equip was queued.
+function Fight.arm(ctl, player, s, t)
+    if not ctl.opts.swapWeapons or t < (ctl.fight.armRetryT or 0) then return false end
+    if #s.engaged > 0 and s.minTtc < 8 then return false end
+    ctl.fight.armRetryT = t + Fight.ARM_INTERVAL
+    local current = Sense.weaponProfile(player, player:getPrimaryHandItem())
+    local best, bestScore = Combat.best(Sense.weapons(player))
+    if not best or best.item == current.item then return false end
+    if not current.unarmed and bestScore < Combat.score(current) * 1.3 then return false end
+    -- A two-handed weapon would drop what is in the other hand; only for weapons.
+    Motor.stop(ctl.motor, player)
+    ctl.moving = false
+    Motor.equip(ctl.motor, player, best.item)
+    ctl.tactic = "arm"
+    log("equipping", best.name, current.unarmed and "(empty-handed)" or ("over " .. current.name))
+    return true
+end
+
+return Fight

@@ -14,6 +14,7 @@ local Gait = require "ZedWatch/Gait"
 local Planner = require "ZedWatch/Planner"
 local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
+local Fight = require "ZedWatch/Fight"
 
 local Tactics = {}
 
@@ -499,9 +500,15 @@ local function exposedTo(s, snap)
 end
 
 function Tactics.decide(ctl, player, snap, s, t)
+    -- On the floor (a failed vault, a knock-down): nothing works until we are up again.
+    if snap.me.down then
+        ctl.tactic = "recover"
+        stopMoving(ctl, player)
+        return
+    end
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
-        if ctl.tactic == "organize" and s.minTtc < Tactics.PACK_MARGIN then
+        if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest") and s.minTtc < Tactics.PACK_MARGIN then
             Motor.clearActions(player)
             ctl.motor.action = nil
         elseif ctl.window then
@@ -517,6 +524,15 @@ function Tactics.decide(ctl, player, snap, s, t)
     if s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3 then
         local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
         if Tactics.organize(ctl, player, t, budget) then return end
+        if Fight.arm(ctl, player, s, t) then return end
+    end
+    -- Fight when the fight can be won, or when there is no way out.
+    -- Sheltering behind closed doors beats fighting in the open; once a zombie is inside or
+    -- at the window, it is fought where it comes in.
+    if s.level >= Threat.THREAT then
+        local cornered = (s.coverage or 0) > 0.75 or (ctl.trappedT or -1e9) > t - 2
+        local sheltered = Tactics.shelterViable(ctl, player, snap, s, t)
+        if (not sheltered or s.nearest < 2.5) and Fight.step(ctl, player, snap, s, t, cornered) then return end
     end
 
     if s.level >= Threat.THREAT and Tactics.shelterViable(ctl, player, snap, s, t) then
@@ -533,10 +549,13 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.tactic = "evade"
         local wantSneak = ctl.opts.allowSneak and not s.seen and s.sinceSeen > 3 and s.nearestEngaged > 12
         ctl.gait, ctl.gaitReason = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)
+        -- A zombie at arm's length gets shoved; a lone leader gets hit (kiting).
+        if Fight.opportunity(ctl, player, snap, s, t) then return end
         if needsReplan(ctl, t) then
             local best = Tactics.plan(ctl, player, snap, s, t, false)
             if best then
                 local trapped = best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75
+                if trapped then ctl.trappedT = t end
                 if trapped and ctl.opts.windows and Tactics.windowEscape(ctl, player, snap, s, t) then return end
                 go(ctl, player, best, t)
             end
@@ -562,10 +581,12 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.tactic = "lurk"
         stopMoving(ctl, player)
         ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
+        Fight.rest(ctl, player, snap, s, t)
     else
         ctl.tactic = "standby"
         stopMoving(ctl, player)
         ctl.holdGait = "walk"
+        Fight.rest(ctl, player, snap, s, t)
     end
 end
 
