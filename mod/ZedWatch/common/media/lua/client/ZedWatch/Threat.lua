@@ -19,6 +19,7 @@ Threat.ENGAGE_MEMORY = 25      -- seconds a pursuer stays engaged without fresh 
 Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area "aware"
 Threat.RELEVANT_RADIUS = 40    -- zombies beyond this are ignored entirely
 Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (big hordes)
+Threat.STAIRS_DETOUR = 6       -- extra tiles for a pursuer one floor away (find the stairs)
 
 function Threat.newMemory()
     return { engagedUntil = {}, lastSeen = nil, lastSeenT = -1e9 }
@@ -68,7 +69,23 @@ function Threat.assess(snap, model, memory)
         fastestClass = nil, pursuitSpeed = 0, seen = false, adjacent = 0,
         level = Threat.CALM, coverage = 0,
     }
+    -- Forget pursuers whose memory expired (keeps the table from growing all session).
+    for id, untilT in pairs(memory.engagedUntil) do
+        if untilT <= now then memory.engagedUntil[id] = nil end
+    end
     for _, z in ipairs(snap.zeds) do
+        -- A pursuer one floor up or down is still coming, by way of the stairs.
+        if z.z ~= nil and z.z ~= me.z and math.abs(z.z - me.z) == 1 and z.targetsMe and not z.down then
+            z.speed = model:zombieSpeed(z.class)
+            z.engaged, z.otherFloor = true, true
+            memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
+            local d = z.dist + Threat.STAIRS_DETOUR
+            z.dist = d
+            z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05)
+            s.engaged[#s.engaged + 1] = z
+            if d < s.nearestEngaged then s.nearestEngaged = d end
+            if z.ttc < s.minTtc then s.minTtc = z.ttc end
+        end
         if z.dist <= Threat.RELEVANT_RADIUS and (z.z == nil or z.z == me.z) then
             s.all[#s.all + 1] = z
             if engagedEvidence(z) then

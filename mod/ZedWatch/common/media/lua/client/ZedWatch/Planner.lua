@@ -211,13 +211,14 @@ function Planner.plan(ctx)
     -- Line of sight is expensive; refine only the leading candidates. While hiding from
     -- zombies that have not noticed us, every nearby zombie is a potential watcher.
     local lastSeen = summary.lastSeen
-    local watchers = summary.engaged
-    if ctx.wantHide and #summary.engaged == 0 then
-        watchers = {}
-        for _, z in ipairs(summary.all) do
-            if z.dist < 20 and not z.down then watchers[#watchers + 1] = z end
-        end
+    local watchers = {}
+    local pool = (ctx.wantHide and #summary.engaged == 0) and summary.all or summary.engaged
+    for _, z in ipairs(pool) do
+        if z.dist < 20 or pool == summary.engaged then watchers[#watchers + 1] = z end
     end
+    -- Each sight check is a Java call: the nearest dozen watchers decide concealment.
+    table.sort(watchers, function(a, b) return a.dist < b.dist end)
+    for i = #watchers, 13, -1 do watchers[i] = nil end
     for i = 1, math.min(Planner.LOS_CANDIDATES, #list) do
         local c = list[i]
         local seenBy = 0

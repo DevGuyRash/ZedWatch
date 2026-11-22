@@ -102,18 +102,20 @@ end
 Gait.ROUTE_RISK = 0.05
 
 function Gait.forRoute(summary, me, goal, model, opts, canSprint, canRun)
-    local order = { "walk", "run", "sprint" }
-    local fastest = "walk"
-    for _, g in ipairs(order) do
+    local tired = me.endurance ~= nil and me.endurance < (opts.minSprintEndurance or 0.25)
+    local best, bestRisk
+    for _, g in ipairs({ "walk", "run", "sprint" }) do
         local ok = (g == "walk") or (g == "run" and canRun) or (g == "sprint" and canSprint and opts.allowSprint ~= false)
         if ok then
-            fastest = g
-            if Planner.interception(me, goal, summary.all, model:playerSpeed(g)) <= Gait.ROUTE_RISK then
-                return g, "route clear at " .. g
-            end
+            local risk = Planner.interception(me, goal, summary.all, model:playerSpeed(g))
+            -- The endurance reserve holds unless jogging leaves the route badly contested.
+            if g == "sprint" and tired and bestRisk and bestRisk < 1.0 then break end
+            if risk <= Gait.ROUTE_RISK then return g, "route clear at " .. g end
+            -- Escalate only when the faster gait really lowers the risk.
+            if not bestRisk or risk < bestRisk - 0.1 then best, bestRisk = g, risk end
         end
     end
-    return fastest, "route contested"
+    return best or "walk", "route contested"
 end
 
 return Gait

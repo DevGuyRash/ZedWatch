@@ -125,7 +125,7 @@ end
 -- Advance movement every frame. Returns the current status: working, arrived, failed, idle.
 function Motor.update(m, player)
     if m.status ~= "working" or m.action then return m.status end
-    if player:isSitOnGround() then player:setSitOnGround(false) end
+    Motor.standUp(player)
     local g = m.goal
     local px, py = player:getX(), player:getY()
     if dist(px, py, g.x, g.y) < Motor.ARRIVE then
@@ -172,13 +172,14 @@ function Motor.queue(m, player, action, label)
     ISTimedActionQueue.add(action)
 end
 
--- True while one of our queued actions is still pending or running.
+-- True while any action ZedWatch queued is still pending or running. Vanilla merges
+-- consecutive transfers into the first one, so a single tracked action is not enough.
 function Motor.actionBusy(m, player)
     if not m.action then return false end
     local queue = ISTimedActionQueue.getTimedActionQueue(player)
     local list = queue and queue.queue or {}
     for _, a in ipairs(list) do
-        if a == m.action.action then return true end
+        if a == m.action.action or a.zedwatch then return true end
     end
     m.action = nil
     return false
@@ -191,13 +192,20 @@ function Motor.cancelAction(m, player)
     end
 end
 
--- Close an open door we just walked through (the same toggle the path finder uses to open it).
+-- Close an open door (the same toggle the path finder uses to open one). Returns true only
+-- if the door is actually closed afterwards; an obstructed door stays open.
 function Motor.closeDoor(player, door)
-    if door:isOpen() then
-        door:ToggleDoor(player)
-        return true
+    if not door:isOpen() then return true end
+    if door:isObstructed() then return false end
+    door:ToggleDoor(player)
+    return not door:isOpen()
+end
+
+-- Stand up from the ground or furniture the way vanilla does.
+function Motor.standUp(player)
+    if player:isSitOnGround() or player:isSittingOnFurniture() then
+        player:setVariable("forceGetUp", true)
     end
-    return false
 end
 
 function Motor.wake(player)

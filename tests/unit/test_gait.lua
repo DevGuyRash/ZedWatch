@@ -2,6 +2,7 @@ local T = require "helper"
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Gait = require "ZedWatch/Gait"
+local Planner = require "ZedWatch/Planner"
 
 local opts = { allowSprint = true, minSprintEndurance = 0.25, allowSneak = true }
 local fresh = { endurance = 1, canSprint = true, canRun = true }
@@ -85,4 +86,17 @@ T.case("route crossing in front of a fast shambler needs a sprint", function()
     -- walk 6/1.9 = 3.16 s and jog 6/3.7 = 1.62 s leave less than the 1.6 s safety margin;
     -- sprint 6/4.6 = 1.30 s and every later point stay within it.
     T.eq(routeFor(T.zed(1, 6.5, 5.5, Model.FAST, { targetsMe = true })), "sprint", "gait")
+end)
+
+T.case("a tired survivor keeps the reserve when the route is only mildly contested", function()
+    -- Same crossing as above but with endurance 0.1: jogging leaves risk below 1.0, so the
+    -- reserve holds and the route asks for a jog, not a sprint.
+    local model = Model.new()
+    local me = { x = 0.5, y = 0.5, z = 0, endurance = 0.1 }
+    local zed = T.zed(1, 6.5, 5.5, Model.FAST, { targetsMe = true })
+    zed.dist = math.sqrt(36 + 25)
+    local s = Threat.assess({ t = 0, me = me, zeds = { zed } }, model, Threat.newMemory())
+    local runRisk = Planner.interception(me, { x = 10.5, y = 0.5 }, s.all, model:playerSpeed("run"))
+    T.truthy(runRisk < 1.0, "jog risk below 1.0 (" .. runRisk .. ")")
+    T.eq((Gait.forRoute(s, me, { x = 10.5, y = 0.5 }, model, opts, true, true)), "run", "gait")
 end)

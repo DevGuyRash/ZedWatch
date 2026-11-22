@@ -26,7 +26,8 @@ function Controller.new(player)
         motor = Motor.new(), opts = Options.values(),
         lastThinkT = 0, lastPlanT = -1e9, entriesT = -1e9, entries = {},
         lastInputT = t, lastAttackT = -1e9, moveSince = nil, aimSince = nil,
-        moving = false, assist = false, advice = nil, closed = {},
+        moving = false, assist = false, advice = nil, closed = {}, badGoals = {},
+        badWindows = {}, badDoors = {},
     }
 end
 
@@ -37,14 +38,29 @@ local function log(ctl, ...)
 end
 Controller.log = log
 
+-- Per-engagement state that must never leak into the next engagement.
+local function clearTransient(ctl)
+    ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
+    ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
+    ctl.lastPlanT = -1e9
+end
+
 function Controller.engage(ctl, player, reason)
     if ctl.mode == "engaged" then return end
+    if player:getVehicle() then return end
     ctl.mode, ctl.engageReason = "engaged", reason
-    ctl.tactic, ctl.goal, ctl.lastPlanT = "evade", nil, -1e9
+    clearTransient(ctl)
+    ctl.tactic = "evade"
     ctl.gaitState = Gait.newState()
+    -- A key or aim already held when control is taken (fleeing, aiming in a fight) is not a
+    -- request to give it back: only a fresh press after this moment counts.
+    ctl.moveSince, ctl.aimSince = nil, nil
+    ctl.needFreshMove, ctl.needFreshAim = player:pressedMovement(false), player:isAiming()
     Motor.clearActions(player)
     Motor.wake(player)
-    if player:isSitOnGround() then player:setSitOnGround(false) end
+    Motor.standUp(player)
+    -- Single player fast-forward makes walking refuse to run; escape at normal speed.
+    if not isClient() and getGameSpeed() > 1 then setGameSpeed(1) end
     log(ctl, "engaged:", reason)
 end
 
@@ -53,7 +69,8 @@ function Controller.release(ctl, player, reason)
     Motor.stop(ctl.motor, player)
     Motor.cancelAction(ctl.motor, player)
     Motor.releaseGait(player)
-    ctl.mode, ctl.moving, ctl.goal = "armed", false, nil
+    ctl.mode = "armed"
+    clearTransient(ctl)
     ctl.reclaimT = Sense.now()
     ctl.reason = reason
     log(ctl, "released:", reason)
@@ -69,12 +86,13 @@ end
 
 -- Movement or aiming held long enough is an explicit request for control.
 local function checkReclaim(ctl, player, t)
-    if player:pressedMovement(false) then
-        ctl.moveSince = ctl.moveSince or t
-    else
-        ctl.moveSince = nil
-    end
-    if player:isAiming() then ctl.aimSince = ctl.aimSince or t else ctl.aimSince = nil end
+    local moving, aiming = player:pressedMovement(false), player:isAiming()
+    -- Movement and aiming are player input on keyboard and gamepad alike.
+    if moving or aiming then ctl.lastInputT = t end
+    if not moving then ctl.needFreshMove = false end
+    if not aiming then ctl.needFreshAim = false end
+    if moving and not ctl.needFreshMove then ctl.moveSince = ctl.moveSince or t else ctl.moveSince = nil end
+    if aiming and not ctl.needFreshAim then ctl.aimSince = ctl.aimSince or t else ctl.aimSince = nil end
     if ctl.mode ~= "engaged" then return end
     local hold = ctl.opts.holdRelease
     if hold and hold > 0 and ctl.moveSince and t - ctl.moveSince >= hold then
@@ -133,6 +151,9 @@ local function think(ctl, player, t)
             ctl.advice = Tactics.plan(ctl, player, snap, s, t, false)
             ctl.adviceT = t
         end
+    end
+    if ctl.mode == "engaged" and player:getVehicle() then
+        Controller.release(ctl, player, "entered a vehicle")
     end
     if ctl.mode == "engaged" then Tactics.decide(ctl, player, snap, s, t) end
     if ctl.opts.debug then

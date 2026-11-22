@@ -98,8 +98,9 @@ local function windowSteps(window, budget, emergencyOk)
     local T = Tactics.WINDOW_TIME
     local steps, time = {}, 0
     if window:isBarricaded() then return nil end
-    if window:isSmashed() or window:isDestroyed() then
-        if not window:isGlassRemoved() and not window:isDestroyed() then
+    -- isSmashed() and isDestroyed() read the same engine flag: a broken pane.
+    if window:isSmashed() then
+        if not window:isGlassRemoved() then
             if budget >= time + T.glass + T.climb then
                 steps[#steps + 1] = "glass"; time = time + T.glass
             elseif not emergencyOk then
@@ -128,7 +129,7 @@ function Tactics.windowEscape(ctl, player, snap, s, t)
     local mySpeed = ctl.model:playerSpeed("run")
     local best, bestScore
     for _, e in ipairs(Tactics.entries(ctl, player, t)) do
-        if e.kind == "window" then
+        if e.kind == "window" and (ctl.badWindows[e.obj] or -1) < t then
             local nearX, nearY, farX, farY = e.outX, e.outY, e.x, e.y
             if me.indoors then nearX, nearY, farX, farY = e.x, e.y, e.outX, e.outY end
             local walk = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed
@@ -144,7 +145,7 @@ function Tactics.windowEscape(ctl, player, snap, s, t)
         end
     end
     if not best then return false end
-    ctl.window = { plan = best, stage = "approach", started = t }
+    ctl.window = { plan = best, stage = "approach", started = t, wasIndoors = me.indoors }
     ctl.tactic = "window"
     Motor.goTo(ctl.motor, player, best.near.x, best.near.y, me.z, t)
     ctl.moving = true
@@ -170,25 +171,43 @@ local function queueWindowSteps(ctl, player, plan)
 end
 
 -- Advance a window escape. Returns true while the window plan owns the turn.
+local function giveUpWindow(ctl, t, why)
+    local w = ctl.window
+    if w then ctl.badWindows[w.plan.entry.obj] = t + 15 end
+    ctl.window = nil
+    log("window escape abandoned:", why)
+end
+
 function Tactics.windowStep(ctl, player, snap, s, t)
     local w = ctl.window
     if not w then return false end
-    if t - w.started > 20 then ctl.window = nil; return false end
+    local me = snap.me
     if w.stage == "approach" then
         local status = ctl.motor.status
-        if status == "failed" then ctl.window = nil; return false end
-        if Planner.dist(snap.me.x, snap.me.y, w.plan.near.x, w.plan.near.y) < 1.3 or status == "arrived" then
+        if status == "failed" or t - w.started > 8 then giveUpWindow(ctl, t, "no way to the window"); return false end
+        -- Abort if a zombie will reach the window side before us after all.
+        if arrival(s, w.plan.near.x, w.plan.near.y) < 0.5 then giveUpWindow(ctl, t, "cut off"); return false end
+        if Planner.dist(me.x, me.y, w.plan.near.x, w.plan.near.y) < 1.3 or status == "arrived" then
             Motor.stop(ctl.motor, player)
             ctl.moving = false
             queueWindowSteps(ctl, player, w.plan)
-            w.stage = "acting"
+            w.stage, w.acted = "acting", t
+        elseif status ~= "working" then
+            Motor.goTo(ctl.motor, player, w.plan.near.x, w.plan.near.y, me.z, t)
+            ctl.moving = true
         end
         return true
     end
     if w.stage == "acting" then
-        if Motor.actionBusy(ctl.motor, player) then return true end
-        ctl.window = nil
-        log("window escape done")
+        if Motor.actionBusy(ctl.motor, player) and t - w.acted < 12 then return true end
+        Motor.cancelAction(ctl.motor, player)
+        -- Success means we ended up on the other side of the wall.
+        if me.indoors ~= w.wasIndoors then
+            ctl.window = nil
+            log("window escape done")
+        else
+            giveUpWindow(ctl, t, "could not get through")
+        end
         return false
     end
     return false
@@ -209,8 +228,9 @@ local function doorWork(ctl, player, snap, s, t)
     local me = snap.me
     local runSpeed = ctl.model:playerSpeed("run")
     local work = {}
+    if not ctl.opts.closeDoors then return work end
     for _, e in ipairs(Tactics.entries(ctl, player, t)) do
-        if e.kind == "door" and e.building == me.building then
+        if e.kind == "door" and e.building == me.building and (ctl.badDoors[e.obj] or -1) < t then
             local door = e.obj
             local open = door:isOpen()
             local unlocked = not open and not door:isLockedByKey() and not door:isLocked()
@@ -274,12 +294,21 @@ function Tactics.shelter(ctl, player, snap, s, t)
             stopMoving(ctl, player)
             local door = e.obj
             if door:isOpen() then
-                Motor.closeDoor(player, door)
-                log("closed a door of our shelter")
+                if Motor.closeDoor(player, door) then
+                    log("closed a door of our shelter")
+                else
+                    ctl.badDoors[door] = t + 20
+                    log("a door of our shelter is obstructed")
+                end
             end
-            if not door:isOpen() and not door:isLockedByKey() and ctl.opts.closeDoors then
-                Motor.queue(ctl.motor, player, ISLockDoor:new(player, door, true), "lock")
-                log("locking a door of our shelter")
+            if not door:isOpen() and not door:isLockedByKey() then
+                local lock = ISLockDoor:new(player, door, true)
+                if lock:isValid() then
+                    Motor.queue(ctl.motor, player, lock, "lock")
+                    log("locking a door of our shelter")
+                else
+                    ctl.badDoors[door] = t + 20
+                end
             end
             ctl.secure = nil
             ctl.entriesT = -1e9
@@ -406,14 +435,15 @@ end
 -- push toward the most open neighbouring square.
 function Tactics.unstick(ctl, player, snap, s, t)
     if player:isSprinting() then
-        -- Climbing is refused while sprinting; slow down this step and climb on the next.
+        -- Climbing is refused while sprinting; hold a jog for a moment and climb next step.
+        ctl.climbPending = t + 2.5
         ctl.holdGait = "run"
         stopMoving(ctl, player)
         return true
     end
     for _, o in ipairs(awayOrder(snap, s)) do
         local dir = IsoDirections[o.dir]
-        if player:hopFence(dir, true) then
+        if o.score > 0 and player:hopFence(dir, true) then
             stopMoving(ctl, player)
             player:hopFence(dir, false)
             log("vaulting a fence to get unstuck (" .. o.dir .. ")")
@@ -456,7 +486,8 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
         if ctl.tactic == "organize" and s.level >= Threat.THREAT then
-            Motor.cancelAction(ctl.motor, player)
+            Motor.clearActions(player)
+            ctl.motor.action = nil
         elseif ctl.window then
             Tactics.windowStep(ctl, player, snap, s, t)
             return
@@ -492,6 +523,8 @@ function Tactics.decide(ctl, player, snap, s, t)
                 ctl.gaitState.gait, ctl.gaitState.lowerSince = routeGait, nil
             end
         end
+        -- A wall climb is pending and climbing is refused while sprinting.
+        if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
     elseif s.level == Threat.AWARE and exposedTo(s, snap) then
         ctl.tactic = "hide"
         ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
