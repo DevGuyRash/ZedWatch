@@ -214,7 +214,7 @@ impl Session {
             client_offset: 0,
             display_name: display_name.clone(),
         };
-        session.wait_log(&session.server_log.clone(), &mut 0, "SERVER STARTED", Duration::from_secs(240))
+        session.wait_log(&session.server_log.clone(), &mut 0, "SERVER STARTED", Duration::from_secs(600))
             .context("server did not start")?;
 
         // Client cache.
