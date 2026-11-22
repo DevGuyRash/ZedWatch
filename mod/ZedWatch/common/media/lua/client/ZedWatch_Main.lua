@@ -74,6 +74,7 @@ function ZedWatch.status(player)
         mode = ctl.mode, tactic = ctl.tactic, gait = ctl.moving and ctl.gait or "stop",
         level = s and Threat.LEVEL_NAME[s.level], engaged = s and #s.engaged or 0,
         reason = ctl.reason, activity = ctl.activity, kills = ctl.fight.kills or 0,
+        used = ctl.used,   -- every tactic used since the controller was created
     }
 end
 

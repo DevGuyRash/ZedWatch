@@ -81,9 +81,10 @@ T.case("a crawler in reach takes a floor blow", function()
 end)
 
 T.case("tired blows are weaker: kills take longer", function()
-    -- Endurance 0.6 is moodle level 1: the game halves melee damage, so ceil(1.8 / 0.21) = 9.
-    T.eq(Combat.swingsToKill(axe, nil, 0.6), 9, "swings")
-    T.eq(Combat.swingsToKill(axe, nil, 1), 5, "fresh swings")
+    -- Zombie health 1.0 (measured). Endurance 0.6 is moodle level 1: the game halves melee
+    -- damage, so ceil(1.0 / 0.21) = 5 swings instead of ceil(1.0 / 0.42) = 3.
+    T.eq(Combat.swingsToKill(axe, nil, 0.6), 5, "swings")
+    T.eq(Combat.swingsToKill(axe, nil, 1), 3, "fresh swings")
 end)
 
 local function summary(zeds, enclosure)
@@ -114,8 +115,8 @@ T.case("a sprinter with bare hands is not a fight", function()
 end)
 
 T.case("five fast shamblers arriving together are too many", function()
-    -- Kill = ceil(1.8 / 0.42) = 5 swings * 0.95 = 4.75 s. The second arrives in
-    -- (6 - 1.05) / 1.3 = 3.8 s < 4.75 * 0.85 = 4.04 s.
+    -- Kill = ceil(1.0 / 0.42) = 3 swings * 0.95 = 2.85 s. All arrive in (6 - 1.05) / 1.3
+    -- = 3.8 s; the third must not come before 2 * 2.85 * 0.85 = 4.85 s.
     local zeds = {}
     for i = 1, 5 do
         local a = i * 2 * math.pi / 5
@@ -125,7 +126,7 @@ T.case("five fast shamblers arriving together are too many", function()
 end)
 
 T.case("a strung-out pair of shamblers is winnable", function()
-    -- Second arrives in (12 - 1.05) / 0.6 = 18.3 s >= 4.75 * 0.5.
+    -- Second arrives in (12 - 1.05) / 0.6 = 18.3 s >= 2.85 * 0.5.
     T.truthy((Combat.viable(summary({ zed(5, 0), zed(12, 0) }), me, axe, Combat.WINNABLE, false)), "viable")
 end)
 
@@ -194,4 +195,21 @@ T.case("steering bends around a zombie ahead and ignores one behind", function()
     local bx, by = Motor.avoid({ obstacles = { { x = -1.0, y = 0 } } }, 0, 0, 1, 0)
     T.near(bx, 1, 1e-9, "behind: unchanged x")
     T.near(by, 0, 1e-9, "behind: unchanged y")
+end)
+
+T.case("a reeling zombie just out of reach is followed up", function()
+    -- Axe range 1.2; staggered at 1.8 <= 1.2 + 0.9 and nobody else near: step in to 0.95.
+    local d = Combat.choose(me, { zed(1.8, 0, { staggered = true }) }, axe)
+    T.eq(d.kind, "advance", "kind")
+    T.near(d.to.x, 0.85, 1e-6, "step in to range - 0.25 from it")
+end)
+
+T.case("the target's own health sets the kill time when advancing", function()
+    -- Meeting point (5.17, 0). A second zombie at (8, 2.8) is 3.98 from it: arrives in
+    -- (3.98 - 1.05) / 0.6 = 4.9 s. Health 0.4 needs ceil(0.4 / 0.42) = 1 swing: 2.72 + 0.95
+    -- + 0.35 = 4.0 s fits. Health 1.0 needs 3 swings: 2.72 + 2.85 + 0.35 = 5.9 s does not.
+    local zeds = { zed(8, 0, { health = 0.4 }), zed(8, 2.8) }
+    T.eq(Combat.choose(me, zeds, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "wounded target")
+    zeds = { zed(8, 0, { health = 1.0 }), zed(8, 2.8) }
+    T.truthy(Combat.choose(me, zeds, axe, { kill = 4.75, walk = 1.9 }).kind ~= "advance", "fresh target")
 end)

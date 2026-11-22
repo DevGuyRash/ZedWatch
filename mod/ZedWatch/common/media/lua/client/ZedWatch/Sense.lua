@@ -228,6 +228,9 @@ function Sense.snapshot(player, ctl)
             local state = z:getCurrentStateName() or ""
             entry.climbing = state:find("Climb", 1, true) ~= nil
             entry.lunging = state:find("Lunge", 1, true) ~= nil
+            -- Reeling from a hit or shove: it cannot attack for a moment.
+            entry.staggered = state:find("Stagger", 1, true) ~= nil or state:find("HitReaction", 1, true) ~= nil
+            entry.health = z:getHealth()
             if me.building then
                 local zsq = z:getCurrentSquare()
                 entry.inside = zsq ~= nil and zsq:getBuilding() == me.building

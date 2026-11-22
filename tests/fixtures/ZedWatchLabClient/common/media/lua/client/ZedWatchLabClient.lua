@@ -96,10 +96,13 @@ function Lab.status()
     end
     local zw = ZedWatch and ZedWatch.status and ZedWatch.status(p) or {}
     local weapon = p:getPrimaryHandItem()
-    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s",
+    local used = {}
+    for k in pairs(zw.used or {}) do used[#used + 1] = k end
+    table.sort(used)
+    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s used=%s",
         p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
         p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, Lab.kills or 0, tostring(p:isDead()),
-        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none")
+        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none", #used > 0 and table.concat(used, ",") or "-")
 end
 
 -- Commands ------------------------------------------------------------------------------

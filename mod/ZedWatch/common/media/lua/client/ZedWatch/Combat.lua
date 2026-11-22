@@ -45,7 +45,8 @@ Combat.MARGIN = 0.35            -- seconds of slack kept on every commitment
 -- frontal bite is cancelled, and with a weapon in hand one shove pushes up to three.
 Combat.GRAB = 0.95
 Combat.LUNGE_SPEED = 2.5        -- tiles/s of a lunging zombie (bursts well above its walk)
-Combat.ZOMBIE_HEALTH = 1.8      -- prior for a default-toughness zombie
+Combat.ZOMBIE_HEALTH = 1.0      -- measured: a fresh default-toughness zombie
+Combat.STAGGER_SECONDS = 0.8    -- a reeling zombie cannot attack for about this long
 Combat.STOMPS_TO_KILL = 4       -- prior for an unarmed stomp on a downed zombie
 Combat.SHOVES_TO_DROP = 3       -- expected shoves before one knocks the zombie over
 Combat.FEET = 0.55              -- the game stomps only within 0.6 tiles
@@ -77,6 +78,7 @@ function Combat.reachTime(me, z)
     if not z.engaged then delay = delay + 1.2 end
     if z.down then delay = delay + 2.0 end
     if z.climbing then delay = delay + 1.5 end
+    if z.staggered then delay = delay + Combat.STAGGER_SECONDS end
     local speed = z.speed or 0.5
     if z.lunging then speed = math.max(speed, Combat.LUNGE_SPEED) end
     return delay + d / math.max(speed, 0.05)
@@ -247,6 +249,14 @@ function Combat.choose(me, zeds, prof, opts)
     -- 3. Strike the most imminent zombie when it is in weapon range and the swing is safe.
     local range = prof.range
     local others = Combat.othersTime(me, zeds, first)
+    -- A zombie reeling from a shove or hit just out of reach: step in and hit it before it
+    -- recovers (the shove-then-swing combination).
+    if first.staggered and not prof.unarmed and first.d > range and first.d <= range + 0.9
+        and others > swing + margin + 0.5 then
+        local f = (first.d - (range - 0.25)) / first.d
+        return { kind = "advance", target = first, to = { x = me.x + (first.x - me.x) * f, y = me.y + (first.y - me.y) * f },
+            why = "follow up while it reels" }
+    end
     if first.d <= range + 0.1 then
         if others > swing + margin then
             return { kind = prof.unarmed and "shove" or "swing", target = first, why = "in range and alone" }
@@ -258,18 +268,23 @@ function Combat.choose(me, zeds, prof, opts)
     if first.rt < swing + margin and others < swing + margin then
         return { kind = "retreat", target = first, why = "two arriving together" }
     end
-    if others > first.rt + swing + margin then
-        -- Meeting it halfway is safe when, counted from the meeting point, nobody else could
-        -- arrive before the kill is done.
-        if opts.kill and first.d > range + 1.5 then
-            local walk = opts.walk or 1.9
-            local meet = (first.d - range) / (walk + (first.speed or 0.6))
-            local f = 1 - (range + (first.speed or 0.6) * meet) / first.d
-            local p = { x = me.x + (first.x - me.x) * f, y = me.y + (first.y - me.y) * f }
-            if Combat.othersTime(p, zeds, first) > meet + opts.kill + margin then
-                return { kind = "advance", target = first, to = p, why = "meet it while it is alone" }
-            end
+    -- Meeting it halfway is safe when, counted from the meeting point, nobody else could
+    -- arrive before the kill is done. It also splits a pair that would arrive together.
+    local kill = opts.kill
+    if kill and first.health and not prof.unarmed and (prof.damage or 0) > 0 then
+        -- This zombie's own remaining health, when the game reports it.
+        kill = math.max(1, math.ceil(first.health / (prof.damage * Combat.damageFactor(me.endurance)))) * swing
+    end
+    if kill and first.d > range + 1.5 then
+        local walk = opts.walk or 1.9
+        local meet = (first.d - range) / (walk + (first.speed or 0.6))
+        local f = 1 - (range + (first.speed or 0.6) * meet) / first.d
+        local p = { x = me.x + (first.x - me.x) * f, y = me.y + (first.y - me.y) * f }
+        if Combat.othersTime(p, zeds, first) > meet + kill + margin then
+            return { kind = "advance", target = first, to = p, why = "meet it while it is alone" }
         end
+    end
+    if others > first.rt + swing + margin then
         return { kind = "wait", target = first, why = "let it walk into range" }
     end
     return { kind = "retreat", target = first, why = "space them out" }

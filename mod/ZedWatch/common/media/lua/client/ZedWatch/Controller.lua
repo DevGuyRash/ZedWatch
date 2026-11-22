@@ -167,7 +167,11 @@ local function think(ctl, player, t)
     if ctl.mode == "engaged" and player:getVehicle() then
         Controller.release(ctl, player, "entered a vehicle")
     end
-    if ctl.mode == "engaged" then Tactics.decide(ctl, player, snap, s, t) end
+    if ctl.mode == "engaged" then
+        Tactics.decide(ctl, player, snap, s, t)
+        ctl.used = ctl.used or {}
+        ctl.used[ctl.tactic] = true
+    end
     if ctl.opts.debug then
         local line = string.format("%s/%s/%s level=%s pursuers=%d nearest=%.1f ttc=%.1f %s", ctl.mode,
             tostring(ctl.tactic), ctl.moving and ctl.gait or "stop", Threat.LEVEL_NAME[s.level], #s.engaged,

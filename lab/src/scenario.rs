@@ -394,6 +394,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
             if !out.gaits.contains(&gait) { out.gaits.push(gait); }
             if !out.tactics.contains(&tactic) { out.tactics.push(tactic); }
         }
+        // Short tactics can fall between samples; the controller records every one it used.
+        for t in field(&line, "used").unwrap_or("-").split(',').filter(|t| *t != "-" && !t.is_empty()) {
+            if !out.tactics.iter().any(|x| x == t) { out.tactics.push(t.to_string()); }
+        }
         last_status = line;
         if dead { out.died = true; break; }
     }
