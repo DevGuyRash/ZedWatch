@@ -212,6 +212,11 @@ fn waves(first: f32, every: f32, n: u32, dist: f32, count: u32) -> Vec<(f32, Spa
             let b = a + 1.3;
             out.push((at, s(b.cos() * 8.0, b.sin() * 8.0, 1, "crawler", 1.0)));
         }
+        // Every fourth wave brings a sprinter from farther out.
+        if k % 4 == 3 {
+            let c = a - 1.9;
+            out.push((at, s(c.cos() * 24.0, c.sin() * 24.0, 1, "sprinter", 0.0)));
+        }
     }
     out
 }
@@ -258,6 +263,33 @@ fn fights() -> Vec<Scenario> {
         wave("waves-house", "Five minutes of zombies converging on a house, with an axe", INDOOR, "Base.Axe", 3),
         wave("waves-forest", "Five minutes of zombies from every side in the woods, with a bat", FOREST, "Base.BaseballBat", 3),
         wave("waves-town", "Five minutes of zombies from every side in town, with a crowbar", TOWN, "Base.Crowbar", 3),
+    ]);
+    // All four kinds at once: shamblers, fast shamblers, sprinters and crawlers.
+    let mix = |name, summary, at, spawns, weapon: Option<&'static str>, kills: u32| {
+        let mut sc = fight(name, summary, at, spawns, weapon, kills, 90);
+        sc.expect_kills = kills;
+        sc
+    };
+    list.extend([
+        mix("fight-all-four", "One of each kind from four sides, and an axe: kill all four", FIELD,
+            vec![s(10.0, 0.0, 1, "shambler", 0.0), s(0.0, 12.0, 1, "fast", 0.0), s(-22.0, 0.0, 1, "sprinter", 0.0),
+                s(0.0, -5.0, 1, "crawler", 0.0)], Some("Base.Axe"), 4),
+        mix("mix-all-field", "Bare hands on open ground: shamblers, fast shamblers, a sprinter and crawlers", FIELD,
+            vec![s(12.0, 3.0, 6, "shambler", 3.0), s(-11.0, -4.0, 4, "fast", 2.0), s(0.0, 22.0, 1, "sprinter", 0.0),
+                s(4.0, -5.0, 2, "crawler", 1.0)], None, 0),
+        mix("mix-all-town", "A crowbar in town: shamblers, fast shamblers, two sprinters and crawlers", TOWN,
+            vec![s(11.0, 5.0, 8, "shambler", 4.0), s(-10.0, -6.0, 4, "fast", 3.0), s(-4.0, 20.0, 2, "sprinter", 2.0),
+                s(5.0, -6.0, 3, "crawler", 1.5)], Some("Base.Crowbar"), 0),
+        mix("mix-all-forest", "A bat in the woods: shamblers, fast shamblers, a sprinter and crawlers", FOREST,
+            vec![s(11.0, 0.0, 5, "shambler", 3.0), s(-9.0, 6.0, 3, "fast", 2.0), s(2.0, -21.0, 1, "sprinter", 0.0),
+                s(-4.0, -4.0, 2, "crawler", 1.0)], Some("Base.BaseballBat"), 0),
+        mix("mix-all-house", "An axe in a house: shamblers and fast shamblers outside, a sprinter and a crawler", INDOOR,
+            vec![s(12.0, 0.0, 4, "shambler", 3.0), s(-12.0, 3.0, 4, "fast", 3.0), s(0.0, -20.0, 1, "sprinter", 0.0),
+                s(8.0, -6.0, 1, "crawler", 0.0)], Some("Base.Axe"), 0),
+        mix("horde-all-four", "Thirty-one of all four kinds in rings and groups around the survivor", FIELD,
+            vec![s(13.0, 0.0, 10, "shambler", 4.0), s(-12.0, 2.0, 10, "shambler", 4.0), s(0.0, 14.0, 6, "fast", 3.0),
+                s(3.0, -24.0, 2, "sprinter", 2.0), s(5.0, 4.0, 1, "crawler", 0.0), s(-5.0, -4.0, 1, "crawler", 0.0),
+                s(-4.0, 5.0, 1, "crawler", 0.0)], None, 0),
     ]);
     let mut clear = fight("clear-lone-idle", "Clear the area: walk up to an unaware lone shambler and kill it", FIELD,
         vec![s(10.0, 3.0, 1, "shambler", 0.0)], Some("Base.Axe"), 1, 70);

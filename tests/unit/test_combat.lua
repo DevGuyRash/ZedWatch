@@ -8,8 +8,9 @@ local axe = { name = "Axe", range = 1.2, minRange = 0.61, swing = 0.95, damage =
 local hands = { name = "hands", unarmed = true, range = 1.3, minRange = 0, swing = 0.65, damage = 0, hits = 1, endurance = 0.005 }
 local me = { x = 0, y = 0, z = 0, endurance = 1 }
 
+-- An engaged zombie walks in at its own speed (approach = closing speed toward us).
 local function zed(x, y, extra)
-    local z = { x = x, y = y, speed = 0.6, engaged = true, down = false, class = Model.SHAMBLER }
+    local z = { x = x, y = y, speed = 0.6, approach = 0.6, engaged = true, down = false, class = Model.SHAMBLER }
     for k, v in pairs(extra or {}) do z[k] = v end
     return z
 end
@@ -245,4 +246,24 @@ T.case("idle zombies close by count as joining the fight", function()
     T.eq((Combat.viable(s, { x = 0, y = 0, endurance = 1, strength = 5 }, hands, Combat.WINNABLE, false)), false, "viable")
     s.idle = {}
     T.truthy((Combat.viable(s, { x = 0, y = 0, endurance = 1, strength = 5 }, hands, Combat.WINNABLE, false)), "alone it is winnable")
+end)
+
+T.case("a swing starts from inside the weapon's reach, earlier for a zombie closing in", function()
+    -- Axe range 1.2, sweet spot 0.1: a standing zombie is struck from 1.1; one closing at
+    -- 0.6 tiles/s walks 0.21 tiles into the 0.35 s windup, so from 1.31; a lunge at most +0.35.
+    T.near(Combat.strikeRange(axe, { approach = 0 }), 1.1, 1e-9, "standing")
+    T.near(Combat.strikeRange(axe, { approach = 0.6 }), 1.31, 1e-9, "closing")
+    T.near(Combat.strikeRange(axe, { approach = 0, lunging = true }), 1.45, 1e-9, "lunging")
+    -- A zombie standing at 1.18, just inside reach, is shoved rather than swung at.
+    T.eq(Combat.choose(me, { zed(1.18, 0, { approach = 0 }) }, axe).kind, "shove", "edge of reach")
+end)
+
+T.case("a winnable fight takes on at most five", function()
+    -- Six shamblers strung out from 5 to 20 tiles (all inside the 25-tile queue radius)
+    -- pass the queue test but not the cap.
+    local zeds = {}
+    for i = 1, 6 do zeds[i] = zed(2 + 3 * i, 0) end
+    local ok, why = Combat.viable(summary(zeds), me, axe, Combat.WINNABLE, false)
+    T.eq(ok, false, "viable")
+    T.truthy(why:find("too many"), why)
 end)

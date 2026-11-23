@@ -206,14 +206,14 @@ local function act(ctl, player, snap, s, t, prof, zeds, learned)
     elseif d.kind == "wait" then
         if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
         ctl.goal = nil
-        f.waitFor = { target = d.target.id, range = prof.range + 0.05, name = prof.name, untilT = t + 0.6 }
+        f.waitFor = { target = d.target.id, range = Combat.strikeRange(prof, d.target), name = prof.name, untilT = t + 0.6 }
         Motor.face(player, d.target.id)
     elseif d.kind == "advance" then
         ctl.gait = "walk"
         ctl.goal = { x = d.to.x, y = d.to.y, z = me.z, why = "meeting a lone zombie" }
         Motor.goTo(ctl.motor, player, d.to.x, d.to.y, me.z, t)
         ctl.moving = true
-        f.waitFor = { target = d.target.id, range = prof.range + 0.05, name = prof.name, untilT = t + 0.6 }
+        f.waitFor = { target = d.target.id, range = Combat.strikeRange(prof, d.target), name = prof.name, untilT = t + 0.6 }
     elseif d.kind == "approach" then
         ctl.gait = "walk"
         ctl.goal = { x = d.target.x, y = d.target.y, z = me.z, why = "finishing a downed zombie" }

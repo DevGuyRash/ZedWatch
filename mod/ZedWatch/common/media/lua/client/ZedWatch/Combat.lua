@@ -56,6 +56,7 @@ Combat.REST_ENDURANCE = 0.75    -- below this the game halves melee damage: rest
 Combat.MIN_FIGHT_ENDURANCE = 0.3
 Combat.QUEUE_RADIUS = 25        -- pursuers this close count in the "can we win" queue test
 Combat.JOIN_RADIUS = 8          -- idle zombies this close join a fight in moments
+Combat.MAX_FIGHT, Combat.MAX_FIGHT_CLEAR = 5, 7   -- most zombies a winnable fight takes on
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1).
 function Combat.damageFactor(endurance)
@@ -75,6 +76,20 @@ Combat.dist = dist
 
 -- Time until zombie z could touch us. Zombies that have not noticed us need a moment first;
 -- downed ones need to stand up (about two seconds) unless they crawl.
+-- How far away a swing should start. A swing at the very edge of a weapon's reach
+-- misses whatever moves, and a miss leaves the survivor recovering while the zombie closes
+-- in; so strike from a little inside it, earlier for a zombie closing in (it walks into the
+-- blow during the windup, about 0.35 s; a lunging one closes fastest).
+Combat.SWEET_SPOT = 0.1
+Combat.WINDUP = 0.35
+
+function Combat.strikeRange(prof, z)
+    if prof.unarmed then return prof.range end
+    local closing = math.max(0, (z and z.approach) or 0)
+    if z and z.lunging then closing = math.max(closing, Combat.LUNGE_SPEED) end
+    return prof.range - Combat.SWEET_SPOT + math.min(0.35, closing * Combat.WINDUP)
+end
+
 function Combat.reachTime(me, z)
     local d = math.max(0, dist(me.x, me.y, z.x, z.y) - Model.REACH)
     local delay = 0
@@ -191,6 +206,9 @@ function Combat.viable(s, me, prof, level, cornered, learned)
         end
     end
     if (s.enclosure or 0) > 0.6 and #near > 2 then return false, "surrounded" end
+    -- Even strung out, a long fight leaves no time to rest while more keep coming.
+    local most = level >= Combat.CLEAR and Combat.MAX_FIGHT_CLEAR or Combat.MAX_FIGHT
+    if #near > most then return false, string.format("too many to fight (%d)", #near) end
     return true, string.format("%d manageable", #near)
 end
 
@@ -241,7 +259,8 @@ function Combat.choose(me, zeds, prof, opts)
     if first and first.d <= Model.REACH + 0.25 then
         local others = Combat.othersTime(me, zeds, first)
         local tired = me.canStomp ~= false and Combat.damageFactor(me.endurance) < 1
-        if not prof.unarmed and not tired and first.d >= (prof.minRange or 0) and others > swing + margin then
+        if not prof.unarmed and not tired and first.d >= (prof.minRange or 0) and first.d <= Combat.strikeRange(prof, first)
+            and others > swing + margin then
             return { kind = "swing", target = first, why = "zombie at arm's length" }
         end
         if others > Combat.SHOVE_SECONDS + margin * 0.5 then
@@ -291,7 +310,7 @@ function Combat.choose(me, zeds, prof, opts)
         return { kind = "advance", target = first, to = { x = me.x + (first.x - me.x) * f, y = me.y + (first.y - me.y) * f },
             why = "follow up while it reels" }
     end
-    if first.d <= range + 0.1 then
+    if first.d <= Combat.strikeRange(prof, first) then
         if others > swing + margin then
             -- Tired blows do half damage or less, but a blow on a downed zombie still kills:
             -- shoving it over (cheap) and finishing it on the floor costs less endurance.

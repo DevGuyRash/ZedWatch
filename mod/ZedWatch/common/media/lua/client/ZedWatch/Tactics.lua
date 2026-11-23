@@ -263,6 +263,9 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
         local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and s.nearest > 6
         if (ctl.badClimbs[key] or -1) < t and not leavesRefuge then
             local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
+            -- A route the path finder must plan queues behind every zombie's own path
+            -- requests; a clear straight line is steered at once.
+            if not Motor.lineClear(me.x, me.y, opt.x, opt.y, me.z) then walk = walk + 1.5 end
             -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
             local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
             if opt.window then opt.exposed = Tactics.WINDOW_TIME.climb end
@@ -351,7 +354,13 @@ function Tactics.climbStep(ctl, player, snap, s, t)
         end
         return true
     end
-    -- Acting: the engine's climb state runs until we reach the other floor.
+    -- Acting: the engine's climb state runs until we reach the other floor. Still on the
+    -- ground with a zombie at arm's length: the climb came too late; fight or run instead.
+    if not player:isClimbing() and s.nearest < 1.1 and t - c.acted > 0.3 then
+        Motor.cancelAction(ctl.motor, player)
+        giveUpClimb(ctl, t, "a zombie reached us before the climb began")
+        return false
+    end
     if player:isClimbing() or Motor.actionBusy(ctl.motor, player) then
         if t - c.acted < 30 then return true end
     end
