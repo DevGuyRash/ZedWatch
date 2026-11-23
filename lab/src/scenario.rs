@@ -389,7 +389,8 @@ fn fights() -> Vec<Scenario> {
     let mut tie = base("tie-rope-escape", "Upstairs with shamblers on the floor, sheet ropes, a hammer and nails: nail a rope to the window and climb down",
         ROPE_UPSTAIRS_BY_WINDOW, vec![s(5.0, 0.0, 3, "shambler", 0.3)]);
     tie.floor = 1;
-    tie.setup = vec!["server:unrope 10747 10592 1"];
+    // An open upstairs window with no rope on it (hanging and removing one opens it).
+    tie.setup = vec!["server:rope 10747 10592 1", "server:unrope 10747 10592 1"];
     tie.items = vec![("Base.SheetRope", 2, "carry"), ("Base.Hammer", 1, "carry"), ("Base.Nails", 4, "carry")];
     tie.seconds = 45;
     tie.expect_tactic = Some("climb");
