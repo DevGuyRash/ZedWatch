@@ -236,9 +236,23 @@ Results on this code:
 - `fight-shambler-trio` survived untouched with all three kills in the canonical layout. In the rotated round-2 layout it took three hits, after a sprint past a tree knocked the survivor down with the nearest zombie two tiles off (run i4).
 - `fight-all-four` killed one of four with no zombie damage. `rope-down-escape` took four hits: the rope was rejected because the walk plus 2.2 s at the sill came 1.2 s too late against the fast zombies, and the survivor was knocked down repeatedly in the small room.
 
+### Splitting fast pairs (run j1)
+
+The queue test above declined any fight in which a second fast zombie arrived before the first kill was done, counted from the first arrival, so two fast shamblers from opposite sides were never fought. The win test may now also walk out to meet the first one, away from the second, using the same meeting point and margin as the fight's "advance: meet it while it is alone" move. A pair coming in a line still counts as too close. Run j1 ran five fight scenarios twice (round 2 in rotated layouts), and 6 of the 10 runs passed:
+- `fight-fast-pair` survived untouched with both kills in both rounds (in run i4: untouched, no kills). Each time the survivor walked out to the first fast shambler ("advance: meet it while it is alone"), shoved it down and finished it, then met the second. No fight was given up.
+- `fight-all-four` survived untouched with all four kills in both rounds (one of four in run i2, three of four in run g2).
+- `fight-mixed-types` passed untouched with all three kills in round 1. In round 2 it took no damage but killed only two of three: after the second kill, the last zombie stayed 5.6 tiles away without moving for the remaining 85 s, and the fight waited for it ("none: nothing standing") instead of going to it. No fight was declined.
+- `fight-shambler-trio` survived untouched with all three kills in round 2. In round 1 it took three hits and killed one, the reverse of run i4. The fight waited about four seconds for the leader, which stayed 2.3 tiles away, then gave up as the other two closed in ("3 arrive faster than 3.8s per kill"). The survivor fell four times before the third hit, once when a fight stopped from a sprint with nothing within 3.4 tiles. The bites came during the shove-and-sprint escapes in between. The three shamblers are slow, so the new rule does not apply to them.
+- `waves-field` took one hit with two of the three required kills in round 1, and ten hits with five kills in round 2 (run i2: no hits, no kills; run g2: one hit, three kills).
+  - Round 1: a fight against five was abandoned when a sixth came within range ("too many to fight (6)"). The sprint escape that followed had two falls, the second with nothing within 3.4 tiles, and the nearest zombie reached the survivor while it got up.
+  - Round 2: a fight against four fast zombies was dropped three times in eight seconds and taken up again twice in between ("4 arrive faster than 3.6s per kill"), the last drop coming with the leader 0.4 tiles away. A fall during the escape near trees let it bite. This pattern fits the new allowance: it applies only while the first zombie is more than 1.5 tiles beyond weapon range, so it holds when the fight starts and lapses as the leader closes in.
+  - Round 2, the other eight hits: one 22-second stretch against four pursuers, with endurance at 0.85. Cornered fights and escapes alternated about every second ("fighting: cornered", then "fight over: 4 arrive faster than 6.7s per kill"), and bites landed during four get-ups.
+
+Against the baselines, the fast pair and the four-kind fight are now won without damage, and the field waves kill more. Hits did not fall: the trio and the field waves still fail, mostly through falls during escapes and fights that start and are then dropped within seconds.
+
 ### Still open
 
-- Fast pairs and mixed fights: the safe queue test escapes rather than fighting. Splitting a pair, by shoving the leader down and finishing it before the second arrives, would win those fights.
+- Mixed fights: when the last zombie stops short of the survivor, the fight waits for it instead of going to it (run j1, round 2). Fast pairs from opposite sides are now split (run j1).
 - Sprint falls near trees during fights: the gait downgrade near trees applies to the escape route, not to a fight's stop from a sprint.
 - A 250-zombie ring that closes all at once around a bare-handed survivor.
 - The upstairs rope escape against fast zombies when the climb's timing is marginal.
