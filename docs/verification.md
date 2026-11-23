@@ -185,6 +185,15 @@ Last two layouts of each climb scenario (runs c13, plus c10 for rope-down):
 
 With crawlers mixed in, the following passed untouched: the 120-zombie horde, town, indoor start, and a three-type fight (crawler, shambler, fast shambler: all three killed). `horde-surround` died once with its two crawlers and then passed untouched in two layouts. With crawlers in every third wave, all four five-minute wave runs survived for the first time (run c5): the field with 5 hits, the house with 1, the forest untouched with 4 kills, and the town untouched but with no kills, after running about 200 tiles.
 
+### Full suite on the final code (f10, 44 runs)
+
+36 of 44 passed.
+- **Escape and handover:** all 26 passed untouched, crawlers included. That covers the 120-zombie horde, town, woods, indoor start and breach, exhaustion, encumbrance, automatic takeover, and handover by real key presses. In four of these runs, ZedWatch found a real ladder in the map near (10675, 10632) and climbed it out of reach on its own; none of the scenarios scripts that.
+- **Fights:** passed for the lone shambler with an axe and with bare hands, and for the crawlers. The bat trio took one hit (2 kills), the mixed-type fight took one hit but killed all three, and the fast pair killed one of two untouched. Every fight scenario had passed untouched with all kills in earlier runs, so these are now intermittent rather than solid.
+- **Climbs:** rope-up and tie-rope passed untouched. The ladder reached the roof but took one hit on the way. Rope-down escaped untouched by the stairs instead of the rope.
+- **Clear the area, bandaging, resting and no-bag encumbrance:** passed.
+- **Five-minute waves:** the forest survived untouched; the house survived with 2 hits; the field and town died. The waves remain the unsolved case described above.
+
 ## Limits of this evidence
 
 One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.

@@ -42,7 +42,7 @@ ZedWatch protects you from zombies only. Hunger, thirst, illness, fire, falls, o
 
 ## Verification
 
-ZedWatch was developed against a real headless multiplayer game: a loopback dedicated server and a headless client running scripted scenarios. In the final full run, 25 of the 26 escape and handover scenarios passed with no zombie damage, including a 120-zombie horde, woods, town, sprinters, exhaustion, and automatic takeover while busy, sitting or away. The one failure was a lab fault that has since been fixed. All five fight scenarios passed with every required kill and no damage: lone shamblers with an axe and with bare hands, three shamblers against a bat, two fast shamblers, and crawlers. Bandaging, resting and no-bag encumbrance passed too. Five-minute waves from every side are not yet reliably survived, in town and in the woods especially. See [verification](docs/verification.md).
+ZedWatch was developed against a real headless multiplayer game: a loopback dedicated server and a headless client running scripted scenarios. In the latest full run of 44 scenarios, all 26 escape and handover scenarios passed with no zombie damage, crawlers included, and in four of them ZedWatch found and climbed a real ladder in the map on its own. All five fight scenarios have passed untouched with every kill, and the latest run had two single hits and one missed kill among them. Rope-up, ladder, rope-down and tie-rope escapes all work; in the latest run the ladder escape took one hit and the rope-down escape used the stairs instead. Bandaging, resting and clearing pass. Five-minute waves from every side are not yet reliably survived, in the field and town especially. See [verification](docs/verification.md).
 
 ## Develop
 
