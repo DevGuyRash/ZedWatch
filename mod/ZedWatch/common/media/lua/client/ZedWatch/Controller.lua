@@ -234,7 +234,7 @@ function Controller.update(ctl, player)
             local state = player:getCurrentStateName()
             if state ~= ctl.lastState then
                 local nearest = ctl.summary and ctl.summary.nearest or 999
-                log(string.format("state %s -> %s bump=%s fall=%s gait=%s nearest=%.1f", tostring(ctl.lastState), tostring(state),
+                log(ctl, string.format("state %s -> %s bump=%s fall=%s gait=%s nearest=%.1f", tostring(ctl.lastState), tostring(state),
                     tostring(player:getBumpType()), tostring(player:getBumpFallType()), tostring(gait), math.min(nearest, 999)))
                 ctl.lastState = state
             end
