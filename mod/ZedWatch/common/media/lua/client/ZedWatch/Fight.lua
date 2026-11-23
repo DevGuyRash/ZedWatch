@@ -54,6 +54,8 @@ end
 function Fight.frame(ctl, player, t)
     local f = ctl.fight
     local m = ctl.motor
+    -- Any attack cancels the action queue; never strike during a climb, tie or window escape.
+    if ctl.climb or ctl.tie or ctl.window then f.waitFor = nil end
     if f.swingStart then
         if not Sense.attacking(player) and t - f.swingStart > 0.15 then
             local d = t - f.swingStart

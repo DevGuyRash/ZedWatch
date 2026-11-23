@@ -303,11 +303,18 @@ function Tactics.climbStep(ctl, player, snap, s, t)
     if c.stage == "approach" then
         if ctl.motor.status == "failed" or t - c.started > 8 then giveUpClimb(ctl, t, "no way to it"); return false end
         if arrival(s, c.opt.x, c.opt.y) < 0.4 then giveUpClimb(ctl, t, "cut off"); return false end
-        local sq = player:getCurrentSquare()
-        local there = sq and sq:getX() + 0.5 == c.opt.x and sq:getY() + 0.5 == c.opt.y
-        if there then
+        -- The last few steps go through vanilla's own walk-to (as the context menu does): it
+        -- gets onto squares that steering against an object's collision cannot.
+        local target = getCell():getGridSquare(math.floor(c.opt.x), math.floor(c.opt.y), c.opt.z)
+        if target and Planner.dist(me.x, me.y, c.opt.x, c.opt.y) < 2.5 then
             Motor.stop(ctl.motor, player)
             ctl.moving = false
+            ctl.fight.waitFor = nil
+            if player:getCurrentSquare() ~= target then
+                local walk = ISWalkToTimedAction:new(player, target)
+                walk.zedwatch = true
+                ISTimedActionQueue.add(walk)
+            end
             local action
             if c.opt.kind == "rope" and c.opt.window then
                 action = ISClimbThroughWindow:new(player, c.opt.window, 0)
@@ -328,8 +335,13 @@ function Tactics.climbStep(ctl, player, snap, s, t)
     if player:isClimbing() or Motor.actionBusy(ctl.motor, player) then
         if t - c.acted < 30 then return true end
     end
+    -- Not climbing yet: queue it once more (an interrupted action leaves nothing queued).
+    if t - c.acted > 1.5 and not c.retried then
+        c.retried, c.stage = true, "approach"
+        return true
+    end
     if t - c.acted > 1.5 then giveUpClimb(ctl, t, "the climb did not start or failed") end
-    return c ~= nil and ctl.climb ~= nil
+    return ctl.climb ~= nil
 end
 
 -- Windows of our building on our floor, with the square to stand on inside. Building
