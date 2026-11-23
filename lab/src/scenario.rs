@@ -248,7 +248,7 @@ fn road_horde(along_x: bool) -> (Vec<Spawn>, Vec<(f32, Spawn)>) {
     let mut waves = Vec::new();
     for k in 0..11u32 {
         let t = 15.0 + 20.0 * k as f32;
-        let n = 3 + k / 2;
+        let n = 4 + k;
         let (along, across) = match k % 4 {
             0 => (22.0, 0.0),
             1 => (-22.0, 0.0),
@@ -328,10 +328,14 @@ fn fights() -> Vec<Scenario> {
         mix("mix-all-house", "An axe in a house: shamblers and fast shamblers outside, a sprinter and a crawler", INDOOR,
             vec![s(12.0, 0.0, 4, "shambler", 3.0), s(-12.0, 3.0, 4, "fast", 3.0), s(0.0, -20.0, 1, "sprinter", 0.0),
                 s(8.0, -6.0, 1, "crawler", 0.0)], Some("Base.Axe"), 0),
-        mix("horde-all-four", "Thirty-one of all four kinds in rings and groups around the survivor", FIELD,
-            vec![s(13.0, 0.0, 10, "shambler", 4.0), s(-12.0, 2.0, 10, "shambler", 4.0), s(0.0, 14.0, 6, "fast", 3.0),
-                s(3.0, -24.0, 2, "sprinter", 2.0), s(5.0, 4.0, 1, "crawler", 0.0), s(-5.0, -4.0, 1, "crawler", 0.0),
-                s(-4.0, 5.0, 1, "crawler", 0.0)], None, 0),
+        mix("horde-all-four", "A 150-zombie horde of all four kinds in groups around the survivor", FIELD,
+            vec![s(16.0, 0.0, 30, "shambler", 6.0), s(-16.0, 2.0, 30, "shambler", 6.0), s(2.0, 18.0, 25, "shambler", 6.0),
+                s(-2.0, -18.0, 20, "fast", 6.0), s(13.0, 13.0, 20, "fast", 5.0), s(-25.0, -20.0, 6, "sprinter", 4.0),
+                s(6.0, -6.0, 5, "crawler", 3.0), s(-7.0, 7.0, 6, "crawler", 3.0), s(12.0, -14.0, 8, "shambler", 3.0)], None, 0),
+        mix("horde-all-four-xl", "A 250-zombie horde of all four kinds closing from every side", FIELD,
+            vec![s(18.0, 0.0, 45, "shambler", 7.0), s(-18.0, 0.0, 45, "shambler", 7.0), s(0.0, 20.0, 40, "shambler", 7.0),
+                s(0.0, -20.0, 35, "fast", 7.0), s(15.0, 15.0, 30, "fast", 6.0), s(-15.0, -15.0, 25, "shambler", 6.0),
+                s(-26.0, 22.0, 10, "sprinter", 4.0), s(7.0, -7.0, 10, "crawler", 4.0), s(-8.0, 8.0, 10, "crawler", 4.0)], None, 0),
     ]);
     // Roads: a horde builds up from up-road, down-road and both sides for four minutes.
     let road = |name, summary, at, along_x: bool| {

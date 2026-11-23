@@ -191,15 +191,20 @@ end
 Fight.nearby = nearby
 
 -- Carry out one Combat decision. Returns the decision.
-local function act(ctl, player, snap, s, t, prof, zeds, learned)
+local function act(ctl, player, snap, s, t, prof, zeds, learned, cornered)
     local me = snap.me
     local f = ctl.fight
     local level = ctl.opts.combatLevel or Combat.WINNABLE
     local d = Combat.choose(me, zeds, prof, {
-        kill = level >= Combat.WINNABLE and Combat.killSeconds(prof, learned, me.endurance, me) or nil,
+        kill = (level >= Combat.WINNABLE and not cornered) and Combat.killSeconds(prof, learned, me.endurance, me) or nil,
         walk = ctl.model:playerSpeed("walk"),
         shovedRecently = Fight.shovedRecently(f, t),
     })
+    -- Cornered by a crowd the fight cannot win: strike only what is at arm's length and
+    -- otherwise keep breaking away; never stand and wait for the next one.
+    if cornered and (d.kind == "wait" or d.kind == "advance" or d.kind == "approach") then
+        d = { kind = "break", target = d.target, why = "cornered: keep breaking away" }
+    end
     f.last = d
     if d.kind == "swing" or d.kind == "shove" or d.kind == "stomp" then
         Fight.strike(ctl, player, d.target.id, prof.name, t)
@@ -263,7 +268,7 @@ function Fight.step(ctl, player, snap, s, t, cornered)
     ctl.tactic, ctl.fightWhy = "fight", why
     if me.sitting then Motor.standUp(player); return true end
     if not Sense.canStrike(player) then return true end
-    local d = act(ctl, player, snap, s, t, prof, nearby(s), learned)
+    local d = act(ctl, player, snap, s, t, prof, nearby(s), learned, why == "cornered")
     ctl.planWhy = d.kind .. ": " .. d.why
     return true
 end

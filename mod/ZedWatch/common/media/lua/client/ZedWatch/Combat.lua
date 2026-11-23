@@ -161,6 +161,15 @@ end
 -- The test is a queue: zombies arrive in order of their reach time; with kiting we can
 -- serve them one at a time only if each arrives after the previous ones are dealt with.
 function Combat.viable(s, me, prof, level, cornered, learned)
+    local ok, why = Combat.winnable(s, me, prof, level, learned)
+    if ok or level == Combat.NEVER then return ok, why end
+    -- No winnable fight but no way out either: fight back only at arm's length.
+    if cornered and level >= Combat.CORNERED and #(s.engaged or {}) > 0 then return true, "cornered" end
+    return ok, why
+end
+
+-- Can this crowd be beaten? Returns ok, reason.
+function Combat.winnable(s, me, prof, level, learned)
     if level == Combat.NEVER then return false, "fighting is off" end
     local threats = {}
     for _, z in ipairs(s.engaged) do
@@ -181,7 +190,6 @@ function Combat.viable(s, me, prof, level, cornered, learned)
         end
         return false, "nothing to fight"
     end
-    if cornered and level >= Combat.CORNERED then return true, "cornered" end
     if level < Combat.WINNABLE then return false, "only fights when cornered" end
     if (me.endurance or 1) < Combat.MIN_FIGHT_ENDURANCE then return false, "too tired to fight" end
     local sprinters, near = 0, {}
