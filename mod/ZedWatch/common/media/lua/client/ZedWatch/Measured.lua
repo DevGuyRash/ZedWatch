@@ -6,6 +6,8 @@ return {
     hitReaction = { n = 76, aside = 1, min = 1.641, median = 1.831, max = 3.357 }, -- s from a zombie's reaction to a blow until it comes on again
     shoveStagger = { n = 144, aside = 3, min = 0.65, median = 0.686, max = 0.858 }, -- s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)
     recoil = { n = 65, aside = 2, min = 1.411, median = 1.52, max = 2.941 }, -- s the survivor reels after a bite or a crawler's attack
+    bump = { n = 20, aside = 0, min = 0.443, median = 0.465, max = 0.49 }, -- s a bump halts the survivor when it does not end in a fall (until it moves or idles again)
+    fall = { n = 23, aside = 0, min = 2.622, median = 2.7, max = 3.166 }, -- s from a bump that ends in a fall until the survivor has got up (moves or idles again)
     build = "42.22.2 3d39148846",
     runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m2", "m3", "m4", "m5", "r10", "r9" },
 }

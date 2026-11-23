@@ -36,7 +36,12 @@ const QUANTITIES: &[(&str, &str)] = &[
     ("hitReaction", "s from a zombie's reaction to a blow until it comes on again"),
     ("shoveStagger", "s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)"),
     ("recoil", "s the survivor reels after a bite or a crawler's attack"),
+    ("bump", "s a bump halts the survivor when it does not end in a fall (until it moves or idles again)"),
+    ("fall", "s from a bump that ends in a fall until the survivor has got up (moves or idles again)"),
 ];
+
+/// Survivor states that mean it is on its feet and free again after a bump.
+const ON_FEET: &[&str] = &["PlayerMovementState", "IdleState"];
 
 /// One traced state change: when (ms), whose (`None`: the survivor), which state.
 fn changes(text: &str) -> Vec<(u64, Option<String>, String)> {
@@ -64,7 +69,24 @@ fn changes(text: &str) -> Vec<(u64, Option<String>, String)> {
 /// Add one trace's durations to `out`.
 fn durations(text: &str, out: &mut BTreeMap<&'static str, Vec<f64>>) {
     let mut last: HashMap<Option<String>, (u64, String)> = HashMap::new();
+    // A bump under way for the survivor: when it began, and whether it turned into a fall.
+    let mut bump: Option<(u64, bool)> = None;
     for (t, who, state) in changes(text) {
+        if who.is_none() {
+            match state.as_str() {
+                "BumpedState" => bump = bump.or(Some((t, false))),
+                "PlayerGetUpState" => bump = bump.map(|(t0, _)| (t0, true)),
+                s if ON_FEET.contains(&s) => {
+                    if let Some((t0, fell)) = bump.take() {
+                        let dt = t.saturating_sub(t0) as f64 / 1000.0;
+                        if dt > 0.0 && dt < 30.0 {
+                            out.entry(if fell { "fall" } else { "bump" }).or_default().push(dt);
+                        }
+                    }
+                }
+                _ => bump = None,
+            }
+        }
         if let Some((t0, s0)) = last.get(&who) {
             // A later session restarts the clock; anything longer than half a minute is not a
             // reaction but a state nobody left.
@@ -221,6 +243,27 @@ LOG  : Lua f:8> [ZWLAB] PSTATE 4500 IdleState - face=1.00,0.00
         assert_eq!(out.get("hitReaction"), Some(&vec![1.8]));
         assert_eq!(out.get("shoveStagger").map(|v| (v[0] * 1000.0).round()), Some(690.0));
         assert_eq!(out.get("recoil"), Some(&vec![1.5]));
+    }
+
+    #[test]
+    fn a_bump_is_timed_to_the_survivor_moving_again_and_a_fall_to_its_getting_up() {
+        // A bump at 1000 walked out of at 1470; a bump at 2000 that falls (get-up at 3500) and
+        // stands at 4670; a bump cut short by a bite is not counted.
+        let trace = "\
+x [ZWLAB] PSTATE 1000 BumpedState - face=1.00,0.00
+x [ZWLAB] PSTATE 1470 PlayerMovementState - face=1.00,0.00
+x [ZWLAB] PSTATE 2000 BumpedState - face=1.00,0.00
+x [ZWLAB] PSTATE 3500 PlayerGetUpState - face=1.00,0.00
+x [ZWLAB] PSTATE 4670 IdleState - face=1.00,0.00
+x [ZWLAB] PSTATE 5000 BumpedState - face=1.00,0.00
+x [ZWLAB] PSTATE 5300 PlayerHitReactionState - face=1.00,0.00
+x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
+";
+        let mut out = BTreeMap::new();
+        durations(trace, &mut out);
+        assert_eq!(out.get("bump").map(|v| (v[0] * 1000.0).round()), Some(470.0));
+        assert_eq!(out.get("fall").map(|v| (v[0] * 1000.0).round()), Some(2670.0));
+        assert_eq!(out.get("bump").map(Vec::len), Some(1));
     }
 
     #[test]

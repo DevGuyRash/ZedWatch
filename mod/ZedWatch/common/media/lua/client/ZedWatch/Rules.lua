@@ -119,8 +119,8 @@ Rules.profiles = {
         damage = 0.85,           -- of the expected damage a blow does
         bumpFall = 1,            -- share of bumps that end in a fall
         bumpReach = 0.65,        -- tiles: moving this close into a standing zombie bumps us
-        fallTime = 1.6,          -- s down after a fall (measured getting up 1.1 s)
-        bumpTime = 0.5,          -- s halted by a bump (measured 0.46)
+        fallTime = 1.6,          -- s down after a fall (measured: Rules.MEASURED)
+        bumpTime = 0.5,          -- s halted by a bump (measured: Rules.MEASURED)
         recoil = 2.0,            -- s the survivor cannot act after a bite (measured: Rules.MEASURED)
         combatRoll = 1.1,        -- the engine's per-swing speed roll (from its bytecode: below)
         minRangeMargin = 0.05,   -- a blow inside MinRange plus this misses
@@ -153,16 +153,18 @@ Rules.profiles = {
 -- end is worse for the survivor is given here. With fewer than MIN_MEASURED readings, a
 -- profile keeps its own value above.
 Rules.MIN_MEASURED = 20
-Rules.MEASURED = {
-    hitReaction = "shorter",   -- a zombie reeling from a blow comes on again sooner
-    shoveStagger = "shorter",  -- a shoved zombie comes on again sooner
-    recoil = "longer",         -- the survivor reels longer after a bite
+Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse }
+    hitReaction = { "hitReaction", "shorter" },   -- a zombie reeling from a blow comes on again sooner
+    shoveStagger = { "shoveStagger", "shorter" }, -- a shoved zombie comes on again sooner
+    recoil = { "recoil", "longer" },              -- the survivor reels longer after a bite
+    bumpTime = { "bump", "longer" },              -- a bump halts the survivor longer
+    fallTime = { "fall", "longer" },              -- a fall keeps it down longer (the fall and getting up)
 }
-for name, worse in pairs(Rules.MEASURED) do
-    local m = Measured[name]
+for name, how in pairs(Rules.MEASURED) do
+    local m = Measured[how[1]]
     if m and (m.n or 0) >= Rules.MIN_MEASURED then
         local worst, best = m.min, m.max
-        if worse == "longer" then worst, best = m.max, m.min end
+        if how[2] == "longer" then worst, best = m.max, m.min end
         Rules.profiles.doom[name], Rules.profiles.normal[name], Rules.profiles.happy[name] = worst, m.median, best
     end
 end
