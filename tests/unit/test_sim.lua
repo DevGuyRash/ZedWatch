@@ -94,20 +94,22 @@ T.case("a shove too late to stop a bite neither stops nor delays it", function()
     T.near(out.firstBite, 0.21, 1e-6, "when")
 end)
 
-T.case("a shove buys the time a bite needs, but only within its short reach", function()
-    -- A fast zombie 0.6 tiles ahead starts a bite at once; the shove (pressed within its
-    -- 0.7-tile reach) lands at 0.15 s, stops the bite, pushes it to 1.6 tiles and takes it
-    -- out until about 0.85 s. Lunging back, it is within the reflex's 0.85 tiles by 1.2 s;
-    -- the reflex swing lands before its next bite would. From 0.9 tiles the same shove is
-    -- pressed out of reach and misses (measured: none of 9 at 0.9-1.0 tiles connected): the
-    -- zombie lunges in and its bite lands at 0.61 s.
+T.case("a shove buys the time a bite needs, and hits what is in reach when it lands", function()
+    -- A fast zombie 0.6 tiles ahead starts a bite at once; the shove, pressed at 0.02 s, lands
+    -- at 0.17 s with it still there, stops the bite, pushes it to 1.6 tiles and takes it out
+    -- until about 0.9 s. Lunging back, it is within the reflex's 0.85 tiles by 1.2 s; the
+    -- reflex swing lands before its next bite would.
     local fast = { speed = 1.3 }
     local shoved = play(state({ zed(0.6, 0, fast) }), { { kind = "shove", target = 1 } })
     T.eq(shoved.bites, 0, "shoved")
     T.eq(shoved.stun, 2, "staggered by the shove and the swing")
-    local far = Sim.play(state({ zed(0.9, 0, fast) }), { { kind = "shove", target = 1 } }, { rules = N })
-    T.eq(far.stun, 0, "out of reach")
-    T.near(far.firstBite, 0.61, 1e-6, "bitten")
+    -- The engine picks the shove's target when it lands. Lunging in at 2.5 tiles/s from 1.4
+    -- tiles, it is at 1.15 after the first 0.1 s step and 0.975 when the shove lands at 0.17 s:
+    -- inside the 1.0-tile reach. From 1.6 tiles it is at 1.175: out of reach, missed.
+    local led = Sim.play(state({ zed(1.4, 0, fast) }), { { kind = "shove", target = 1 } }, { rules = N })
+    T.eq(led.stun, 1, "pressed ahead of it")
+    local early = Sim.play(state({ zed(1.6, 0, fast) }), { { kind = "shove", target = 1 } }, { rules = N })
+    T.eq(early.stun, 0, "pressed too early")
 end)
 
 T.case("a lunging zombie walks into the blow", function()

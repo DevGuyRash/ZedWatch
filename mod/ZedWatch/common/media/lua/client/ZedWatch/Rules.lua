@@ -39,9 +39,12 @@ Rules.engine = {
     windowLunge = 1.7, windowLungeLead = 0.6,
     -- Blows (CombatManager, weapon scripts).
     floorBonus = 5,          -- a weapon blow on a zombie on the floor does at least five times the damage
-    shoveReach = 1.1,        -- BareHands MaxRange 1.1 (in practice the shove's reach is far shorter: shovePress)
+    -- A shove hits whatever is in reach when it lands, not when it is pressed: the engine
+    -- works out the hit list again at the collision (CombatManager.attackCollisionCheck), within
+    -- BareHands' MaxRange 1.1 (0.2 more on a zombie lunging at us; isMeleeAttackRange). The
+    -- reach measured at the collision is a profile value (shoveReach).
     shoveCone = 0.5,         -- the shove's MinAngle 0.5 (60 degrees)
-    shoveTooClose = 0.35,    -- a zombie this close when the shove is pressed is missed (measured: 0.3 tiles missed)
+    shoveTooClose = 0.35,    -- a zombie this close is missed (measured: 0.3 tiles missed)
     bodyGap = 0.3,           -- zombies close in this near, centre to centre (measured: bites started at 0.32)
     shoveTime = 0.67,        -- Bob_Shove_Bat at speed 1 (with a weapon in hand)
     bareShoveTime = 0.83,    -- Bob_Shove at speed 0.8 (bare-handed)
@@ -78,8 +81,9 @@ Rules.profiles = {
         minRangeMargin = 0.05,   -- a blow inside MinRange plus this misses
         rangeMargin = 0.05,      -- ... and one beyond MaxRange minus this
         timing = 0.1,            -- a blow stops a bite only landing this much before it
-        shovePress = 0.6,        -- a shove connects with a zombie within this when pressed: measured 31 of 33
-                                 -- at 0.4-0.6 tiles, 7 of 13 at 0.7-0.8, none of 9 at 0.9-1.0
+        shoveReach = 0.85,       -- a shove connects with a zombie within this when it lands (measured: hits
+                                 -- at 0.77 and 0.84 tiles from shoves pressed at 1.11 and 1.18; the
+                                 -- engine's own reach is 1.1)
         swingMinReach = 0.5,     -- a swing misses a zombie closer than this when the blow lands (weapon
                                  -- MinRange is 0.61, but 27 of 30 swings pressed at 0.4-0.6 tiles hit)
     },
@@ -88,14 +92,14 @@ Rules.profiles = {
         swingHit = 0.35, shoveHit = 0.15, moveStart = 0.15, turn = 0.1, latency = 0.02,
         knockdown = 1, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
         recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
-        shovePress = 0.7, swingMinReach = 0.4,
+        shoveReach = 1.0, swingMinReach = 0.4,
     },
     happy = {
         lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
         swingHit = 0.31, shoveHit = 0.13, moveStart = 0.1, turn = 0.05, latency = 0,
         knockdown = 1, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
         recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
-        shovePress = 0.8, swingMinReach = 0.3,
+        shoveReach = 1.1, swingMinReach = 0.3,
     },
 }
 

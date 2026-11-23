@@ -49,10 +49,11 @@ Brain.STEP_DIRECTIONS = { 5, 3 } -- steps are tried at a walk in the five of eig
 Brain.CLIMB_SECONDS = 1.8      -- a zombie climbing in through a window
 Brain.ROUTE_SLACK = 10         -- the escape route is kept unless a move scores this much better
 -- The frame-rate reflex: a zombie this close is struck at once. Alone it gets a swing (its
--- guard voids a bite from the front); with another within REFLEX_CROWD, or bare-handed, a
--- shove, which lands sooner and frees us sooner for the next.
+-- guard voids a bite from the front); within REFLEX_SHOVE with another within REFLEX_CROWD,
+-- or bare-handed, a shove, which lands sooner and frees us sooner for the next.
 Brain.REFLEX_REACH, Brain.REFLEX_CROWD = 0.85, 3.0
 Brain.REFLEX_INSIDE = 0.05     -- this little beyond a blow's least reach still calls for a shove
+Brain.REFLEX_SHOVE = 0.6        -- armed, the reflex shoves rather than swings (another near) only this close
 Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
 
 local dist = Sim.dist
@@ -184,20 +185,33 @@ function Brain.ambushRange(prof, z, R)
     return prof.range - R.rangeMargin - 0.1 + v * (R.latency + prof.swing * R.swingHit)
 end
 
+-- Distance at which a shove at zombie z (an entry, or a state zombie `d` tiles off) should be
+-- pressed: it lands once the engine answers and the shove reaches out, by when z has closed
+-- in at its speed (lunging within lunge range), and should land a little inside reach.
+function Brain.shoveRange(z, R, d)
+    R = R or Rules.doom
+    local v = z.speed or 0.6
+    if not z.crawling and (d or z.dist or 9) <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
+    local reeling = z.staggered or z.down or (type(z.staggerLeft) == "number" and z.staggerLeft > 0)
+        or (type(z.downLeft) == "number" and z.downLeft > 0) or z.biting or z.biteAt
+    if reeling then v = 0 end
+    return R.shoveReach - 0.05 + v * (R.latency + R.shoveHit)
+end
+
 -- The reflex's strike on zombie n among `zeds` (Sim zombies or entries), or nil when no
--- strike can help: a shove only connects within its short reach (Rules.shovePress), so out
--- of it an armed survivor swings (the guard voids a bite from the front) and a bare-handed
--- one does not strike at all. Too close for a blow to land (Rules.swingMinReach), a shove
+-- strike can help: a shove only connects within its reach when it lands (Rules.shoveReach),
+-- so out of it an armed survivor swings (the guard voids a bite from the front) and a
+-- bare-handed one does not strike at all. Too close for a blow to land (Rules.swingMinReach), a shove
 -- makes room where a swing would only guard, unless n's bite (landing in `biteIn` s) is too
 -- near for a shove to stop it: then only the swing's guard answers it.
 function Brain.reflexKind(prof, zeds, n, x, y, onlyShove, R, biteIn)
     R = R or Rules.doom
     local d = dist(n.x, n.y, x, y)
-    local shoveOk = d >= R.shoveTooClose and d <= R.shovePress
+    local shoveOk = d >= R.shoveTooClose and d <= R.shoveReach
     if prof.unarmed or onlyShove then return shoveOk and "shove" or nil end
     if shoveOk and biteIn and R.latency + R.shoveHit >= biteIn - R.timing then return "swing" end
     if shoveOk and d < R.swingMinReach + Brain.REFLEX_INSIDE then return "shove" end
-    if shoveOk then
+    if shoveOk and d <= Brain.REFLEX_SHOVE then
         for _, z in ipairs(zeds) do
             local downed = (type(z.down) == "number" and z.down > 0) or z.down == true
             local climbing = (z.climb or 0) > 0 or z.climbing == true
@@ -252,14 +266,14 @@ function Brain.candidates(state, opts)
                     -- Two blows in a row: a reeling zombie is hit again before it recovers.
                     out[#out + 1] = { { kind = "swing", target = i }, { kind = "swing", target = i } }
                 end
-                if d <= R.shovePress + 0.5 and allow("shove", d) then out[#out + 1] = { { kind = "shove", target = i } } end
+                if d <= Brain.shoveRange(z, R, d) + 0.3 and allow("shove", d) then out[#out + 1] = { { kind = "shove", target = i } } end
                 if not prof.unarmed and d <= 5 and (z.noticeIn or 0) <= 0 and (z.staggerLeft or 0) < 1.5
                     and allow("ambush", d) then
                     out[#out + 1] = { { kind = "ambush", target = i, dur = 1.5 } }
                 end
                 -- Close in and strike: a zombie that stands still (or comes slowly) is met
                 -- rather than waited for. Bare hands shove it, to stomp it once it is down.
-                local reach = prof.unarmed and R.shovePress or prof.range
+                local reach = prof.unarmed and R.shoveReach or prof.range
                 if d > reach + 0.3 and d <= 4.5 and allow(prof.unarmed and "shove" or "swing", reach)
                     and (not opts.canMove or opts.canMove(me.x, me.y, z.x, z.y, walk)) then
                     out[#out + 1] = { { kind = "engage", target = i, speed = walk } }

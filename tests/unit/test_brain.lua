@@ -80,18 +80,32 @@ end)
 -- The reflex and the verdict ----------------------------------------------------------
 
 T.case("the reflex swings at a lone zombie at hand and shoves when another is near", function()
-    -- Doom: the reflex reaches 0.85 tiles; a shove only connects within 0.35-0.6 tiles, and a
-    -- blow only lands beyond 0.5.
+    -- Doom: the reflex reaches 0.85 tiles; a shove connects within 0.35-0.85 tiles when it
+    -- lands, and a blow only lands beyond 0.5.
     local me = { x = 0, y = 0 }
     T.eq((Brain.reflex(me, { { x = 0.8, y = 0 } }, axe)), "swing", "alone")
     -- Inside 0.55 tiles (a blow's least reach, 0.5, and a little) a blow cannot land: shove.
     T.eq((Brain.reflex(me, { { x = 0.45, y = 0 } }, axe)), "shove", "alone, too close for a blow")
     T.eq((Brain.reflex(me, { { x = 0.5, y = 0 }, { x = 2, y = 0 } }, axe)), "shove", "another within 3 tiles")
-    T.eq((Brain.reflex(me, { { x = 0.8, y = 0 }, { x = 2, y = 0 } }, axe)), "swing", "out of shove reach: swing")
+    -- Armed, it prefers the shove only within 0.6 tiles; beyond, the blow lands and reels it longer.
+    T.eq((Brain.reflex(me, { { x = 0.8, y = 0 }, { x = 2, y = 0 } }, axe)), "swing", "another near, beyond 0.6: swing")
+    T.eq((Brain.reflex(me, { { x = 0.3, y = 0 }, { x = 2, y = 0 } }, axe)), "swing", "too close for a shove: swing to guard")
     T.eq((Brain.reflex(me, { { x = 0.5, y = 0 } }, axe, { onlyShove = true })), "shove", "fighting off: self-defence only")
-    T.eq((Brain.reflex(me, { { x = 0.8, y = 0 } }, axe, { onlyShove = true })), nil, "a shove would not reach")
+    T.eq((Brain.reflex(me, { { x = 0.8, y = 0 } }, axe, { onlyShove = true })), "shove", "the shove reaches 0.85 when it lands")
+    T.eq((Brain.reflex(me, { { x = 0.3, y = 0 } }, axe, { onlyShove = true })), nil, "a shove would miss")
     T.eq((Brain.reflex(me, { { x = 0.5, y = 0, staggered = true } }, axe)), nil, "already reeling")
     T.eq((Brain.reflex(me, { { x = 1.0, y = 0 } }, axe)), nil, "not at hand")
+end)
+
+T.case("a shove is pressed ahead of a zombie so that it lands as it comes into reach", function()
+    -- Doom: the shove reaches 0.85 tiles when it lands, 0.05 s (the engine's answer) plus 0.17 s
+    -- after it is pressed, and should land 0.05 inside reach. A lunging zombie (2.7 tiles/s)
+    -- is met from 0.8 + 2.7 x 0.22 = 1.394 tiles, a shambler still 5 tiles out (0.6 tiles/s)
+    -- from 0.8 + 0.6 x 0.22 = 0.932, one biting or reeling (standing still) from 0.8.
+    T.near(Brain.shoveRange({ speed = 1.3, dist = 2 }), 0.8 + 2.7 * 0.22, 1e-9, "lunging")
+    T.near(Brain.shoveRange({ speed = 0.6, dist = 5 }), 0.8 + 0.6 * 0.22, 1e-9, "walking")
+    T.near(Brain.shoveRange({ speed = 1.3, dist = 0.7, biting = true }), 0.8, 1e-9, "biting")
+    T.near(Brain.shoveRange({ speed = 1.3, staggerLeft = 0.4 }, nil, 1.0), 0.8, 1e-9, "reeling")
 end)
 
 T.case("leaving a fight takes three verdicts and starting one two", function()

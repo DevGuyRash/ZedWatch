@@ -301,15 +301,17 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
         f.last = { kind = "wait", target = e, why = why }
         if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
         ctl.goal = nil
-        f.waitFor = { target = e.id, range = Brain.ambushRange(prof, e), minRange = Rules.doom.swingMinReach, name = prof.name,
-            untilT = t + 0.6 }
+        -- Bare hands meet it with a shove timed to land as it comes into reach.
+        f.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6,
+            range = prof.unarmed and Brain.shoveRange(e, Rules.doom) or Brain.ambushRange(prof, e),
+            kind = prof.unarmed and "shove" or nil, minRange = (not prof.unarmed) and Rules.doom.swingMinReach or nil }
         Motor.face(player, e.id)
     elseif a.kind == "engage" and e then
         -- Walk at it and let the per-frame trigger strike the moment it is in reach.
         local floor = e.down or e.crawling
         local R = Rules.doom
         local reach = floor and (prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1)
-            or (prof.unarmed and R.shovePress or Brain.ambushRange(prof, e))
+            or (prof.unarmed and Brain.shoveRange(e, R) or Brain.ambushRange(prof, e))
         f.last = { kind = "wait", target = e, why = why }
         ctl.gait = "walk"
         ctl.goal = { x = e.x, y = e.y, z = me.z, why = "close combat: " .. why }

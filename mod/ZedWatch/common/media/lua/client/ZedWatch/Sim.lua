@@ -181,24 +181,12 @@ function Sim.act(w, a, at)
         w.pending = { t = t + prof.swing * R.swingHit, kind = "swing", z = z, floor = floor }
         out.effort = out.effort + (prof.endurance or 0.01)
     elseif a.kind == "shove" then
-        -- A shove does not guard (it leaves the attack type empty). It picks its target when
-        -- pressed: the nearest standing zombie in its cone, if close enough (and not too close).
+        -- A shove does not guard (it leaves the attack type empty). Turned toward its zombie, it
+        -- hits whatever is in its cone and reach when it lands (see resolve).
         halt(w); face(w, z, t)
         me.free, me.guard, me.floor = t + (prof.unarmed and R.bareShoveTime or R.shoveTime), 0, false
         me.till = me.free
-        local target
-        local best
-        for _, o in ipairs(w.zs) do
-            if standing(o) then
-                local dx, dy = o.x - me.x, o.y - me.y
-                local d = math.sqrt(dx * dx + dy * dy)
-                if d >= R.shoveTooClose and d <= R.shovePress and (d < 1e-6 or (dx * me.fx + dy * me.fy) / d >= R.shoveCone)
-                    and (not best or d < best) then
-                    target, best = o, d
-                end
-            end
-        end
-        w.pending = { t = t + R.shoveHit, kind = "shove", z = target }
+        w.pending = { t = t + R.shoveHit, kind = "shove", z = z }
         out.effort = out.effort + (prof.endurance or 0.01) * 0.5
     elseif a.kind == "stomp" then
         halt(w); face(w, z, t)
@@ -313,9 +301,19 @@ local function resolve(w, p)
         table.sort(list, function(a, b) return a.d < b.d end)
         for k = 1, math.min(#list, prof.hits or 1) do hit(w, list[k].z, prof.damage * R.damage, true, p.t) end
     elseif p.kind == "shove" then
-        local best = p.z
-        if best and not standing(best) then best = nil end
-        local bestD = best and dist(best.x, best.y, me.x, me.y) or 0
+        -- The nearest standing zombie in the shove's cone and reach as it lands.
+        local best, bestD
+        for _, o in ipairs(w.zs) do
+            if standing(o) then
+                local dx, dy = o.x - me.x, o.y - me.y
+                local d0 = math.sqrt(dx * dx + dy * dy)
+                local d = distAt(w, o, d0, p.t)
+                if d >= R.shoveTooClose and d <= R.shoveReach and (d0 < 1e-6 or (dx * me.fx + dy * me.fy) / d0 >= R.shoveCone)
+                    and (not bestD or d < bestD) then
+                    best, bestD = o, d0
+                end
+            end
+        end
         if best then
             local knock = w.shoveKnock * R.knockdown
             out.stun = out.stun + 1
@@ -423,7 +421,12 @@ function Sim.step(w)
             local reach = prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1
             if d <= reach then Sim.act(w, { kind = prof.unarmed and "stomp" or "swing", target = amb.i }) end
         elseif prof.unarmed then
-            if d <= R.shovePress and d >= R.shoveTooClose then Sim.act(w, { kind = "shove", target = amb.i }) end
+            -- Bare hands: shove so that it lands as the zombie comes into reach.
+            local v = amb.speed
+            if d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
+            local closing = (amb.stagger > 0 or amb.notice > 0 or amb.biteT0) and 0 or v
+            local atHit = d - closing * (w.latency + w.jitter * 0.5 + R.shoveHit)
+            if d >= R.shoveTooClose and atHit <= R.shoveReach - 0.05 then Sim.act(w, { kind = "shove", target = amb.i }) end
         else
             local v = amb.speed
             if d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
