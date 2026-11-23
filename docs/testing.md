@@ -19,9 +19,21 @@ cargo run -p zedwatch-lab --bin zw-lab -- build
 # Unit tests in the game's Kahlua interpreter
 cargo run -p zedwatch-lab --bin zw-lab -- unit
 
+# The facts taken from the game's own files and code (weapon-type animations, zombie bites,
+# the combat configuration, every melee weapon)
+cargo run -p zedwatch-lab --bin zw-lab -- facts --check
+cargo run -p zedwatch-lab --bin zw-lab -- facts
+
+# The facts measured in game, from the combat traces of the scenario runs under .lab/
+cargo run -p zedwatch-lab --bin zw-lab -- calibrate --check
+cargo run -p zedwatch-lab --bin zw-lab -- calibrate
+
 # The doomsday arena: whole fights in the hermetic Sim world, no game needed beyond its interpreter
 cargo run -p zedwatch-lab --bin zw-lab -- arena
 cargo run -p zedwatch-lab --bin zw-lab -- arena fast-ring --round 3 --rounds 1 --explain
+cargo run -p zedwatch-lab --bin zw-lab -- arena --weapon Katana
+cargo run -p zedwatch-lab --bin zw-lab -- arena --weapons knife
+cargo run -p zedwatch-lab --bin zw-lab -- arena --hunt 20
 
 # The scenario suite (one round), or a subset, or several randomised rounds
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-1
@@ -37,7 +49,7 @@ cargo run -p zedwatch-lab --bin zw-lab -- send --evidence .lab/explore server "s
 cargo run -p zedwatch-lab --bin zw-lab -- stop --evidence .lab/explore
 ```
 
-A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
+A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. After a game update, three steps bring every value ZedWatch takes from the game up to date without editing any: `zw-lab facts` re-reads the animation sets, the item scripts and, by running the game's own code in its JVM (`tools/FactsProbe.java`), the combat configuration; a scenario run in the updated game records fresh combat traces; and `zw-lab calibrate` turns the traces into `Measured.lua`. The rest is read live in game: the weapon from the item, the character, the engine's damage multipliers and the body temperature's effect on combat speed, and the survivor's own swing times and blows per kill as they happen. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
 
 ## The arena
 
@@ -45,7 +57,11 @@ The arena (`tests/arena`, never shipped) runs whole fights in the Sim world with
 
 The doomsday scenarios come first: a sprinter behind the survivor's back, a fast pincer against a weak and tired survivor with a bat, a tight file of shamblers, a crawler underfoot, a ring of six fast shamblers, bare hands against a fast shambler, an exhausted survivor against three, a sprinter pair from opposite sides, shamblers climbing in through a window every three seconds, a minute of zombies from every side, and fighting switched off. One normal-luck and one good-luck case close the list, to check that what survives the worst case also does well when luck is fair or kind.
 
-Each scenario is played ten times by default (`--rounds N` for another count, `--round K` to start from round K). Round 0 is the scenario as written; later rounds reseed the dice, turn the whole scene by up to 20 degrees, and move each zombie up to a tenth nearer or farther and 0.3 tiles aside (zombies climbing in through a window stay at the window). A decision path is chaotic enough that one arrangement can be survived by luck of timing, so changes are judged by survival over many rounds, not one. Each scenario's line reports rounds survived, bites (and the first), kills, falls, bumps, decision time (mean, 95th percentile and worst, in milliseconds), the rounds lost, and a fingerprint of the survivor's paths. The fingerprint is the same whether a scenario runs alone or with the others; a difference means the arena is no longer hermetic. `--trace` prints every decision and bite, `--steps` also every step with a zombie within two tiles, and `--explain` every decision's leading candidates and what their scores are made of. Some doomsday rounds are not survived yet, so ten rounds from round 0 act as a ratchet: the command fails when a scenario survives fewer of them than `tests/arena/baseline.lua` records, and names any that survives more, so the record can be raised with the change that earned it. Any other selection, such as replaying one lost round, fails on any round not survived.
+Each scenario is played ten times by default (`--rounds N` for another count, `--round K` to start from round K). Round 0 is the scenario as written; later rounds reseed the dice, turn the whole scene by up to 20 degrees, and move each zombie up to a tenth nearer or farther and 0.3 tiles aside (zombies climbing in through a window stay at the window). A decision path is chaotic enough that one arrangement can be survived by luck of timing, so changes are judged by survival over many rounds, not one. Each scenario's line reports rounds survived, bites (and the first), kills, falls, bumps, decision time (mean, 95th percentile and worst, in milliseconds), the rounds lost, and a fingerprint of the survivor's paths. The fingerprint is the same whether a scenario runs alone or with the others; a difference means the arena is no longer hermetic. `--trace` prints every decision and bite, `--steps` also every step with a zombie within two tiles, and `--explain` every decision's leading candidates and what their scores are made of. Every fight must leave the shared modules as it found them: their constants, weights, profiles and the game facts are written out before the run and checked after every round, and a fight that changed any of it stops the run, naming the value. Fighters use any weapon in the game: the arena's `weapons.lua` holds every melee weapon's script values, generated by `zw-lab facts`. `--weapon <script name>` fights every armed scenario with that weapon, and `--weapons` sweeps one weapon of each class (the same type, reach, least reach, cone, hit count, speed and blows to kill) through the weapon checks (a shambler file, a crawler underfoot, a sprinter pair, a window breach and a lone shambler), two rounds each by default, and reports each class and type.
+
+The hunt (`--hunt N`) is the adversary: it plays N rounds past the recorded ten for every doomsday scenario and keeps each arrangement it loses in `tests/arena/hunted.lua`. Every ratchet run plays the hunted rounds too. They are open targets until a change survives one; mark it survived then, and losing it again fails the arena.
+
+Ten rounds from round 0 act as a ratchet: the command fails when a scenario survives fewer of them than `tests/arena/baseline.lua` records, and names any that survives more, so the record can be raised with the change that earned it. Any other selection, such as replaying one lost round, fails on any round not survived.
 
 ## How a session works
 
