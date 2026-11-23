@@ -26,12 +26,8 @@ local Model = require "ZedWatch/Model"
 local Combat = {}
 
 Combat.NEVER, Combat.CORNERED, Combat.WINNABLE, Combat.CLEAR = 0, 1, 2, 3
-Combat.LEVELS = {
-    "Never: always run (still shoves off a zombie about to bite)",
-    "Only when cornered",
-    "When the fight is winnable",
-    "Clear the area when it can",
-}
+-- Short enough to read in the closed combo box (about 150 px); explained in a description.
+Combat.LEVELS = { "Never", "Only when cornered", "Winnable fights", "Clear the area" }
 
 -- Seconds of each committed move (priors, refined online from observed animation times).
 -- Measured in the lab (Build 42.22, skill 0): a shove takes about 0.65 s and knocks a

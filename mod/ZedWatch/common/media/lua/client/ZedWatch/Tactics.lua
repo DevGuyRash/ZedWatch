@@ -413,7 +413,8 @@ function Tactics.tieRope(ctl, player, snap, s, t)
     if me.z < 1 or s.nearest < 3 or t < (ctl.tieRetryT or 0) then return false end
     ctl.tieRetryT = t + 10
     local inv = player:getInventory()
-    local ropes = math.max(inv:getNumberOfItem("SheetRope"), inv:getNumberOfItem("Rope"))
+    -- Rope anywhere we carry it, bags included (moved to hand when tying, as vanilla does).
+    local ropes = math.max(inv:getCountTypeRecurse("Base.SheetRope"), inv:getCountTypeRecurse("Base.Rope"))
     if ropes < 1 then return false end
     local canNail = inv:containsTypeRecurse("Nails") and inv:getFirstTagEvalRecurse(ItemTag.HAMMER, function(i) return not i:isBroken() end) ~= nil
     local runSpeed = ctl.model:playerSpeed("run")
@@ -422,7 +423,7 @@ function Tactics.tieRope(ctl, player, snap, s, t)
         local w = e.obj
         -- A rope goes only on an open or broken window; a closed, unlocked one is opened first.
         local usable = instanceof(w, "IsoWindow") and not w:isBarricaded() and not w:haveSheetRope()
-            and (w:IsOpen() or w:isSmashed() or (not w:isLocked() and not w:isPermaLocked()))
+            and (w:IsOpen() or w:isSmashed() or (ctl.opts.windows and not w:isLocked() and not w:isPermaLocked()))
         local need = usable and IsoWindow.countAddSheetRope(w:getSquare(), w:getNorth()) or 0
         if usable and need > 0 and need <= ropes
             and (canNail or w:getSprite():getProperties():has("TieSheetRope")) then
@@ -463,13 +464,29 @@ function Tactics.tieStep(ctl, player, snap, s, t)
         Motor.stop(ctl.motor, player)
         ctl.moving = false
         local inv = player:getInventory()
+        local need = IsoWindow.countAddSheetRope(w:getSquare(), w:getNorth())
+        local useSheets = inv:getCountTypeRecurse("Base.SheetRope") >= need
+        -- Rope, hammer and nails must be in the main inventory (vanilla moves them there too).
+        local carried = {}
+        local ropes = inv:getSomeTypeRecurse(useSheets and "SheetRope" or "Rope", need)
+        for i = 0, ropes:size() - 1 do carried[#carried + 1] = ropes:get(i) end
+        if not w:getSprite():getProperties():has("TieSheetRope") then
+            carried[#carried + 1] = inv:getFirstTagEvalRecurse(ItemTag.HAMMER, function(i) return not i:isBroken() end)
+            carried[#carried + 1] = inv:getFirstTypeRecurse("Nails")
+        end
+        for _, item in pairs(carried) do
+            if item and item:getContainer() ~= inv then
+                local move = ISInventoryTransferAction:new(player, item, item:getContainer(), inv)
+                move.zedwatch = true
+                ISTimedActionQueue.add(move)
+            end
+        end
         if not w:IsOpen() and not w:isSmashed() then
             local open = ISOpenCloseWindow:new(player, w)
             open.zedwatch = true
             ISTimedActionQueue.add(open)
         end
-        local need = IsoWindow.countAddSheetRope(w:getSquare(), w:getNorth())
-        Motor.queue(ctl.motor, player, ISAddSheetRope:new(player, w, inv:getNumberOfItem("SheetRope") >= need), "tie")
+        Motor.queue(ctl.motor, player, ISAddSheetRope:new(player, w, useSheets), "tie")
         tie.queued = true
     elseif ctl.motor.status ~= "working" and not tie.queued then
         Motor.goTo(ctl.motor, player, tie.entry.x, tie.entry.y, me.z, t, 0.6)

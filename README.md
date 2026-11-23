@@ -23,14 +23,14 @@ ZedWatch is a survival autopilot for Project Zomboid Build 42. It watches every 
 1. Subscribe on the Steam Workshop and enable **ZedWatch** for your save or server. Multiplayer servers must list ZedWatch in their mods like any client mod. It adds no server code.
 2. Press **Insert** (rebindable) to let ZedWatch take over now. Press it again to take control back.
 3. Under **Options > Mods > ZedWatch**, choose when it may take over by itself:
-   - **Never (manual only)**
+   - **Never** (only the key)
    - **Asleep or away**
-   - **Busy, sitting or idle** (default)
-   - **Any imminent danger**
+   - **Busy/sitting/idle** (default)
+   - **Any danger**
 
    It never takes over while you drive.
 
-**Fight back** chooses when it may fight: never (it still shoves off a zombie about to bite), only when cornered, when the fight is winnable (default), or to clear the area. Other settings cover resting, weapon swapping, the hold time for taking control back, whether aiming hands control back, sprinting and the endurance reserve, sneaking, doors, windows, emergency glass climbing, inventory packing, the status line and fight warnings.
+**Fight back** chooses when it may fight: **Never** (it still shoves off a zombie about to bite), **Only when cornered**, **Winnable fights** (default) or **Clear the area**. Other settings cover resting, weapon swapping, the hold time for taking control back, whether aiming hands control back, sprinting and the endurance reserve, sneaking, doors, windows, emergency glass climbing, inventory packing, the status line and fight warnings.
 
 ## Limits
 

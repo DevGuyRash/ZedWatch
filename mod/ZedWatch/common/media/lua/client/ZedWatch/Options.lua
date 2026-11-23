@@ -29,8 +29,12 @@ end
 local toggleKey = get("toggleKey") or settings:addKeyBind("toggleKey", "Take control / give control back",
     Keyboard.KEY_INSERT, "Press once to let ZedWatch take over right now. Press again to take control back.")
 
+-- The options screen shows no help for combo boxes or sliders: what a player needs to know
+-- about them goes in a description line or the label itself. No % in any text (the game's
+-- translator takes it for a format placeholder and the options panel fails to build).
 local auto = get("autoLevel")
 if not auto then
+    settings:addDescription("Automatic takeover: Never (only the key above), Asleep or away, Busy/sitting/idle (default: also when you stand still or sit while zombies close in), or Any danger (even while you walk around). It never takes over while you drive.")
     auto = settings:addComboBox("autoLevel", "Automatic takeover",
         "When ZedWatch may take control without being asked. It never takes over while you drive.")
     for _, label in ipairs(Trigger.LEVELS) do auto:addItem(label, label == Trigger.LEVELS[3]) end
@@ -38,6 +42,7 @@ end
 
 local combat = get("combatLevel")
 if not combat then
+    settings:addDescription("Fight back: Never (it still shoves off a zombie about to bite), Only when cornered, Winnable fights (default: one zombie at a time, never when a second could reach you mid-swing; deals with a lone zombie close by), or Clear the area (also seeks out lone zombies nearby).")
     combat = settings:addComboBox("combatLevel", "Fight back",
         "When ZedWatch may fight instead of only running. It swings, shoves and stomps only when no other zombie can reach you before the move is done, and runs when a fight cannot be won.")
     for _, label in ipairs(Combat.LEVELS) do combat:addItem(label, label == Combat.LEVELS[3]) end
@@ -45,9 +50,9 @@ end
 local rest = tick("rest", "Sit down to recover endurance when safe", true,
     "With nothing close, ZedWatch sits on the ground to recover endurance faster, and stands up as soon as anything approaches.")
 local swapWeapons = tick("swapWeapons", "Switch to a better or unbroken weapon", true,
-    "When it is safe, ZedWatch equips the best weapon you carry, and replaces a broken one.")
+    "When it is safe, ZedWatch equips a weapon you carry that is clearly better than the one in your hands, or any weapon when your hands are empty or the weapon broke.")
 
-local holdRelease = slider("holdRelease", "Hold movement to take control back (seconds)", 0, 5, 0.25, 1.5,
+local holdRelease = slider("holdRelease", "Hold movement to take control back (seconds, 0 = key only)", 0, 5, 0.25, 1.5,
     "Holding a movement key this long gives control back. Brief or accidental key presses are ignored. 0 disables taking control back by moving; use the key instead.")
 local aimRelease = tick("aimRelease", "Aiming gives control back", true,
     "Holding the aim button for a moment hands control back so you can fight.")
@@ -58,21 +63,21 @@ local assist = tick("assist", "Threat warnings while you play", true,
 local hud = tick("hud", "Show the ZedWatch status line", true, "A short status line at the top of the screen.")
 local allowSprint = tick("allowSprint", "Allow sprinting", true,
     "ZedWatch sprints only when walking or jogging cannot keep a safe gap.")
-local minSprint = slider("minSprintEndurance", "Keep this much endurance before sprinting (percent)", 0, 80, 5, 25,
+local minSprint = slider("minSprintEndurance", "Endurance reserve before sprinting (percent; below it, only to escape)", 0, 80, 5, 25,
     "Below this, ZedWatch sprints only when jogging would let a zombie reach you within two seconds.")
 local allowSneak = tick("allowSneak", "Sneak when unseen", true,
     "Sneak past zombies that have not noticed you, when no pursuer is close enough for the slower pace to matter.")
 local closeDoors = tick("closeDoors", "Close and lock doors behind me", true,
     "Close doors between you and pursuers, and lock them from inside when hiding in a building.")
 local climb = tick("climb", "Use sheet ropes and ladders", true,
-    "Climb a sheet rope or ladder out of reach (zombies cannot follow), or down one to get away, when the climb is fast enough and the fall risk low. With rope in your bag it can tie its own escape rope to an upstairs window.")
+    "Climb a sheet rope or ladder out of reach (zombies cannot follow), or down one to get away, when the climb is fast enough and the fall risk low. Upstairs with enough sheet rope or rope, it ties its own escape rope to a window; windows with nothing to tie to also need a hammer and nails.")
 local windows = tick("windows", "Use windows as exits", true,
     "Open, or if necessary break, a window to escape. Broken glass is cleared first when there is time.")
 local glassEmergency = tick("glassEmergency", "Climb through broken glass in emergencies", true,
     "When a zombie is about to reach you, climb through a broken window without clearing the glass (risk of cuts).")
 local organize = tick("organize", "Move loose items into my bags when over-encumbered", true,
     "When it is safe, move items you are not holding or wearing into worn bags to reduce encumbrance.")
-local afk = slider("afkSeconds", "Treat me as away after (seconds without input)", 15, 600, 15, 60,
+local afk = slider("afkSeconds", "Count me as away after (seconds without input)", 15, 600, 15, 60,
     "After this long without keyboard or mouse input you count as away from the keyboard.")
 
 local function num(option, default)

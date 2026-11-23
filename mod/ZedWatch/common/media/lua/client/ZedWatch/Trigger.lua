@@ -17,7 +17,8 @@ local Threat = require "ZedWatch/Threat"
 
 local Trigger = {}
 
-Trigger.LEVELS = { "Never (manual only)", "Asleep or away", "Busy, sitting or idle", "Any imminent danger" }
+-- Short enough to read in the closed combo box (about 150 px); explained in a description.
+Trigger.LEVELS = { "Never", "Asleep or away", "Busy/sitting/idle", "Any danger" }
 
 -- Seconds of lead time each activity needs before a threat arrives: standing up from a
 -- chair or waking takes longer than stepping out of a task.
