@@ -27,7 +27,7 @@ Combat.LEVELS = { "Never", "Only when cornered", "Winnable fights", "Clear the a
 
 -- Engine facts (Rules.lua, doom profile): move times, reach, lunges, reactions.
 local R = Rules.doom
-Combat.SHOVE_SECONDS = R.bareShoveTime
+Combat.SHOVE_SECONDS = Rules.timing({ unarmed = true }, R).shove
 Combat.STOMP_SECONDS = R.stompTime
 Combat.LUNGE_SPEED, Combat.LUNGE_RANGE = R.lungeSpeed, R.lungeRange
 Combat.ZOMBIE_HEALTH = R.zombieHealth

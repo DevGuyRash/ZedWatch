@@ -156,9 +156,18 @@ function Brain.state(me, entries, prof, opts)
     local perHit = prof.damage or 0
     if opts.perKill and opts.perKill > 0 then perHit = R.zombieHealth / opts.perKill end
     perHit = perHit * Rules.enduranceDamage(me.endurance)
+    -- The weapon's strikes timed for this character under R (Rules.timing): from its type's
+    -- animations and the character's combat speed, or scaled to the swing time learned in game.
     local c = opts.character
-    local swing = prof.swing
-    if not prof.learned and not prof.unarmed and c then swing = Rules.swingSeconds(c, R) end
+    local cw = {}
+    for k, v in pairs(c or {}) do cw[k] = v end
+    cw.weaponType, cw.unarmed = prof.weaponType or cw.weaponType, prof.unarmed
+    if prof.baseSpeed then cw.baseSpeed = prof.baseSpeed end
+    if prof.axe ~= nil then cw.axe = prof.axe end
+    if prof.twoHanded ~= nil then cw.twoHanded = prof.twoHanded end
+    local tm = Rules.timing(cw, R)
+    local k = 1
+    if prof.swing and not prof.unarmed and (prof.learned or not c) then k = prof.swing / tm.swing end
     local state = {
         me = {
             x = me.x, y = me.y, fx = me.fx or 1, fy = me.fy or 0, busy = opts.busy or 0, guard = opts.busy or 0,
@@ -166,36 +175,39 @@ function Brain.state(me, entries, prof, opts)
         },
         zeds = zeds,
         prof = {
-            range = prof.range, minRange = prof.minRange or 0, swing = swing, damage = perHit, hits = prof.hits or 1,
-            angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance,
+            range = prof.range, minRange = prof.minRange or 0, damage = perHit, hits = prof.hits or 1,
+            angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance, weaponType = cw.weaponType,
+            swing = tm.swing * k, hitAt = tm.hitAt * k, hitEarly = tm.hitEarly * k,
+            floorSwing = tm.floorSwing * k, floorHitAt = tm.floorHitAt * k, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
         },
         shoveKnock = Rules.shoveKnock(c and c or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad }),
     }
     return state, refs
 end
 
--- Distance at which an ambush swing starts on zombie z (an entry or a Sim zombie): the blow
--- lands once the engine answers (latency) and part way into the swing, by when z has closed
--- in at its speed (lunging within lunge range), and it should land a little inside reach.
+-- Distance at which an ambush swing starts on zombie z (an entry or a Sim zombie): z closes
+-- in at its speed (lunging within lunge range) until the blow lands, and even the soonest
+-- the blow can land (answered at once, the engine's fastest roll) must find it inside reach.
 function Brain.ambushRange(prof, z, R)
     R = R or Rules.doom
     local v = z.speed or 0.6
     if not z.crawling and (z.dist or 9) <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
     if z.staggered or z.down then v = 0 end
-    return prof.range - R.rangeMargin - 0.1 + v * (R.latency + prof.swing * R.swingHit)
+    return prof.range - R.rangeMargin - 0.05 + v * Sim.timed(prof, R).hitEarly
 end
 
 -- Distance at which a shove at zombie z (an entry, or a state zombie `d` tiles off) should be
 -- pressed: it lands once the engine answers and the shove reaches out, by when z has closed
 -- in at its speed (lunging within lunge range), and should land a little inside reach.
-function Brain.shoveRange(z, R, d)
+function Brain.shoveRange(z, R, d, prof)
     R = R or Rules.doom
+    local hit = (prof and Sim.timed(prof, R) or Rules.timing({ unarmed = true }, R)).shoveHitAt
     local v = z.speed or 0.6
     if not z.crawling and (d or z.dist or 9) <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
     local reeling = z.staggered or z.down or (type(z.staggerLeft) == "number" and z.staggerLeft > 0)
         or (type(z.downLeft) == "number" and z.downLeft > 0) or z.biting or z.biteAt
     if reeling then v = 0 end
-    return R.shoveReach - 0.05 + v * (R.latency + R.shoveHit)
+    return R.shoveReach - 0.05 + v * (R.latency + hit)
 end
 
 -- The reflex's strike on zombie n among `zeds` (Sim zombies or entries), or nil when no
@@ -209,7 +221,7 @@ function Brain.reflexKind(prof, zeds, n, x, y, onlyShove, R, biteIn)
     local d = dist(n.x, n.y, x, y)
     local shoveOk = d >= R.shoveTooClose and d <= R.shoveReach
     if prof.unarmed or onlyShove then return shoveOk and "shove" or nil end
-    if shoveOk and biteIn and R.latency + R.shoveHit >= biteIn - R.timing then return "swing" end
+    if shoveOk and biteIn and R.latency + Sim.timed(prof, R).shoveHitAt >= biteIn - R.timing then return "swing" end
     if shoveOk and d < R.swingMinReach + Brain.REFLEX_INSIDE then return "shove" end
     if shoveOk and d <= Brain.REFLEX_SHOVE then
         for _, z in ipairs(zeds) do
@@ -266,7 +278,7 @@ function Brain.candidates(state, opts)
                     -- Two blows in a row: a reeling zombie is hit again before it recovers.
                     out[#out + 1] = { { kind = "swing", target = i }, { kind = "swing", target = i } }
                 end
-                if d <= Brain.shoveRange(z, R, d) + 0.3 and allow("shove", d) then out[#out + 1] = { { kind = "shove", target = i } } end
+                if d <= Brain.shoveRange(z, R, d, prof) + 0.3 and allow("shove", d) then out[#out + 1] = { { kind = "shove", target = i } } end
                 if not prof.unarmed and d <= 5 and (z.noticeIn or 0) <= 0 and (z.staggerLeft or 0) < 1.5
                     and allow("ambush", d) then
                     out[#out + 1] = { { kind = "ambush", target = i, dur = 1.5 } }

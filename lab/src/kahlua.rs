@@ -29,7 +29,44 @@ fn runner(game_dir: &Path) -> Result<String> {
 /// rounds from round `first` (round 0 as written, later ones reseeded and rearranged). Fails
 /// when a scenario survives fewer rounds than tests/arena/baseline.lua records, or, for any
 /// other selection of rounds, when any round is lost.
-pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, first: u32) -> Result<()> {
+/// Merge rounds the hunt lost into tests/arena/hunted.lua: existing entries (and whether they
+/// are marked survived) are kept, new ones are added as not survived, all sorted.
+fn record_hunted(found: &[(String, u32)]) -> Result<()> {
+    let path = package::repo_root().join("tests/arena/hunted.lua");
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut entries: std::collections::BTreeMap<(String, u32), bool> = std::collections::BTreeMap::new();
+    for line in current.lines() {
+        let field = |name: &str| -> Option<String> {
+            let start = line.find(&format!("{name} = "))? + name.len() + 3;
+            let rest = &line[start..];
+            let end = rest.find([',', ' ', '}']).unwrap_or(rest.len());
+            Some(rest[..end].trim_matches('"').to_string())
+        };
+        if let (Some(sc), Some(round)) = (field("scenario"), field("round").and_then(|r| r.parse::<u32>().ok())) {
+            entries.insert((sc, round), field("survived").is_some_and(|v| v == "true"));
+        }
+    }
+    let before = entries.len();
+    for (sc, round) in found {
+        entries.entry((sc.clone(), *round)).or_insert(false);
+    }
+    let mut text = String::from(
+        "-- Arrangements the arena's hunt found the brain losing (`zw-lab arena --hunt N`): the\n\
+         -- scenario and the round (Arena.variant). Every ratchet run plays them all. They stay\n\
+         -- open targets until a change survives one; mark it `survived = true` then, and losing\n\
+         -- it again fails the arena.\n\
+         return {\n",
+    );
+    for ((sc, round), survived) in &entries {
+        text.push_str(&format!("    {{ scenario = \"{sc}\", round = {round}, survived = {survived} }},\n"));
+    }
+    text.push_str("}\n");
+    std::fs::write(&path, text)?;
+    println!("ARENA hunted.lua: {} new, {} in all", entries.len() - before, entries.len());
+    Ok(())
+}
+
+pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, first: u32, weapon: &str, hunt: u32) -> Result<()> {
     let classpath = runner(game_dir)?;
     let root = package::repo_root();
     let modules = package::mod_source().join("common/media/lua/client");
@@ -44,10 +81,24 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
         .arg(trace)
         .arg(rounds.to_string())
         .arg(first.to_string())
+        .arg(weapon)
+        .arg(hunt.to_string())
         .output()?;
     let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines().filter(|l| l.starts_with("ARENA ") || l.starts_with("TRACE ")) {
+    let mut found = Vec::new();
+    for line in text.lines().filter(|l| {
+        l.starts_with("ARENA ") || l.starts_with("TRACE ") || l.starts_with("WEAPON ") || l.starts_with("HUNTED ")
+    }) {
         println!("{line}");
+        if let Some(rest) = line.strip_prefix("HUNTED ") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(sc), Some(round)) = (parts.next(), parts.next().and_then(|r| r.parse::<u32>().ok())) {
+                found.push((sc.to_string(), round));
+            }
+        }
+    }
+    if hunt > 0 && output.status.success() {
+        record_hunted(&found)?;
     }
     if !output.status.success() || !text.contains("KAHLUA PASS run.lua") {
         let err = String::from_utf8_lossy(&output.stderr);

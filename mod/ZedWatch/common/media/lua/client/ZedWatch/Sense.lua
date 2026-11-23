@@ -4,6 +4,7 @@
 
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
+local Rules = require "ZedWatch/Rules"
 
 local Sense = {}
 
@@ -143,28 +144,62 @@ end
 -- working order counts as bare hands: the survivor shoves and stomps.
 -- The game's BareHands weapon: MaxRange 1.1, a 0.5-dot (60 degree) cone; its shove pushes
 -- the nearest zombie in reach.
-Sense.UNARMED = { name = "hands", unarmed = true, range = 1.1, minRange = 0, swing = 0.65, damage = 0,
-    hits = 1, endurance = 0.006, angle = 0.5 }
+-- The engine's weapon type for a melee weapon ("2handed", "1handed", "heavy", "knife",
+-- "spear", "chainsaw"), which its animations (GameFacts) are keyed by: the engine's own
+-- WeaponType.getWeaponType, or the same rules over the item's script values.
+function Sense.weaponType(item)
+    local ok, ty = pcall(function() return WeaponType.getWeaponType(item):getType() end)
+    if ok and type(ty) == "string" and ty ~= "" then return ty end
+    local anim = string.lower(item:getSwingAnim() or "")
+    local two = item:isTwoHandWeapon()
+    if anim == "stab" then return "knife" end
+    if anim == "heavy" then return "heavy" end
+    if two and anim == "spear" then return "spear" end
+    if item:getType() == "Chainsaw" then return "chainsaw" end
+    return two and "2handed" or "1handed"
+end
 
-function Sense.weaponProfile(player, item)
-    if not item or not instanceof(item, "HandWeapon") or item:isRanged() or item:isBroken()
-        or item:getCondition() <= 0 or item:getMaxDamage() <= 0 then
-        return Sense.UNARMED
-    end
+-- A melee weapon's values as the engine uses them, read from the item itself, so any weapon
+-- the game or a mod adds is described the same way: reach (MaxRange times the skill range
+-- modifier), least reach, cone, hit count, speed, two-handedness, type, the character's skill
+-- level for it and the damage a blow does at that level.
+local function profileOf(player, item, name, unarmed)
     local speed = item:getBaseSpeed()
     if not speed or speed <= 0 then speed = 1 end
+    local level = player:getWeaponLevel(item) or 0
+    -- Its strikes timed for this survivor under doom (Rules.timing): its type's animations at
+    -- the survivor's combat speed with it.
+    local c = Sense.character(player, (not unarmed) and item or nil)
+    c.unarmed = unarmed
+    local tm = Rules.timing(c, Rules.doom)
     return {
-        name = item:getType(), item = item,
-        range = item:getMaxRange(player), minRange = item:getMinRange(),
-        -- Prior: a 1.0-speed weapon swings in about 0.95 s (measured, axe); refined online.
-        swing = 0.95 / speed,
-        damage = (item:getMinDamage() + item:getMaxDamage()) / 2 * 0.3,
+        swing = tm.swing, hitAt = tm.hitAt, hitEarly = tm.hitEarly, floorSwing = tm.floorSwing,
+        floorHitAt = tm.floorHitAt, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
+        name = name or item:getType(), item = item, unarmed = unarmed or nil,
+        weaponType = (not unarmed) and Sense.weaponType(item) or nil,
+        range = item:getMaxRange(player) * (item:getRangeMod(player) or 1), minRange = unarmed and 0 or item:getMinRange(),
+        baseSpeed = speed, twoHanded = item:isTwoHandWeapon(), axe = item:isOfWeaponCategory(WeaponCategory.AXE),
+        level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level),
         hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
         -- A blow hits zombies within this dot of the facing (MinAngle: 0.72 is about 44 degrees).
         angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
         condition = item:getCondition(), conditionMax = item:getConditionMax(),
-        twoHanded = item:isTwoHandWeapon(),
     }
+end
+
+-- Bare hands, from the game's own BareHands weapon.
+function Sense.unarmed(player)
+    if not Sense.bareHands then Sense.bareHands = instanceItem("Base.BareHands") end
+    if Sense.bareHands then return profileOf(player, Sense.bareHands, "hands", true) end
+    return { name = "hands", unarmed = true, range = 1.1, minRange = 0, damage = 0, hits = 1, endurance = 0.006, angle = 0.5 }
+end
+
+function Sense.weaponProfile(player, item)
+    if not item or not instanceof(item, "HandWeapon") or item:isRanged() or item:isBroken()
+        or item:getCondition() <= 0 or item:getMaxDamage() <= 0 then
+        return Sense.unarmed(player)
+    end
+    return profileOf(player, item)
 end
 
 -- Every usable melee weapon the survivor carries (hands, main inventory, worn bags).
@@ -371,8 +406,12 @@ function Sense.character(player, item)
         c.baseSpeed = item:getBaseSpeed()
         -- The engine's own test (calculateCombatSpeed): an axe swings at the chop speed.
         c.axe = item:isOfWeaponCategory(WeaponCategory.AXE)
-        c.oneHandedTwoHander = item:isTwoHandWeapon() and player:getSecondaryHandItem() ~= item
+        c.twoHanded = item:isTwoHandWeapon()
+        c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
+        c.weaponType = Sense.weaponType(item)
+        c.weaponLevel = player:getWeaponLevel(item)
     end
+    c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer")
     return c
 end
 

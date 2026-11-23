@@ -14,8 +14,16 @@
 --   normal  the measured medians.
 --   happy   the best measured case.
 -- Other modules read these facts and never hard-code them. Movement speeds stay in Model.lua.
+-- What the game's own files say about each melee weapon type (attack and shove animations:
+-- clip length, playback speed, when the blow lands) comes from GameFacts.lua, generated from
+-- them by `zw-lab facts`; a weapon's own values (reach, cone, damage, speed) are read from the
+-- item in game (Sense.weaponProfile). So any weapon the game or a mod adds is handled by its
+-- type's facts and its own script values.
+
+local Facts = require "ZedWatch/GameFacts"
 
 local Rules = {}
+Rules.facts = Facts
 
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
@@ -46,13 +54,16 @@ Rules.engine = {
     shoveCone = 0.5,         -- the shove's MinAngle 0.5 (60 degrees)
     shoveTooClose = 0.35,    -- a zombie this close is missed (measured: 0.3 tiles missed)
     bodyGap = 0.3,           -- zombies close in this near, centre to centre (measured: bites started at 0.32)
-    shoveTime = 0.67,        -- Bob_Shove_Bat at speed 1 (with a weapon in hand)
-    bareShoveTime = 0.83,    -- Bob_Shove at speed 0.8 (bare-handed)
     stompReach = 0.6, stompTime = 0.96, stompHit = 0.32, stompDamage = 0.25,
+    -- A blow's damage: the weapon's damage roll times 0.3, plus 0.1 per weapon-skill level up
+    -- to 10 (CombatManager.applyWeaponLevelDamageModifier, CombatConfig's defaults).
+    damageBase = 0.3, damageLevel = 0.1,
+    -- A heavy two-hander swings a fifth faster after the combat speed limits
+    -- (calculateCombatSpeed), and a bag in the off hand a twentieth slower.
+    heavyBonus = 1.2, bagPenalty = 0.95,
     -- Being dragged down: three zombies on the survivor at once.
     dragDown = 3,
     zombieHealth = 1.0,      -- a fresh default-toughness zombie (measured)
-    swingClip = 1.0,         -- Bob_AttackBat01_Hit and the other melee clips: 1.0 s at combat speed 1
     -- ZedWatch's own think step (the controller decides this often; a frame reflex in between).
     think = 0.2,
 }
@@ -65,12 +76,21 @@ Rules.profiles = {
         shoveStagger = 0.62,     -- s a shoved zombie is out: measured 0.65-0.87 (median 0.72)
         shovePush = 0.8,         -- tiles it reels back: measured 0.5-1.2
         hitPush = 0.2,           -- tiles a hit pushes it back
-        swingHit = 0.40,         -- the blow lands this fraction of the swing in: measured 0.31-0.6 (axe median 0.35)
-        shoveHit = 0.17,         -- s into a shove: measured 0.13-0.16
+        -- Swings and shoves follow their animations (GameFacts): the blow is checked part way
+        -- into the clip; these two are the measured rest.
+        hitDelay = 0.04,         -- s from the animation's collision point to the blow landing (measured
+                                 -- 0.01-0.035: axe 313-319 ms against 295 predicted, shove 140-160 against 125)
+        release = 0.85,          -- share of the clip after which the survivor can act again (measured
+                                 -- 0.80-0.83: axe 0.98 of 1.18 s, bat 0.78 of 0.97, shove 0.69 of 0.83)
         moveStart = 0.2,         -- s from standing to moving
         turn = 0.15,             -- s before the guard covers a direction just turned to
-        latency = 0.05,          -- s from a decision to the engine acting on it
+        latency = 0.05,          -- s from a decision to the engine acting on it ...
+        jitter = 0.02,           -- ... and up to this much more (the frame it lands in; the attack
+                                 -- event fires in the frame of the request, measured): plans assume
+                                 -- the latest, latency + jitter, and blows that must land on a
+                                 -- zombie coming in also the soonest, at once
         knockdown = 0,           -- share of the game's knock-down chance that comes true
+        multiHit = false,        -- plans count on a swing's second and third targets being hit
         damage = 0.85,           -- of the expected damage a blow does
         bumpFall = 1,            -- share of bumps that end in a fall
         bumpReach = 0.65,        -- tiles: moving this close into a standing zombie bumps us
@@ -89,15 +109,15 @@ Rules.profiles = {
     },
     normal = {
         lungeSpeed = 2.5, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 1.0, hitPush = 0.2,
-        swingHit = 0.35, shoveHit = 0.15, moveStart = 0.15, turn = 0.1, latency = 0.02,
-        knockdown = 1, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
+        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turn = 0.1, latency = 0.02, jitter = 0.02,
+        knockdown = 1, multiHit = true, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
         recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
         shoveReach = 1.0, swingMinReach = 0.4,
     },
     happy = {
         lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
-        swingHit = 0.31, shoveHit = 0.13, moveStart = 0.1, turn = 0.05, latency = 0,
-        knockdown = 1, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
+        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turn = 0.05, latency = 0, jitter = 0,
+        knockdown = 1, multiHit = true, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
         recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
         shoveReach = 1.1, swingMinReach = 0.3,
     },
@@ -151,26 +171,77 @@ function Rules.enduranceLevel(endurance)
 end
 
 -- IsoGameCharacter.calculateCombatSpeed: 0.8 x the weapon's BaseSpeed (x 0.77 for a
--- two-hander in one hand, x chop speed for axes, which the Axeman trait raises), less 0.07
--- per endurance and per heavy-load moodle level, plus 0.03 per weapon-skill level and 0.02
--- per Fitness level, times the per-swing roll, between 0.8 and 1.6. (Arm injuries and body
--- temperature also slow it; the profile's roll stands in for them.)
-function Rules.combatSpeed(c, R)
+-- two-hander in one hand, x the chop speed for an axe: 1.0 with the Axeman trait, else 0.8),
+-- less 0.07 per endurance and per heavy-load moodle level, plus 0.03 per weapon-skill level
+-- and 0.02 per Fitness level, x 0.95 with a bag in the off hand, times the per-swing roll
+-- (`roll`, default the profile's), between 0.8 and 1.6; then x 1.2 for a heavy two-hander.
+-- (Clothing, arm injuries and body temperature also slow it; the profile's roll stands in.)
+function Rules.combatSpeed(c, R, roll)
     R = R or Rules.doom
     c = c or {}
     local s = 0.8 * (c.baseSpeed or 1)
     if c.oneHandedTwoHander then s = s * 0.77 end
-    if c.axe then s = s * (c.chopSpeed or 1) end
+    if c.axe then s = s * (c.chopSpeed or 0.8) end
     s = s - 0.07 * (c.endurance or 0) - 0.07 * (c.heavy or 0) + 0.03 * (c.weaponLevel or 0) + 0.02 * (c.fitness or 0)
-    s = s * (R.combatRoll or 1.1)
-    return math.max(0.8, math.min(1.6, s))
+    if c.bagInHand then s = s * R.bagPenalty end
+    s = s * (roll or R.combatRoll or 1.1)
+    s = math.max(0.8, math.min(1.6, s))
+    if c.weaponType == "heavy" and c.twoHanded then s = s * R.heavyBonus end
+    return s
 end
 
--- Seconds a swing takes: the 1.0 s melee clip at the character's combat speed (measured: an
--- axe at skill 0 and Fitness 5 swings in 0.95-1.08 s).
-function Rules.swingSeconds(c, R)
+-- The attack and shove animations for a weapon type (GameFacts), defaulting to the
+-- two-handed attack and the bare-handed shove.
+function Rules.attack(weaponType)
+    return Facts.attacks[weaponType or "2handed"] or Facts.attacks["2handed"]
+end
+
+function Rules.shoveAnim(weaponType)
+    return Facts.shoves[weaponType or "default"] or Facts.shoves.default
+end
+
+-- Seconds an animation node runs for character c: its clip at its fixed speed, or at the
+-- character's combat speed.
+local function clipFor(node, c, R, roll)
+    if node.speed == "combat" then return node.clip / Rules.combatSpeed(c, R, roll) end
+    return node.clip / (node.speed or 1)
+end
+
+-- The timing of character c's strikes with its weapon (c carries the weapon's weaponType,
+-- baseSpeed, axe, twoHanded, oneHandedTwoHander): seconds from the moment the engine starts
+-- each move until its blow lands and until the survivor can act again, under rules R.
+-- `hitEarly` is the soonest a swing's blow can land at all (the engine's fastest roll and
+-- event delay): a blow planned to land on a zombie coming in must reach it then too.
+--   { swing, hitAt, hitEarly, floorSwing, floorHitAt, shove, shoveHitAt }
+function Rules.timing(c, R)
     R = R or Rules.doom
-    return R.swingClip / Rules.combatSpeed(c, R)
+    c = c or {}
+    local a = Rules.attack(c.weaponType)
+    local clip = clipFor(a, c, R)
+    local fastest = clipFor(a, c, R, Rules.happy and Rules.happy.combatRoll or 1.2)
+    local floor = a.floor or a
+    local floorClip = clipFor(floor, c, R)
+    local sh = Rules.shoveAnim(c.unarmed and "default" or c.weaponType)
+    local shoveClip = clipFor(sh, c, R)
+    return {
+        swing = clip * R.release, hitAt = a.hit * clip + R.hitDelay,
+        hitEarly = a.hit * fastest + (Rules.happy and Rules.happy.hitDelay or 0),
+        floorSwing = floorClip * R.release, floorHitAt = (floor.hit or a.hit) * floorClip + R.hitDelay,
+        shove = shoveClip * R.release, shoveHitAt = sh.hit * shoveClip + R.hitDelay,
+    }
+end
+
+-- Seconds a swing commits the survivor (Rules.timing's swing).
+function Rules.swingSeconds(c, R)
+    return Rules.timing(c, R).swing
+end
+
+-- The damage one blow does on average: the weapon's mean damage roll times the engine's
+-- weapon-skill multiplier.
+function Rules.damage(minDamage, maxDamage, level, R)
+    R = R or Rules.doom
+    level = math.max(0, math.min(10, level or 0))
+    return ((minDamage or 0) + (maxDamage or 0)) / 2 * (R.damageBase + R.damageLevel * level)
 end
 
 -- The shove's knock-down roll: 35 + 2 x Strength percent, less 5 per endurance and per

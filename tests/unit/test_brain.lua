@@ -22,20 +22,46 @@ end
 
 -- The character -----------------------------------------------------------------------
 
-T.case("combat speed follows the engine's formula", function()
-    -- An axe (BaseSpeed 1.0), skill 0, Fitness 5: 0.8 + 0.02 x 5 = 0.9; doom roll 1.1 ->
-    -- 0.99 (a swing of 1.01 s), normal 1.15 -> 1.035 (0.97 s; measured 0.95-0.97 s).
-    local c = { baseSpeed = 1, axe = true, chopSpeed = 1, weaponLevel = 0, fitness = 5 }
-    T.near(Rules.combatSpeed(c, D), 0.99, 1e-9, "doom")
-    T.near(Rules.swingSeconds(c, N), 1 / 1.035, 1e-9, "normal swing")
+T.case("combat speed and strike timing follow the engine's formula and the weapon's animations", function()
+    -- An axe (BaseSpeed 1.0) with the Axeman trait (chop speed 1.0), skill 0, Fitness 5:
+    -- 0.8 + 0.02 x 5 = 0.9, doom roll 1.1 -> 0.99.
+    T.near(Rules.combatSpeed({ baseSpeed = 1, axe = true, chopSpeed = 1, fitness = 5 }, D), 0.99, 1e-9, "Axeman")
+    -- Without Axeman an axe swings at the chop speed 0.8: (0.64 + 0.1) x 1.15 (normal roll) =
+    -- 0.851, so its 1.0 s clip (two-handed attack) runs 1.1751 s. The blow is checked 25 % in,
+    -- landing 0.025 s later: 0.3188 s (measured 313-319 ms); the survivor is free again after
+    -- 0.82 of the clip, 0.9636 s (measured 0.98 s).
+    local axe = { baseSpeed = 1, axe = true, chopSpeed = 0.8, fitness = 5, weaponType = "2handed", twoHanded = true }
+    local tn = Rules.timing(axe, N)
+    T.near(tn.hitAt, 0.25 / 0.851 + 0.025, 1e-9, "axe blow")
+    T.near(tn.swing, 0.82 / 0.851, 1e-9, "axe swing")
+    -- Its soonest blow: the fastest roll, 1.2 (0.888), and the shortest delay, 0.015.
+    T.near(tn.hitEarly, 0.25 / 0.888 + 0.015, 1e-9, "soonest blow")
     -- Exhausted (endurance moodle 2), loaded (1), unfit (Fitness 1): 0.8 - 0.14 - 0.07 +
-    -- 0.02 = 0.61, x 1.1 = 0.67, held at the engine's floor of 0.8: a 1.25 s swing.
-    local worn = { baseSpeed = 1, weaponLevel = 0, fitness = 1, endurance = 2, heavy = 1 }
-    T.near(Rules.swingSeconds(worn, D), 1.25, 1e-9, "worn out")
-    -- A master (skill 10, Fitness 10) with an Axeman's 1.25 chop speed: 0.8 x 1.25 + 0.3 +
-    -- 0.2 = 1.5, x 1.1 = 1.65, held at the ceiling of 1.6.
-    local master = { baseSpeed = 1, axe = true, chopSpeed = 1.25, weaponLevel = 10, fitness = 10 }
-    T.near(Rules.combatSpeed(master, D), 1.6, 1e-9, "master")
+    -- 0.02 = 0.61, x 1.1 = 0.671, held at the engine's floor of 0.8: the clip runs 1.25 s and
+    -- commits the survivor 0.85 x 1.25 = 1.0625 s under doom.
+    local worn = { baseSpeed = 1, fitness = 1, endurance = 2, heavy = 1 }
+    T.near(Rules.swingSeconds(worn, D), 1.0625, 1e-9, "worn out")
+    -- A light weapon (BaseSpeed 1.2), skill 10, Fitness 10: 0.96 + 0.3 + 0.2 = 1.46, x 1.1 =
+    -- 1.606, held at the ceiling of 1.6.
+    T.near(Rules.combatSpeed({ baseSpeed = 1.2, weaponLevel = 10, fitness = 10 }, D), 1.6, 1e-9, "master")
+    -- A sledgehammer (heavy two-hander, BaseSpeed 0.9), Fitness 5: (0.72 + 0.1) x 1.1 = 0.902,
+    -- then x 1.2 for a heavy two-hander = 1.0824; its 2.5 s clip runs 2.3097 s: the blow lands
+    -- at 0.25 x 2.3097 + 0.04 = 0.6174 s, the survivor is free at 0.85 x 2.3097 = 1.9632 s.
+    local sledge = Rules.timing({ baseSpeed = 0.9, fitness = 5, weaponType = "heavy", twoHanded = true }, D)
+    T.near(sledge.hitAt, 0.25 * 2.5 / 1.0824 + 0.04, 1e-9, "sledgehammer blow")
+    T.near(sledge.swing, 0.85 * 2.5 / 1.0824, 1e-9, "sledgehammer swing")
+    -- A bag in the off hand: x 0.95 before the roll (0.9 x 0.95 x 1.1 = 0.9405).
+    T.near(Rules.combatSpeed({ baseSpeed = 1, fitness = 5, bagInHand = true }, D), 0.9405, 1e-9, "bag in hand")
+    -- A shove plays Bob_Shove (3200 ticks at 4800 a second: 0.6667 s, as the generated facts
+    -- round it) at the fixed speed 0.8, 0.8333 s, whatever the character: checked 15 % in
+    -- (0.125 s) and landing 0.04 s later; free after 0.85 of it.
+    local shove = Rules.timing({ unarmed = true }, D)
+    T.near(shove.shoveHitAt, 0.15 * 0.6667 / 0.8 + 0.04, 1e-9, "shove blow")
+    T.near(shove.shove, 0.85 * 0.6667 / 0.8, 1e-9, "shove")
+    -- A blow's damage: the mean damage roll x (0.3 + 0.1 x skill level): an axe (0.8-2.0)
+    -- at level 0 does 0.42, at level 6 1.26.
+    T.near(Rules.damage(0.8, 2.0, 0), 0.42, 1e-9, "level 0")
+    T.near(Rules.damage(0.8, 2.0, 6), 1.26, 1e-9, "level 6")
 end)
 
 T.case("shove knock-downs and crawler trips follow the engine's rolls", function()
@@ -72,8 +98,11 @@ T.case("the state reads pursuit, reeling, biting and the floor from the engine's
     T.eq(st.zeds[4].noticeIn, 1.0, "the idle one needs a moment")
     T.eq(st.zeds[4].seen, 0, "and has not seen us")
     T.near(st.zeds[5].downLeft, 5, 1e-9, "down 6 s, 1 s gone")
-    -- No learned swing yet: the character's swing time (1.01 s); Strength 5 knocks down 45 %.
-    T.near(st.prof.swing, 1 / 0.99, 1e-9, "swing prior")
+    -- No learned swing yet: the character's timing under doom (combat speed 0.99: the 1.0 s
+    -- clip commits 0.85 / 0.99 s, the blow lands 0.25 / 0.99 + 0.04 s in); Strength 5 knocks
+    -- down 45 %.
+    T.near(st.prof.swing, 0.85 / 0.99, 1e-9, "swing prior")
+    T.near(st.prof.hitAt, 0.25 / 0.99 + 0.04, 1e-9, "blow prior")
     T.near(st.shoveKnock, 0.45, 1e-9, "knock")
 end)
 
@@ -98,12 +127,13 @@ T.case("the reflex swings at a lone zombie at hand and shoves when another is ne
 end)
 
 T.case("a shove is pressed ahead of a zombie so that it lands as it comes into reach", function()
-    -- Doom: the shove reaches 0.85 tiles when it lands, 0.05 s (the engine's answer) plus 0.17 s
-    -- after it is pressed, and should land 0.05 inside reach. A lunging zombie (2.7 tiles/s)
-    -- is met from 0.8 + 2.7 x 0.22 = 1.394 tiles, a shambler still 5 tiles out (0.6 tiles/s)
-    -- from 0.8 + 0.6 x 0.22 = 0.932, one biting or reeling (standing still) from 0.8.
-    T.near(Brain.shoveRange({ speed = 1.3, dist = 2 }), 0.8 + 2.7 * 0.22, 1e-9, "lunging")
-    T.near(Brain.shoveRange({ speed = 0.6, dist = 5 }), 0.8 + 0.6 * 0.22, 1e-9, "walking")
+    -- Doom: the shove reaches 0.85 tiles when it lands, 0.05 s (the engine's answer) plus
+    -- 0.165 s (15 % into its 0.8333 s, and 0.04) after it is pressed, and should land 0.05
+    -- inside reach. A lunging zombie (2.7 tiles/s) is met from 0.8 + 2.7 x 0.215 = 1.3805
+    -- tiles, a shambler still 5 tiles out (0.6 tiles/s) from 0.8 + 0.6 x 0.215 = 0.929, one
+    -- biting or reeling (standing still) from 0.8.
+    T.near(Brain.shoveRange({ speed = 1.3, dist = 2 }), 0.8 + 2.7 * (0.05 + 0.15 * 0.6667 / 0.8 + 0.04), 1e-9, "lunging")
+    T.near(Brain.shoveRange({ speed = 0.6, dist = 5 }), 0.8 + 0.6 * (0.05 + 0.15 * 0.6667 / 0.8 + 0.04), 1e-9, "walking")
     T.near(Brain.shoveRange({ speed = 1.3, dist = 0.7, biting = true }), 0.8, 1e-9, "biting")
     T.near(Brain.shoveRange({ speed = 1.3, staggerLeft = 0.4 }, nil, 1.0), 0.8, 1e-9, "reeling")
 end)
@@ -123,9 +153,11 @@ end)
 -- Choosing under doom -----------------------------------------------------------------
 
 T.case("doom: a shambler walking in is struck as it arrives", function()
-    -- Lunging at 2.7 tiles/s from 2.5 tiles; a doom blow lands 0.38 s into the swing and
-    -- reaches 1.15 tiles. The ambush swings at 0.2 s (1.96 tiles off) and the blow lands with
-    -- the zombie 1.15 tiles away: 0.35 x 0.85 damage, no bite.
+    -- Lunging at 2.7 tiles/s from 2.5 tiles; doom: the blow reaches 1.15 tiles and lands at
+    -- the latest 0.07 + 0.319 s after the press, at the soonest 0.271 s. The ambush swings at
+    -- 0.248 s, the moment the soonest blow would find it 1.1 tiles off: the blow lands at
+    -- 0.636 s with the zombie 0.78 tiles away (1.1 at the soonest, 0.519 s), inside 0.5-1.15
+    -- both times: 0.35 x 0.85 damage, no bite.
     local _, _, best = Brain.choose(state({ zed(2.5, 0) }), { mode = "fight" })
     T.eq(best.bites, 0, "bites")
     T.truthy(best.damage > 0, "damage")
@@ -158,19 +190,19 @@ T.case("doom: two fast zombies from opposite sides, and no bite", function()
 end)
 
 T.case("doom: escaping with nothing close runs the route", function()
-    -- A shambler 6 tiles east, the way out 20 tiles west: running gains (2.0 - 0.05 - 0.2) x
-    -- 3.7 = 6.475 tiles (doom: answered 0.05 s late, 0.2 s to get going) and nothing can
-    -- reach us.
+    -- A shambler 6 tiles east, the way out 20 tiles west: running gains (2.0 - 0.07 - 0.2) x
+    -- 3.7 = 6.401 tiles (doom: answered as late as 0.05 + 0.02 s, 0.2 s to get going) and
+    -- nothing can reach us.
     local plan, _, best = Brain.choose(state({ zed(6, 0) }), { mode = "escape", goal = { x = -20, y = 0, speed = 3.7 } })
     T.truthy(plan[1].route, "route")
-    T.near(best.progress, (2.0 - 0.05 - 0.2) * 3.7, 1e-6, "progress")
+    T.near(best.progress, (2.0 - 0.07 - 0.2) * 3.7, 1e-6, "progress")
 end)
 
 T.case("a reeling zombie is hit again before it recovers (replayed from the lab)", function()
     -- From run k2 (fight-mixed-types), normal rules: health 0.77, 1.18 tiles ahead, 0.7 s left
     -- of a hit reaction; an axe doing 0.42 a blow with a learned 1.08 s swing. In game it was
-    -- shoved again and again. Swinging now lands at 0.40 s (0.02 s latency), inside reach:
-    -- 0.42 damage, and it reels another 2.5 s.
+    -- shoved again and again. Swinging now lands at 0.40 s (0.04 s latency, then a quarter of
+    -- the clip its 1.08 s swing implies), inside reach: 0.42 damage, and it reels another 2.5 s.
     local axe2 = { range = 1.2, minRange = 0.61, swing = 1.08, damage = 0.42, hits = 2, angle = 0.72, endurance = 0.01 }
     local st = state({ zed(1.18, -0.17, { speed = 0.62, seen = 2.5, staggerLeft = 0.7, health = 0.77 }) },
         { fx = 0.99, fy = -0.13 }, axe2)

@@ -39,14 +39,16 @@ end
 -- The held weapon's profile with what this session has learned about it: how long a swing
 -- really takes and how many hits a kill really needs.
 function Fight.profile(ctl, player)
-    local prof = Sense.weaponProfile(player, player:getPrimaryHandItem())
+    local item = player:getPrimaryHandItem()
+    local prof = Sense.weaponProfile(player, item)
     local f = ctl.fight
+    -- Sense timed its strikes from the weapon type's animations; once its own blows have been
+    -- timed, the swing is scaled to what they took.
     local learned = f.swing[prof.name]
-    if learned then
-        local copy = {}
-        for k, v in pairs(prof) do copy[k] = v end
-        copy.swing, copy.learned = learned, true
-        prof = copy
+    if learned and not prof.unarmed then
+        local k = learned / prof.swing
+        for _, key in ipairs({ "swing", "hitAt", "hitEarly", "floorSwing", "floorHitAt" }) do prof[key] = prof[key] * k end
+        prof.learned = true
     end
     return prof, statsFor(f, prof.name).perKill
 end
@@ -303,7 +305,7 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
         ctl.goal = nil
         -- Bare hands meet it with a shove timed to land as it comes into reach.
         f.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6,
-            range = prof.unarmed and Brain.shoveRange(e, Rules.doom) or Brain.ambushRange(prof, e),
+            range = prof.unarmed and Brain.shoveRange(e, Rules.doom, nil, prof) or Brain.ambushRange(prof, e),
             kind = prof.unarmed and "shove" or nil, minRange = (not prof.unarmed) and Rules.doom.swingMinReach or nil }
         Motor.face(player, e.id)
     elseif a.kind == "engage" and e then
@@ -311,7 +313,7 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
         local floor = e.down or e.crawling
         local R = Rules.doom
         local reach = floor and (prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1)
-            or (prof.unarmed and Brain.shoveRange(e, R) or Brain.ambushRange(prof, e))
+            or (prof.unarmed and Brain.shoveRange(e, R, nil, prof) or Brain.ambushRange(prof, e))
         f.last = { kind = "wait", target = e, why = why }
         ctl.gait = "walk"
         ctl.goal = { x = e.x, y = e.y, z = me.z, why = "close combat: " .. why }

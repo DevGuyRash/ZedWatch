@@ -19,7 +19,9 @@
 --            moving, walk, run, sprint (tiles/s) }
 --   zeds = { { x, y, speed, crawling, downLeft, staggerLeft, staggerKind, climbLeft, noticeIn,
 --              seen, health, biteAt (s since its bite started), outcome } }
---   prof = { range, minRange, swing, damage (per hit), hits, angle, unarmed, endurance }
+--   prof = { range, minRange, damage (per hit), hits, angle, unarmed, endurance, and the
+--            timing of its strikes (Rules.timing): swing, hitAt, hitEarly, floorSwing,
+--            floorHitAt, shove, shoveHitAt (seconds from the engine starting the move) }
 --   shoveKnock = chance a shove knocks the zombie down (before the profile's knockdown share)
 -- Actions: { kind = "swing"|"shove"|"stomp"|"ambush"|"engage"|"move"|"wait", target = index,
 --            x, y, speed, dur }.
@@ -48,7 +50,7 @@ function Sim.world(state, R, opts)
     opts = opts or {}
     local m0 = state.me
     local w = {
-        R = R, prof = state.prof, t = 0, H = opts.horizon or Sim.HORIZON, shoveKnock = state.shoveKnock or 0,
+        R = R, prof = Sim.timed(state.prof, R), t = 0, H = opts.horizon or Sim.HORIZON, shoveKnock = state.shoveKnock or 0,
         rng = opts.rng, jitter = opts.jitter or 0, latency = opts.latency or 0,
         me = {
             x = m0.x, y = m0.y, fx = m0.fx or 1, fy = m0.fy or 0,
@@ -156,15 +158,42 @@ function Sim.ready(w)
     return w.t >= math.max(w.me.free, w.me.till) - 1e-9
 end
 
+-- A weapon profile with its strikes timed (Rules.timing's fields), as a new table: fields the
+-- profile carries are kept; missing ones come from its weapon type under rules R, and when
+-- only a swing time is given (learned in game, or a bare table) the blow is scaled to it.
+local TIMES = { "swing", "hitAt", "hitEarly", "floorSwing", "floorHitAt", "shove", "shoveHitAt" }
+
+function Sim.timed(prof, R)
+    local complete = true
+    for _, k in ipairs(TIMES) do if prof[k] == nil then complete = false; break end end
+    if complete then return prof end   -- worlds never change their profile: no copy needed
+    local p = {}
+    for k, v in pairs(prof) do p[k] = v end
+    local t = Rules.timing({ weaponType = p.weaponType, unarmed = p.unarmed }, R or Rules.doom)
+    local scale = (p.swing and not p.hitAt) and p.swing / t.swing or 1
+    for _, k in ipairs({ "hitAt", "hitEarly", "floorSwing", "floorHitAt" }) do
+        if p[k] == nil then p[k] = t[k] * scale end
+    end
+    for _, k in ipairs({ "swing", "shove", "shoveHitAt" }) do
+        if p[k] == nil then p[k] = t[k] end
+    end
+    return p
+end
+
+local function timingOf(w) return w.prof end
+
 -- Start action `a` now (or at time `at` within the current step: an action the engine
--- answered late). A strike at a zombie that is gone becomes a short hold.
-function Sim.act(w, a, at)
-    local R, me, prof, out, t = w.R, w.me, w.prof, w.out, at or w.t
+-- answered late, pressed at `pressed`). A strike at a zombie that is gone becomes a short
+-- hold.
+function Sim.act(w, a, at, pressed)
+    local R, me, out, t = w.R, w.me, w.out, at or w.t
+    local prof = timingOf(w)
     if (w.jitter > 0 and w.rng) or w.latency > 0 then
         -- The engine answers late: the action only starts after a delay.
         local late = w.latency + ((w.jitter > 0 and w.rng) and w.rng() * w.jitter or 0)
-        if late > 1e-6 then w.late = { a = a, at = t + late }; me.till = t + late; return end
+        if late > 1e-6 then w.late = { a = a, at = t + late, pressed = t }; me.till = t + late; return end
     end
+    pressed = pressed or t
     w.ambush = nil
     local z = a.target and w.zs[a.target] or nil
     if (a.kind == "swing" or a.kind == "shove" or a.kind == "stomp" or a.kind == "ambush" or a.kind == "engage")
@@ -174,19 +203,27 @@ function Sim.act(w, a, at)
     if a.kind == "swing" then
         halt(w); face(w, z, t)
         local floor = z.down > 0 or z.crawling
-        me.free = t + prof.swing
+        local hitAt = floor and prof.floorHitAt or prof.hitAt
+        if w.rng and not floor and prof.hitEarly < hitAt then
+            -- The engine rolls each swing's speed: the blow lands somewhere in its window.
+            hitAt = prof.hitEarly + w.rng() * (hitAt - prof.hitEarly)
+        end
+        me.free = t + (floor and prof.floorSwing or prof.swing)
         me.till = me.free
         me.guard = floor and 0 or me.free
         me.floor = floor
-        w.pending = { t = t + prof.swing * R.swingHit, kind = "swing", z = z, floor = floor }
+        -- `early`: the soonest the blow could have landed (pressed and answered at once, the
+        -- fastest roll). Planning without dice, a blow counts only if it reaches then too.
+        w.pending = { t = t + hitAt, kind = "swing", z = z, floor = floor,
+            early = (not w.rng and not floor) and math.min(t + hitAt, pressed + prof.hitEarly) or nil }
         out.effort = out.effort + (prof.endurance or 0.01)
     elseif a.kind == "shove" then
         -- A shove does not guard (it leaves the attack type empty). Turned toward its zombie, it
         -- hits whatever is in its cone and reach when it lands (see resolve).
         halt(w); face(w, z, t)
-        me.free, me.guard, me.floor = t + (prof.unarmed and R.bareShoveTime or R.shoveTime), 0, false
+        me.free, me.guard, me.floor = t + prof.shove, 0, false
         me.till = me.free
-        w.pending = { t = t + R.shoveHit, kind = "shove", z = z }
+        w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z }
         out.effort = out.effort + (prof.endurance or 0.01) * 0.5
     elseif a.kind == "stomp" then
         halt(w); face(w, z, t)
@@ -236,9 +273,15 @@ local function soon(w, at)
     return 1 - 0.4 * math.min(1, math.max(0, at or 0) / w.H)
 end
 
+local biteStep -- (below)
+
 local function hit(w, z, dmg, standingHit, at)
     if z.dead then return end
     local out = w.out
+    -- A blow too late to stop a bite under way does not stop it, even one that kills: the
+    -- bite is settled on its own schedule first (blows are resolved at the start of a step,
+    -- bites later in it, so a bite due just before the blow would otherwise be lost).
+    if z.biteT0 and not z.landed and not interrupts(w, z, at) then biteStep(w, z, w.t, z.biteT0 + w.R.biteLand + 1e-6) end
     local dealt = math.min(dmg, math.max(z.health, 0))
     out.damage = out.damage + dealt
     out.value = out.value + dealt * soon(w, at)
@@ -285,21 +328,27 @@ local function resolve(w, p)
             return
         end
         -- Every standing zombie in the weapon's cone between MinRange and MaxRange when the
-        -- blow lands, nearest first, up to MaxHitcount.
+        -- blow lands, nearest first, up to MaxHitcount; planning, also when it could have
+        -- landed soonest.
         local list = {}
+        local reach = prof.range - R.rangeMargin
         for _, z in ipairs(w.zs) do
             if standing(z) then
                 local dx, dy = z.x - me.x, z.y - me.y
                 local d0 = math.sqrt(dx * dx + dy * dy)
                 local d = distAt(w, z, d0, p.t)
-                if d0 > 1e-6 and d >= R.swingMinReach and d <= prof.range - R.rangeMargin
+                local dEarly = p.early and distAt(w, z, d0, p.early) or d
+                if d0 > 1e-6 and d >= R.swingMinReach and d <= reach and dEarly >= R.swingMinReach and dEarly <= reach
                     and (dx * me.fx + dy * me.fy) / d0 >= (prof.angle or 0.7) then
                     list[#list + 1] = { z = z, d = d }
                 end
             end
         end
         table.sort(list, function(a, b) return a.d < b.d end)
-        for k = 1, math.min(#list, prof.hits or 1) do hit(w, list[k].z, prof.damage * R.damage, true, p.t) end
+        -- Planning without dice, only the nearest is counted on unless the rules allow more (doom
+        -- does not): a second zombie in the cone is hit only if it is in reach at that very moment.
+        local maxHits = (w.rng or R.multiHit) and (prof.hits or 1) or 1
+        for k = 1, math.min(#list, maxHits) do hit(w, list[k].z, prof.damage * R.damage, true, p.t) end
     elseif p.kind == "shove" then
         -- The nearest standing zombie in the shove's cone and reach as it lands.
         local best, bestD
@@ -370,7 +419,7 @@ end
 -- meanwhile (a blow too late to stop it, a knock-down): its outcome is decided at the end of
 -- the start clip, it lands part way into the success clip unless the guard voids it, and the
 -- clip runs out.
-local function biteStep(w, z, t, t1)
+function biteStep(w, z, t, t1)
     local R, me, out = w.R, w.me, w.out
     local reach = z.crawling and R.crawlerReach or R.biteReach
     local decide = z.biteT0 + R.biteDecide
@@ -407,35 +456,56 @@ function Sim.step(w)
     local t1 = t + dt
     if w.late and w.late.at < t1 then
         -- It starts when the engine got to it, not at the step's start.
-        local a, j, l, at = w.late.a, w.jitter, w.latency, w.late.at
+        local a, j, l, at, pressed = w.late.a, w.jitter, w.latency, w.late.at, w.late.pressed
         w.late, w.jitter, w.latency = nil, 0, 0
-        Sim.act(w, a, at)
+        Sim.act(w, a, at, pressed)
         w.jitter, w.latency = j, l
     end
-    -- An ambush (or engage) strikes the moment the blow would land inside reach.
+    -- An ambush (or engage) strikes the moment the blow would land inside reach: as the game
+    -- checks every frame, at that moment within the step, not at the step's start.
     local amb = w.ambush
     if amb and not amb.dead and t < me.till and Sim.isFree(w) then
         local d = dist(amb.x, amb.y, me.x, me.y)
         if amb.down > 0 or amb.crawling then
-            -- A floor blow reaches a little further than a standing one (see resolve).
+            -- A floor blow reaches a little further than a standing one (see resolve). We close
+            -- in on it (engaging) and a crawler crawls at us: strike the moment it is in reach.
             local reach = prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1
-            if d <= reach then Sim.act(w, { kind = prof.unarmed and "stomp" or "swing", target = amb.i }) end
+            local closing = (me.engage == amb and me.moving and t1 > me.go) and me.engageSpeed or 0
+            if amb.crawling and amb.stagger <= 0 and amb.notice <= 0 and not amb.biteT0 then closing = closing + amb.speed end
+            local tau
+            if d <= reach then tau = 0 elseif closing > 0 then tau = (d - reach) / closing end
+            if tau and tau < dt then Sim.act(w, { kind = prof.unarmed and "stomp" or "swing", target = amb.i }, t + tau) end
         elseif prof.unarmed then
             -- Bare hands: shove so that it lands as the zombie comes into reach.
             local v = amb.speed
             if d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
             local closing = (amb.stagger > 0 or amb.notice > 0 or amb.biteT0) and 0 or v
-            local atHit = d - closing * (w.latency + w.jitter * 0.5 + R.shoveHit)
-            if d >= R.shoveTooClose and atHit <= R.shoveReach - 0.05 then Sim.act(w, { kind = "shove", target = amb.i }) end
+            -- Pressed so that even the soonest answer finds it in reach.
+            local lead, hi = (R.latency or 0) + timingOf(w).shoveHitAt, R.shoveReach - 0.05
+            local tau
+            if closing > 0 then tau = math.max(0, (d - closing * lead - hi) / closing)
+            elseif d <= hi then tau = 0 end
+            if tau and tau < dt and d - closing * tau >= R.shoveTooClose then
+                Sim.act(w, { kind = "shove", target = amb.i }, t + tau)
+            end
         else
             local v = amb.speed
             if d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
             local closing = (amb.stagger > 0 or amb.notice > 0) and 0 or v
-            -- Where it will be when the blow lands: after the engine answers (latency, and on
-            -- average half the jitter) and the swing reaches it.
-            local atHit = d - closing * (w.latency + w.jitter * 0.5 + prof.swing * R.swingHit)
-            if atHit <= prof.range - R.rangeMargin - 0.1 and atHit >= R.swingMinReach + 0.05 then
-                Sim.act(w, { kind = "swing", target = amb.i })
+            -- Where it will be when the blow lands: soonest (answered at once, the fastest
+            -- roll) it must already be in reach; latest (latency, on average half the jitter,
+            -- the slowest roll) not yet inside the blow's least reach.
+            local tp = timingOf(w)
+            local hi, lo = prof.range - R.rangeMargin - 0.05, R.swingMinReach + 0.05
+            local latest = w.latency + w.jitter + tp.hitAt
+            local tau
+            if closing > 0 then tau = math.max(0, (d - closing * tp.hitEarly - hi) / closing)
+            elseif d <= hi then tau = 0 end
+            if tau and tau < dt then
+                local at = d - closing * tau
+                if at - closing * tp.hitEarly <= hi + 1e-9 and at - closing * latest >= lo then
+                    Sim.act(w, { kind = "swing", target = amb.i }, t + tau)
+                end
             end
         end
     end
@@ -570,7 +640,7 @@ function Sim.result(w, opts)
     out.danger = 0
     for k, e in ipairs(etas) do
         local weight = math.exp(-e / 0.7)
-        if k == 1 and freeIn + w.R.shoveHit < e - 0.05 then weight = weight * (opts.answered or 0.15) end
+        if k == 1 and freeIn + timingOf(w).shoveHitAt < e - 0.05 then weight = weight * (opts.answered or 0.15) end
         out.danger = out.danger + weight
     end
     out.nearestEta = etas[1] or 1e9
@@ -581,9 +651,10 @@ function Sim.result(w, opts)
     out.overload = 0
     if not w.me.moving then
         local R = w.R
-        local first = freeIn + R.latency + R.shoveHit
+        local tp = timingOf(w)
+        local first = freeIn + R.latency + tp.shoveHitAt
         for k, e in ipairs(etas) do
-            if first + (k - 1) * R.shoveTime > e - R.timing then out.overload = out.overload + math.exp(-e) end
+            if first + (k - 1) * tp.shove > e - R.timing then out.overload = out.overload + math.exp(-e) end
         end
     end
     if opts.goal then
@@ -600,12 +671,12 @@ local HOLD = { kind = "wait", dur = Rules.engine.think }
 -- Play `plan` (a list of actions) forward from `state` and return the outcome. The first
 -- action starts at once; while the survivor is free, opts.control(w, nextAction, onThinkStep)
 -- picks what starts (nil: hold). Without a control, the plan's actions start at think steps.
--- opts: { rules, horizon, goal, control, stopOnBite, answered, latency (default: the rules'
--- latency; every action of ours starts that late) }.
+-- opts: { rules, horizon, goal, control, stopOnBite, answered, latency (default: the latest
+-- the rules let the engine answer, latency + jitter; every action of ours starts that late) }.
 function Sim.play(state, plan, opts)
     opts = opts or {}
     local R = opts.rules or Rules.doom
-    local w = Sim.world(state, R, { horizon = opts.horizon, latency = opts.latency or R.latency or 0 })
+    local w = Sim.world(state, R, { horizon = opts.horizon, latency = opts.latency or ((R.latency or 0) + (R.jitter or 0)) })
     local step = 1
     local me, out, control, think = w.me, w.out, opts.control, R.think
     local H, stopOnBite = w.H - 1e-9, opts.stopOnBite

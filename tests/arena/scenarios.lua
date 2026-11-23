@@ -82,4 +82,9 @@ S[#S + 1] = { name = "happy-veteran-pair", about = "Good luck: a veteran with an
     seed = 32, duration = 30, weapon = "axe", character = "veteran",
     zeds = { { x = 5, y = 1, kind = "shambler" }, { x = -6, y = 2, kind = "shambler" } } }
 
+-- The scenarios a weapon sweep (`zw-lab arena --weapons`) fights with every class of weapon:
+-- a tight file, a crawler underfoot (floor blows), a sprinter pair (escape and fight), a
+-- window breach (a choke point) and, with normal luck, a lone shambler (can it kill at all).
+S.weaponChecks = { "shambler-file", "crawler-underfoot", "sprinter-pair", "window-breach", "normal-lone-shambler" }
+
 return S

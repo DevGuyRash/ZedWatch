@@ -56,6 +56,17 @@ enum Cmd {
         /// Start from this round (to replay one round: `--round K` alone).
         #[arg(long, default_value_t = 0)]
         round: u32,
+        /// Fight every armed scenario with this game weapon (its script name, e.g. Katana).
+        #[arg(long)]
+        weapon: Option<String>,
+        /// Sweep every class of game weapon through the weapon checks (the filter, if any,
+        /// picks weapon types; --rounds sets rounds per check, default 2).
+        #[arg(long)]
+        weapons: bool,
+        /// Hunt for losing arrangements: play this many rounds past the recorded ones for
+        /// every doomsday scenario and keep each one lost in tests/arena/hunted.lua.
+        #[arg(long, default_value_t = 0)]
+        hunt: u32,
     },
     /// Read the facts the decision code takes from the game (melee animation timings per
     /// weapon type, every melee weapon's script values) into GameFacts.lua and the arena's
@@ -142,9 +153,11 @@ fn main() -> Result<()> {
             println!("built {}", root.display());
         }
         Cmd::Unit { filter } => kahlua::run(&game::game_dir(cli.game.as_deref())?, filter.as_deref())?,
-        Cmd::Arena { filter, trace, steps, explain, rounds, round } => {
+        Cmd::Arena { filter, trace, steps, explain, rounds, round, weapon, weapons, hunt } => {
             let mode = if explain { "explain" } else if steps { "steps" } else if trace { "trace" } else { "" };
-            kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds.max(1), round)?
+            let weapon = if weapons { "classes".to_string() } else { weapon.unwrap_or_default() };
+            let rounds = if weapons && rounds == 10 { 2 } else { rounds.max(1) };
+            kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds, round, &weapon, hunt)?
         }
         Cmd::Facts { check } => facts::run(&game::game_dir(cli.game.as_deref())?, check)?,
         Cmd::Session { evidence } => {
