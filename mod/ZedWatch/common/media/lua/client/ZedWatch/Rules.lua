@@ -64,9 +64,11 @@ Rules.engine = {
     shoveTooClose = 0.35,    -- a zombie this close is missed (measured: 0.3 tiles missed)
     bodyGap = 0.3,           -- zombies close in this near, centre to centre (measured: bites started at 0.32)
     stompReach = 0.6, stompTime = 0.96, stompHit = 0.32, stompDamage = 0.25,
-    -- A blow's damage: the weapon's damage roll times 0.3, plus 0.1 per weapon-skill level up
-    -- to 10 (CombatManager.applyWeaponLevelDamageModifier, CombatConfig's defaults).
-    damageBase = 0.3, damageLevel = 0.1,
+    -- A blow's damage: the weapon's damage roll times the base multiplier, plus the increment
+    -- per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier, with the
+    -- combat configuration's defaults read from the game's code: GameFacts.combat).
+    damageBase = Facts.combat.BASE_WEAPON_DAMAGE_MULTIPLIER,
+    damageLevel = Facts.combat.WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT,
     -- A heavy two-hander swings a fifth faster after the combat speed limits
     -- (calculateCombatSpeed), and a bag in the off hand a twentieth slower.
     heavyBonus = 1.2, bagPenalty = 0.95,

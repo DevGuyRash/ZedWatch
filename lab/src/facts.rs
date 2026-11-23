@@ -4,7 +4,9 @@
 //! switch on: 2handed, 1handed, heavy, knife, spear, chainsaw), the attack's animation clip
 //! and how fast it plays, the moment in the clip its blow is checked (`AttackCollisionCheck`),
 //! the melee delay after it, the same for its floor attack and its missed swing, and the shove
-//! made with that weapon in hand. These go to `GameFacts.lua`, which ships with the mod: Lua
+//! made with that weapon in hand; the zombies' bites, standing and crawling, from their attack
+//! animations; and the engine's combat configuration, read by running the game's own code in
+//! its JVM (tools/FactsProbe.java). These go to `GameFacts.lua`, which ships with the mod: Lua
 //! inside the game cannot read the animation files, and the weapon types are the engine's own,
 //! so a weapon added by the game or a mod gets its type's facts. Every melee weapon's script
 //! values go to the arena's `weapons.lua`, so the arena can fight with any of them.
@@ -223,8 +225,9 @@ fn lua_timing(t: &Timing) -> String {
     s
 }
 
-/// `GameFacts.lua`: the melee animation facts per weapon type and the zombies' bites.
-fn game_facts(media: &Path) -> Result<String> {
+/// `GameFacts.lua`: the melee animation facts per weapon type, the zombies' bites, and the
+/// engine's combat configuration (read by running the game's code, `probe`).
+fn game_facts(media: &Path, probe: &str) -> Result<String> {
     let index = clip_index(media)?;
     let melee = media.join("AnimSets/player/melee");
     let mut out = String::new();
@@ -237,7 +240,8 @@ fn game_facts(media: &Path) -> Result<String> {
          -- shove made with that weapon in hand (\"default\": bare hands and types without one).\n\
          -- Zombie bites, standing and crawling: the start, success and fail clips and their\n\
          -- speeds, when the bite lands in the success clip, and how long a zombie must have\n\
-         -- seen its target before it starts one.\n\
+         -- seen its target before it starts one. The engine's combat configuration\n\
+         -- (CombatConfigKey): each key's default as the game ships it.\n\
          return {\n    attacks = {\n",
     );
     for (ty, prefix) in TYPES {
@@ -311,6 +315,22 @@ fn game_facts(media: &Path) -> Result<String> {
             }
         }
         writeln!(out, "        {key} = {{ {} }},", parts.join(", "))?;
+    }
+    out.push_str("    },\n    combat = {\n");
+    let mut keys = 0;
+    for line in probe.lines() {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("config") {
+            continue;
+        }
+        let (Some(key), Some(default)) = (f.next(), f.next().and_then(|v| v.parse::<f64>().ok())) else {
+            bail!("unreadable probe line: {line}");
+        };
+        writeln!(out, "        {key} = {},", num(default))?;
+        keys += 1;
+    }
+    if keys == 0 {
+        bail!("the facts probe listed no combat configuration");
     }
     out.push_str("    },\n}\n");
     Ok(out)
@@ -442,7 +462,7 @@ pub fn run(game_dir: &Path, check: bool) -> Result<()> {
     let media = game_dir.join("media");
     let root = crate::package::repo_root();
     let outputs = [
-        (root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/GameFacts.lua"), game_facts(&media)?),
+        (root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/GameFacts.lua"), game_facts(&media, &crate::kahlua::probe(game_dir)?)?),
         (root.join("tests/arena/weapons.lua"), weapons(&media)?),
     ];
     let mut stale = Vec::new();

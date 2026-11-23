@@ -5,7 +5,8 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
 
-/// Compile the Kahlua runner against the game's jar; returns the classpath to run it with.
+/// Compile the Kahlua runner and the facts probe against the game's jar; returns the
+/// classpath to run them with.
 fn runner(game_dir: &Path) -> Result<String> {
     let root = package::repo_root();
     let classes = root.join("target/kahlua");
@@ -16,12 +17,24 @@ fn runner(game_dir: &Path) -> Result<String> {
         .arg("-cp")
         .arg(game_dir.join("projectzomboid.jar"))
         .arg(root.join("tools/KahluaRunner.java"))
+        .arg(root.join("tools/FactsProbe.java"))
         .status()
         .context("javac is required to host the Kahlua runner")?;
     if !status.success() {
-        bail!("javac failed for KahluaRunner");
+        bail!("javac failed for the lab's Java tools");
     }
     Ok(format!("{}:{}", classes.display(), game_dir.join("projectzomboid.jar").display()))
+}
+
+/// Run tools/FactsProbe.java in the game's JVM: the facts the game's own code holds, one per
+/// line (see the probe).
+pub fn probe(game_dir: &Path) -> Result<String> {
+    let classpath = runner(game_dir)?;
+    let output = game::java(game_dir).arg("-cp").arg(&classpath).arg("FactsProbe").output()?;
+    if !output.status.success() {
+        bail!("the facts probe failed: {}", String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or(""));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Run the arena (tests/arena/run.lua): whole fights in the hermetic Sim world with
