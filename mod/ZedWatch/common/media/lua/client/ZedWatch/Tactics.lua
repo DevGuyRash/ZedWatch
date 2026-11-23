@@ -305,7 +305,8 @@ function Tactics.climbStep(ctl, player, snap, s, t)
         return false
     end
     if c.stage == "approach" then
-        if ctl.motor.status == "failed" or t - c.started > 8 then
+        local gap = Planner.dist(me.x, me.y, c.opt.x, c.opt.y)
+        if (ctl.motor.status == "failed" and gap >= 4.5) or t - c.started > 8 then
             giveUpClimb(ctl, t, string.format("no way to it (motor %s, %.1f tiles, %.1fs)", tostring(ctl.motor.status),
                 Planner.dist(me.x, me.y, c.opt.x, c.opt.y), t - c.started))
             return false
@@ -314,7 +315,7 @@ function Tactics.climbStep(ctl, player, snap, s, t)
         -- The last few steps go through vanilla's own walk-to (as the context menu does): it
         -- gets onto squares that steering against an object's collision cannot.
         local target = getCell():getGridSquare(math.floor(c.opt.x), math.floor(c.opt.y), c.opt.z)
-        if target and Planner.dist(me.x, me.y, c.opt.x, c.opt.y) < 2.5 then
+        if target and (gap < 2.5 or (ctl.motor.status == "failed" and gap < 4.5)) then
             Motor.stop(ctl.motor, player)
             ctl.moving = false
             ctl.fight.waitFor = nil

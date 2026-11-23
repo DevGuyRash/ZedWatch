@@ -363,6 +363,14 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     session.server("strip")?;
     session.client(&format!("tp {} {} {}", sc.place.0, sc.place.1, sc.floor))?;
     std::thread::sleep(Duration::from_secs(3));
+    // Zombies are placed relative to where the server has the player: wait until the
+    // teleport has reached the server (it can lag, more so across floors).
+    let want = format!("{},{},{}", sc.place.0.floor(), sc.place.1.floor(), sc.floor);
+    for _ in 0..10 {
+        let at = session.server("lua local p = ZWLabServer.player(); return math.floor(p:getX())..','..math.floor(p:getY())..','..math.floor(p:getZ())")?;
+        if at.ends_with(&want) { break; }
+        std::thread::sleep(Duration::from_secs(1));
+    }
     out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
     session.server("clear 150")?;
     session.client("cleanup 150")?;
