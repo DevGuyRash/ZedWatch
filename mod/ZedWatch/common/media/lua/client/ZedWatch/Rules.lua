@@ -25,16 +25,25 @@ local Facts = require "ZedWatch/GameFacts"
 local Rules = {}
 Rules.facts = Facts
 
+-- A standing zombie's bite, from its attack animations (GameFacts.bites): the start clip
+-- decides the outcome at its end (measured 332 ms), the bite lands at the success clip's
+-- collision check, and each clip plays at its node's speed. Crawlers bite on the same clock:
+-- their own clips say later (the start at 0.4 speed), but in the lab's multiplayer runs the
+-- survivor was already reeling about 0.9 s into a crawler's attack, so the standing timing,
+-- the sooner, stands for both.
+local bite = Facts.bites.standing
+local function played(node) return node.clip / node.speed end
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
     biteReach = 0.72,        -- a standing zombie starts a bite within 0.72 tiles, no wall or fence edge between
     crawlerReach = 1.3,      -- a crawler within 1.3
-    biteDecide = 0.32,       -- Zombie_Bite_Start (0.333 s at speed 1.04): the outcome is decided at its end (measured 332 ms)
-    biteLand = 0.51,         -- the bite lands 20 % into Zombie_Bite_Success (1.0 s at 1.04)
-    biteDone = 1.28,         -- start and success clips (measured success phase about 1 s)
-    biteFailDone = 1.08,     -- start and Zombie_Bite_Fail (0.733 s at 0.96)
-    seenToBite = 0.5,        -- the start node needs targetSeenTime above 0.5 s
+    biteDecide = played(bite.start),                                   -- the outcome is decided
+    biteLand = played(bite.start) + bite.success.hit * played(bite.success), -- the bite lands
+    biteDone = played(bite.start) + played(bite.success),              -- a bite that got through is over
+    biteFailDone = played(bite.start) + played(bite.fail),             -- one that missed is over
+    seenToBite = bite.seen,  -- the start node needs the target seen this long (targetSeenTime)
     -- The guard (AttackState AttackCollisionCheck, IsoGameCharacter.testDotSideEnum): a bite
     -- landing from within acos(0.7) = 45.6 degrees of the survivor's facing does nothing while
     -- a weapon swing is under way, unless it is aimed at the floor. A shove leaves the attack

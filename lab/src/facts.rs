@@ -223,7 +223,7 @@ fn lua_timing(t: &Timing) -> String {
     s
 }
 
-/// `GameFacts.lua`: the melee animation facts per weapon type.
+/// `GameFacts.lua`: the melee animation facts per weapon type and the zombies' bites.
 fn game_facts(media: &Path) -> Result<String> {
     let index = clip_index(media)?;
     let melee = media.join("AnimSets/player/melee");
@@ -235,6 +235,9 @@ fn game_facts(media: &Path) -> Result<String> {
          -- the share of the clip at which its blow is checked (AttackCollisionCheck), and the\n\
          -- melee delay after it; the same for the floor attack and the missed swing; and the\n\
          -- shove made with that weapon in hand (\"default\": bare hands and types without one).\n\
+         -- Zombie bites, standing and crawling: the start, success and fail clips and their\n\
+         -- speeds, when the bite lands in the success clip, and how long a zombie must have\n\
+         -- seen its target before it starts one.\n\
          return {\n    attacks = {\n",
     );
     for (ty, prefix) in TYPES {
@@ -274,6 +277,40 @@ fn game_facts(media: &Path) -> Result<String> {
         };
         let Ok(t) = timing(&node, &index) else { continue };
         writeln!(out, "        [\"{key}\"] = {{ {} }},", lua_timing(&t))?;
+    }
+    // Zombie bites, standing and crawling: the start clip (its outcome is set at its end), the
+    // success clip (the bite lands at its AttackCollisionCheck), the fail clip, and how long the
+    // zombie must have seen its target before the start node plays.
+    out.push_str("    },\n    bites = {\n");
+    let sets = media.join("AnimSets");
+    for (key, dir, start, success, fail) in [
+        ("standing", "zombie/attack", "start.xml", "success.xml", "fail.xml"),
+        ("crawler", "zombie-crawler/attack", "crawlerattack_start.xml", "crawlerattack_success.xml", "crawlerattack_fail.xml"),
+    ] {
+        let dir = sets.join(dir);
+        let mut parts = Vec::new();
+        for (name, file) in [("start", start), ("success", success), ("fail", fail)] {
+            let node = load_node(&dir.join(file))?;
+            let anim = node.anim.as_deref().with_context(|| format!("bite node {file} has no clip"))?;
+            // Zombie nodes play at their own fixed speed (1 when they give none).
+            let speed = match node.fixed_speed {
+                None => 1.0,
+                Some(Some(v)) => v,
+                Some(None) => bail!("bite node {file} plays at a variable speed"),
+            };
+            let mut s = format!("{name} = {{ clip = {}, speed = {}", num(find_clip(&index, anim)?), num(speed));
+            if let Some(h) = node.collision {
+                write!(s, ", hit = {}", num(h))?;
+            }
+            s.push_str(" }");
+            parts.push(s);
+            if name == "start" {
+                if let Some(seen) = node.conditions.get("targetSeenTime") {
+                    parts.push(format!("seen = {seen}"));
+                }
+            }
+        }
+        writeln!(out, "        {key} = {{ {} }},", parts.join(", "))?;
     }
     out.push_str("    },\n}\n");
     Ok(out)

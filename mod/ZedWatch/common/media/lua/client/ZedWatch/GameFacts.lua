@@ -4,6 +4,9 @@
 -- the share of the clip at which its blow is checked (AttackCollisionCheck), and the
 -- melee delay after it; the same for the floor attack and the missed swing; and the
 -- shove made with that weapon in hand ("default": bare hands and types without one).
+-- Zombie bites, standing and crawling: the start, success and fail clips and their
+-- speeds, when the bite lands in the success clip, and how long a zombie must have
+-- seen its target before it starts one.
 return {
     attacks = {
         ["2handed"] = { clip = 1, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 1, speed = "combat", hit = 0.25, delay = 12 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 12 } },
@@ -18,5 +21,9 @@ return {
         ["2handed"] = { clip = 0.6667, speed = 0.8, hit = 0.15, delay = 8 },
         ["default"] = { clip = 0.6667, speed = 0.8, hit = 0.15, delay = 8 },
         ["spear"] = { clip = 0.6667, speed = 0.8, hit = 0.15, delay = 8 },
+    },
+    bites = {
+        standing = { start = { clip = 0.3333, speed = 1.04 }, seen = 0.5, success = { clip = 1, speed = 1.04, hit = 0.2 }, fail = { clip = 0.7333, speed = 0.96 } },
+        crawler = { start = { clip = 0.3333, speed = 0.4 }, success = { clip = 0.6667, speed = 0.4, hit = 0.5 }, fail = { clip = 0.9667, speed = 0.4 } },
     },
 }
