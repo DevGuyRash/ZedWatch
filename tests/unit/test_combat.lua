@@ -300,3 +300,24 @@ T.case("pursuers all beyond the queue radius do not break the fight test", funct
     local ok = pcall(Combat.viable, s, me, axe, Combat.WINNABLE, false)
     T.truthy(ok, "no error")
 end)
+
+T.case("a fast pair from opposite sides is split by meeting the first", function()
+    -- Kill 2.85 s. Standing: first (4 - 1.05) / 1.3 = 2.27 s, second (7 - 1.05) / 1.3 = 4.58 s
+    -- < 2.27 + 2.85 * 0.85 = 4.69 s. Walking out: meet in (4 - 1.2) / (1.9 + 1.3) = 0.875 s at
+    -- x = 4 * (1 - (1.2 + 1.3 * 0.875) / 4) = 1.6625; the second then needs
+    -- (8.6625 - 1.05) / 1.3 = 5.86 s > 0.875 + 2.85 + 0.35 = 4.075 s.
+    local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
+    local s = summary({ zed(4, 0, fast), zed(-7, 0, fast) })
+    T.truthy((Combat.viable(s, me, axe, Combat.WINNABLE, false)), "viable")
+    -- And the move is the same walk out.
+    local d = Combat.choose(me, { zed(4, 0, fast), zed(-7, 0, fast) }, axe, { kill = 2.85, walk = 1.9 })
+    T.eq(d.kind, "advance", "kind")
+    T.near(d.to.x, 1.6625, 1e-6, "meeting point")
+end)
+
+T.case("a fast pair in a line cannot be split by walking at them", function()
+    -- Same pair, the second behind the first at x = 7: standing 4.58 s < 4.69 s; from the
+    -- meeting point it needs (7 - 1.6625 - 1.05) / 1.3 = 3.30 s < 4.075 s.
+    local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
+    T.eq((Combat.viable(summary({ zed(4, 0, fast), zed(7, 0, fast) }), me, axe, Combat.WINNABLE, false)), false, "viable")
+end)

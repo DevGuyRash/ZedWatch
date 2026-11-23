@@ -104,6 +104,18 @@ function Combat.reachTime(me, z)
     return delay + d / math.max(speed, 0.05)
 end
 
+-- Where and when we meet zombie z by walking straight at it, stopping at weapon range:
+-- returns the meeting point and the seconds until it is there, or nil when it is already
+-- too close to be worth walking out to.
+function Combat.meetPoint(me, z, range, walk)
+    local d = dist(me.x, me.y, z.x, z.y)
+    if d <= range + 1.5 then return nil end
+    local speed = z.speed or 0.6
+    local meet = (d - range) / ((walk or 1.9) + speed)
+    local f = 1 - (range + speed * meet) / d
+    return { x = me.x + (z.x - me.x) * f, y = me.y + (z.y - me.y) * f }, meet
+end
+
 -- Time until any zombie except `skip` could touch us.
 function Combat.othersTime(me, zeds, skip)
     local best = 1e9
@@ -211,12 +223,24 @@ function Combat.winnable(s, me, prof, level, learned)
     -- out (we walk faster than they do), so against them half the time is enough. Fast ones
     -- keep pace with a step back: the first kill starts only when the first one arrives,
     -- and the gaps behind it are what they are.
+    -- Fast zombies coming from different sides can still be split: walking out to meet the
+    -- first, away from the others, starts its kill sooner and leaves them further to go
+    -- (the same meeting point and margin Combat.choose advances to).
     local first = near[1] and Combat.reachTime(me, near[1]) or 0
+    local meetAt, meet
+    if near[1] and not prof.unarmed then
+        meetAt, meet = Combat.meetPoint(me, near[1], prof.range, me.walk)
+    end
     for k, z in ipairs(near) do
         if k > 1 then
-            local need = (z.speed or 1) < Combat.KITE_SPEED and (k - 1) * kill * 0.5
-                or first + (k - 1) * kill * 0.85
-            if Combat.reachTime(me, z) < need then
+            local fine
+            if (z.speed or 1) < Combat.KITE_SPEED then
+                fine = Combat.reachTime(me, z) >= (k - 1) * kill * 0.5
+            else
+                fine = Combat.reachTime(me, z) >= first + (k - 1) * kill * 0.85
+                    or (meetAt and Combat.reachTime(meetAt, z) > meet + (k - 1) * kill + Combat.MARGIN)
+            end
+            if not fine then
                 return false, string.format("%d arrive faster than %.1fs per kill", #near, kill)
             end
         end
@@ -350,11 +374,8 @@ function Combat.choose(me, zeds, prof, opts)
         -- This zombie's own remaining health, when the game reports it.
         kill = math.max(1, math.ceil(first.health / (prof.damage * Combat.damageFactor(me.endurance)))) * swing
     end
-    if kill and first.d > range + 1.5 then
-        local walk = opts.walk or 1.9
-        local meet = (first.d - range) / (walk + (first.speed or 0.6))
-        local f = 1 - (range + (first.speed or 0.6) * meet) / first.d
-        local p = { x = me.x + (first.x - me.x) * f, y = me.y + (first.y - me.y) * f }
+    local p, meet = Combat.meetPoint(me, first, range, opts.walk)
+    if kill and p then
         if Combat.othersTime(p, zeds, first) > meet + kill + margin then
             return { kind = "advance", target = first, to = p, why = "meet it while it is alone" }
         end
