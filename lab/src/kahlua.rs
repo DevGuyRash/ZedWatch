@@ -26,6 +26,11 @@ fn runner(game_dir: &Path) -> Result<String> {
     Ok(format!("{}:{}", classes.display(), game_dir.join("projectzomboid.jar").display()))
 }
 
+/// The classpath that runs the lab's Java tools against the game's jar (compiling them first).
+pub fn classpath(game_dir: &Path) -> Result<String> {
+    runner(game_dir)
+}
+
 /// Run tools/FactsProbe.java in the game's JVM: the facts the game's own code holds, one per
 /// line (see the probe).
 pub fn probe(game_dir: &Path) -> Result<String> {

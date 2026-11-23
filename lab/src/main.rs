@@ -7,6 +7,7 @@ mod kahlua;
 mod package;
 mod scenario;
 mod session;
+mod tune;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -89,6 +90,32 @@ enum Cmd {
         evidence: Vec<PathBuf>,
         #[arg(long)]
         check: bool,
+    },
+    /// Search ZedWatch's own decision constants (tests/arena/tunable.lua; never the game's
+    /// facts) for values that survive more arena rounds, and check them on rounds the search
+    /// never played. Writes a report to review; changes no source.
+    Tune {
+        #[arg(long)]
+        evidence: PathBuf,
+        /// Training rounds: this many from --train-first (past the recorded ten by default).
+        #[arg(long, default_value_t = 20)]
+        train_rounds: u32,
+        #[arg(long, default_value_t = 10)]
+        train_first: u32,
+        /// The further block of unseen rounds the result is checked on.
+        #[arg(long, default_value_t = 30)]
+        valid_rounds: u32,
+        #[arg(long, default_value_t = 40)]
+        valid_first: u32,
+        /// Passes of one-step moves; each keeps the best move if it earns its margin.
+        #[arg(long, default_value_t = 3)]
+        passes: u32,
+        /// Arena processes at once (at the lowest CPU priority).
+        #[arg(long, default_value_t = 8)]
+        workers: usize,
+        /// Rounds a move must survive beyond the incumbent's to be kept.
+        #[arg(long, default_value_t = 3)]
+        margin: i64,
     },
     /// Start a disposable server + headless client session and keep it running.
     Session {
@@ -176,6 +203,11 @@ fn main() -> Result<()> {
         }
         Cmd::Facts { check, accept_engine } => facts::run(&game::game_dir(cli.game.as_deref())?, check, accept_engine)?,
         Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
+        Cmd::Tune { evidence, train_rounds, train_first, valid_rounds, valid_first, passes, workers, margin } => tune::run(
+            &game::game_dir(cli.game.as_deref())?,
+            &evidence,
+            &tune::Options { train_first, train_rounds, valid_first, valid_rounds, passes, workers, margin },
+        )?,
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
             let ready = session.wait_ready(Duration::from_secs(900))?;

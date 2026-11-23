@@ -3,7 +3,9 @@
 -- line per scenario and a summary. With the baseline's rounds from round 0 it is a ratchet:
 -- it exits with an error when a scenario survives fewer rounds than baseline.lua records.
 -- Any other selection (replaying one round, say) fails on any round not survived. ARGS[5]
--- names a game weapon to fight every armed scenario with, or is "classes" for a weapon sweep.
+-- names a game weapon to fight every armed scenario with, or is "classes" for a weapon sweep;
+-- ARGS[6] is the hunt's round count; ARGS[7] sets candidate constants (tunable.lua), and
+-- ARGS[2] = "tunables" lists the tunable constants with their values and ranges.
 local Arena = require "Arena"
 local scenarios = require "scenarios"
 local baseline = require "baseline"
@@ -18,9 +20,20 @@ local rounds = math.max(1, tonumber(ARGS and ARGS[3] or "") or baseline.rounds)
 local first = tonumber(ARGS and ARGS[4] or "") or 0
 local weaponArg = ARGS and ARGS[5] or ""
 local hunt = tonumber(ARGS and ARGS[6] or "") or 0
+-- ZedWatch's own constants set to candidate values for `zw-lab tune` ("path=value;...", only
+-- those tunable.lua lists), before the first fight: the guard below then holds them fixed.
+local Tunable = require "tunable"
+local tuned = Tunable.apply(ARGS and ARGS[7] or "")
+if mode == "tunables" then
+    for _, t in ipairs(Tunable.LIST) do
+        print(string.format("TUNABLE %s %s %s %s %s", t.path, tostring(Tunable.get(t.path)), tostring(t.min), tostring(t.max),
+            t.scale and "scale" or tostring(t.step)))
+    end
+    return
+end
 -- Every fight must leave the shared modules as it found them (Arena.checkShared).
 local shared = Arena.sharedState()
-local ratchet = rounds == baseline.rounds and first == 0 and weaponArg == "" and hunt == 0
+local ratchet = rounds == baseline.rounds and first == 0 and weaponArg == "" and hunt == 0 and tuned == 0
 
 local function byName(name)
     for _, sc in ipairs(scenarios) do if sc.name == name then return sc end end
