@@ -415,8 +415,13 @@ function Lab.traceStates(p)
             local k = st .. "|" .. oc
             if Lab.zstate[id] ~= k then
                 Lab.zstate[id] = k
+                -- dot: where it stands against the survivor's facing (1 dead ahead); a swing only
+                -- hits within its weapon's MinAngle, about 0.72-0.75.
+                local dot = d > 1e-3 and ((z:getX() - p:getX()) * p:getForwardDirectionX()
+                    + (z:getY() - p:getY()) * p:getForwardDirectionY()) / d or 1
                 say("ZSTATE", now, id, st, oc ~= "" and oc or "-", string.format("d=%.2f", d),
-                    string.format("hp=%.2f", z:getHealth()), string.format("seen=%.1f", z:getTargetSeenTime()))
+                    string.format("hp=%.2f", z:getHealth()), string.format("seen=%.1f", z:getTargetSeenTime()),
+                    string.format("dot=%.2f", dot))
             end
         end
     end

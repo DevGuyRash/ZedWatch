@@ -298,6 +298,8 @@ Run m2 ran the seven fight scenarios and `field-fast-ring` on this code, and the
 - `fight-shambler-trio` was untouched but killed two of the three required (m1: two hits, no kills), and `fight-all-four` was untouched with one of four (m1: one hit, one kill).
 - `fight-mixed-types` was a lab error: no zombie reached the survivor's area.
 
+Run m3 ran `fight-shambler-trio` once more with the combat trace's new bearing field (each zombie's position against the survivor's facing): it passed untouched with all three kills. The bat's blows landed with the zombie dead ahead (dot 1.00) at 1.01-1.63 tiles, beyond the bat's 1.25-tile MaxRange and its 0.2 lunging bonus, so the doom rules' 1.2 tiles is on the safe side.
+
 ### Still open after the sixth round
 
 - Swings started at an approaching zombie 0.9-1.2 tiles away, timed to land as it arrives, missed in game (run m1) while the arena's model says they hit. The engine checks a swing's reach and cone when it lands; whether these missed on the cone (the zombie coming in off the facing) or on reach is not yet known. The lab's combat trace now also records each zombie's bearing against the survivor's facing.
