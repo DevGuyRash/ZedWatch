@@ -267,6 +267,10 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
             local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
             if ok and walk < 6 and (not bestMargin or margin > bestMargin) then
                 best, bestMargin, bestWhy = opt, margin, why
+            elseif ctl.opts.debug and t - (ctl.climbDebugT or -1e9) > 2 then
+                ctl.climbDebugT = t
+                log(string.format("climb rejected: %s %s at %.1f,%.1f: %s (margin %.1fs, walk %.1fs)", opt.kind,
+                    opt.down and "down" or "up", opt.x, opt.y, ok and "too far" or why, margin, walk))
             end
         end
     end
@@ -301,7 +305,11 @@ function Tactics.climbStep(ctl, player, snap, s, t)
         return false
     end
     if c.stage == "approach" then
-        if ctl.motor.status == "failed" or t - c.started > 8 then giveUpClimb(ctl, t, "no way to it"); return false end
+        if ctl.motor.status == "failed" or t - c.started > 8 then
+            giveUpClimb(ctl, t, string.format("no way to it (motor %s, %.1f tiles, %.1fs)", tostring(ctl.motor.status),
+                Planner.dist(me.x, me.y, c.opt.x, c.opt.y), t - c.started))
+            return false
+        end
         if arrival(s, c.opt.x, c.opt.y) < 0.4 then giveUpClimb(ctl, t, "cut off"); return false end
         -- The last few steps go through vanilla's own walk-to (as the context menu does): it
         -- gets onto squares that steering against an object's collision cannot.
