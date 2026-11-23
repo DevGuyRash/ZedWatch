@@ -75,6 +75,10 @@ enum Cmd {
     Facts {
         #[arg(long)]
         check: bool,
+        /// Accept changed fingerprints of the engine code Rules values were read from, once
+        /// that code has been re-read and Rules brought up to date.
+        #[arg(long)]
+        accept_engine: bool,
     },
     /// Measure what no game file holds (how long zombies reel from blows and shoves, how long
     /// a bite leaves the survivor reeling) from the lab's combat traces into Measured.lua; with
@@ -170,7 +174,7 @@ fn main() -> Result<()> {
             let rounds = if weapons && rounds == 10 { 2 } else { rounds.max(1) };
             kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds, round, &weapon, hunt)?
         }
-        Cmd::Facts { check } => facts::run(&game::game_dir(cli.game.as_deref())?, check)?,
+        Cmd::Facts { check, accept_engine } => facts::run(&game::game_dir(cli.game.as_deref())?, check, accept_engine)?,
         Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;

@@ -6,14 +6,41 @@
 //                                                costs, ...), with the default the game ships
 //   formula <class>.<method> <c1> <c2> ...       the float constants a formula's bytecode loads,
 //                                                in order (read with the JDK's class-file API)
+//   fingerprint <class>.<method> <hash> <what>   a hash of the instructions of an engine method
+//                                                (all its overloads) or state class ("*") that a
+//                                                Rules value was read from: opcodes with their
+//                                                constants, calls, fields, types, locals and
+//                                                branch targets, but not line numbers or constant
+//                                                pool slots, so recompiling unchanged code keeps it
 import java.io.InputStream;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.CodeElement;
+import java.lang.classfile.Instruction;
+import java.lang.classfile.Label;
 import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.ConstantInstruction;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.IncrementInstruction;
+import java.lang.classfile.instruction.InvokeDynamicInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.classfile.instruction.LabelTarget;
+import java.lang.classfile.instruction.LoadInstruction;
+import java.lang.classfile.instruction.LookupSwitchInstruction;
+import java.lang.classfile.instruction.NewObjectInstruction;
+import java.lang.classfile.instruction.NewReferenceArrayInstruction;
+import java.lang.classfile.instruction.StoreInstruction;
+import java.lang.classfile.instruction.SwitchCase;
+import java.lang.classfile.instruction.TableSwitchInstruction;
+import java.lang.classfile.instruction.TypeCheckInstruction;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import zombie.combat.CombatConfigKey;
 
 public final class FactsProbe {
@@ -22,30 +49,66 @@ public final class FactsProbe {
         { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "0" },
     };
 
+    // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
+    // class), what depends on it.
+    private static final String[][] FINGERPRINTS = {
+        { "zombie.characters.IsoZombie", "getShouldAttack", "bite reach 0.72, a crawler's 1.3 (Rules.engine)" },
+        { "zombie.characters.IsoZombie", "getZombieLungeSpeed", "lunge speed (profiles' lungeSpeed)" },
+        { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
+        { "zombie.ai.states.AttackState", "*", "the bite's outcome, landing and the guard (Rules.engine, GameFacts.bites)" },
+        { "zombie.ai.states.StaggerBackState", "*", "a shove's stagger (Measured.shoveStagger)" },
+        { "zombie.ai.states.ZombieHitReactionState", "*", "a blow's hit reaction (Measured.hitReaction)" },
+        { "zombie.ai.states.PlayerHitReactionState", "*", "the survivor's recoil (Measured.recoil)" },
+        { "zombie.ai.states.SwipeStatePlayer", "*", "the survivor's strike: timing, release (GameFacts.attacks, profiles' release)" },
+        { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "combat speed (Rules.combatSpeed, GameFacts.formulas)" },
+        { "zombie.characters.IsoGameCharacter", "getHittingMod", "Strength's damage multiplier (read live: Sense.damageMods)" },
+        { "zombie.characters.IsoGameCharacter", "isMeleeAttackRange", "a blow's reach at the collision, +0.2 on a lunging zombie (Rules.engine)" },
+        { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "the guard's 45.6-degree front (Rules.engine.guardDot)" },
+        { "zombie.characters.IsoGameCharacter", "testDefense", "the bite defence roll, counted as never under doom" },
+        { "zombie.characters.IsoGameCharacter", "getSurroundingAttackingZombies", "three attackers drag the survivor down (Rules.engine.dragDown)" },
+        { "zombie.inventory.types.HandWeapon", "getDamageMod", "the weapon skill's damage multiplier (read live: Sense.damageMods)" },
+        { "zombie.inventory.types.HandWeapon", "getRangeMod", "the weapon skill's reach multiplier (read live: Sense.weaponProfile)" },
+        { "zombie.inventory.types.HandWeapon", "getMaxRange", "a weapon's reach (read live: Sense.weaponProfile)" },
+        { "zombie.inventory.types.WeaponType", "getWeaponType", "a weapon's type, which picks its animations (Sense.weaponType, GameFacts)" },
+        { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim)" },
+        { "zombie.CombatManager", "calculateAttackVars", "MinRange applied at the press (profiles' swingMinReach)" },
+        { "zombie.CombatManager", "applyWeaponLevelDamageModifier", "damage per weapon level (Rules.damage, GameFacts.combat)" },
+        { "zombie.CombatManager", "getDamage", "a blow's damage roll (Rules.damage)" },
+        { "zombie.CombatManager", "getHitDamage", "a blow's damage split (not modelled yet)" },
+    };
+
     public static void main(String[] args) throws Exception {
         for (CombatConfigKey key : CombatConfigKey.values()) {
             System.out.println("config " + key.name() + " " + key.getDefaultValue() + " " + key.getMinimum() + " " + key.getMaximum());
         }
         for (String[] f : FORMULAS) {
             List<Float> constants = floats(f[0], f[1], Integer.parseInt(f[2]));
-            StringBuilder line = new StringBuilder("formula " + f[0].substring(f[0].lastIndexOf('.') + 1) + "." + f[1]);
+            StringBuilder line = new StringBuilder("formula " + shortName(f[0]) + "." + f[1]);
             for (Float c : constants) line.append(' ').append(c);
             System.out.println(line);
+        }
+        for (String[] f : FINGERPRINTS) {
+            System.out.println("fingerprint " + shortName(f[0]) + "." + f[1] + " " + fingerprint(f[0], f[1]) + " " + f[2]);
+        }
+    }
+
+    private static String shortName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
+    }
+
+    private static ClassModel load(String className) throws Exception {
+        String resource = className.replace('.', '/') + ".class";
+        try (InputStream in = FactsProbe.class.getClassLoader().getResourceAsStream(resource)) {
+            if (in == null) throw new IllegalStateException("no class " + className);
+            return ClassFile.of().parse(in.readAllBytes());
         }
     }
 
     // The float constants (ldc) a method's bytecode loads, in order.
     private static List<Float> floats(String className, String method, int params) throws Exception {
-        String resource = className.replace('.', '/') + ".class";
-        byte[] bytes;
-        try (InputStream in = FactsProbe.class.getClassLoader().getResourceAsStream(resource)) {
-            if (in == null) throw new IllegalStateException("no class " + className);
-            bytes = in.readAllBytes();
-        }
-        ClassModel model = ClassFile.of().parse(bytes);
         List<Float> out = new ArrayList<>();
         boolean found = false;
-        for (MethodModel m : model.methods()) {
+        for (MethodModel m : load(className).methods()) {
             if (!m.methodName().stringValue().equals(method) || m.methodTypeSymbol().parameterCount() != params) continue;
             found = true;
             m.code().ifPresent(code -> {
@@ -56,5 +119,63 @@ public final class FactsProbe {
         }
         if (!found) throw new IllegalStateException("no method " + className + "." + method);
         return out;
+    }
+
+    // A hash of the instructions of every overload of `method` ("*": every method), in
+    // descriptor order: 12 hex digits of SHA-256.
+    private static String fingerprint(String className, String method) throws Exception {
+        List<MethodModel> methods = new ArrayList<>();
+        for (MethodModel m : load(className).methods()) {
+            if (method.equals("*") || m.methodName().stringValue().equals(method)) methods.add(m);
+        }
+        if (methods.isEmpty()) throw new IllegalStateException("no method " + className + "." + method);
+        methods.sort(Comparator.comparing((MethodModel m) -> m.methodName().stringValue()).thenComparing(m -> m.methodType().stringValue()));
+        StringBuilder text = new StringBuilder();
+        for (MethodModel m : methods) {
+            text.append(m.methodName().stringValue()).append(m.methodType().stringValue()).append('\n');
+            m.code().ifPresent(code -> render(code.elementList(), text));
+        }
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(digest).substring(0, 12);
+    }
+
+    // One line per instruction: its opcode and symbolic operands, branch targets as label
+    // numbers in order of appearance; line numbers and other debug entries left out.
+    private static void render(List<CodeElement> elements, StringBuilder out) {
+        Map<Label, Integer> labels = new HashMap<>();
+        for (CodeElement e : elements) {
+            if (e instanceof LabelTarget t) labels.put(t.label(), labels.size());
+        }
+        for (CodeElement e : elements) {
+            if (e instanceof LabelTarget t) {
+                out.append("L").append(labels.get(t.label())).append(":\n");
+                continue;
+            }
+            if (!(e instanceof Instruction i)) continue;
+            out.append(i.opcode().name());
+            switch (i) {
+                case InvokeInstruction v -> out.append(' ').append(v.owner().asInternalName()).append('.').append(v.name().stringValue()).append(v.type().stringValue());
+                case InvokeDynamicInstruction v -> out.append(' ').append(v.name().stringValue()).append(v.type().stringValue());
+                case FieldInstruction v -> out.append(' ').append(v.owner().asInternalName()).append('.').append(v.name().stringValue()).append(':').append(v.type().stringValue());
+                case ConstantInstruction v -> out.append(' ').append(v.constantValue());
+                case LoadInstruction v -> out.append(' ').append(v.slot());
+                case StoreInstruction v -> out.append(' ').append(v.slot());
+                case IncrementInstruction v -> out.append(' ').append(v.slot()).append(' ').append(v.constant());
+                case BranchInstruction v -> out.append(" L").append(labels.get(v.target()));
+                case TypeCheckInstruction v -> out.append(' ').append(v.type().asInternalName());
+                case NewObjectInstruction v -> out.append(' ').append(v.className().asInternalName());
+                case NewReferenceArrayInstruction v -> out.append(' ').append(v.componentType().asInternalName());
+                case TableSwitchInstruction v -> {
+                    out.append(" L").append(labels.get(v.defaultTarget()));
+                    for (SwitchCase c : v.cases()) out.append(' ').append(c.caseValue()).append(":L").append(labels.get(c.target()));
+                }
+                case LookupSwitchInstruction v -> {
+                    out.append(" L").append(labels.get(v.defaultTarget()));
+                    for (SwitchCase c : v.cases()) out.append(' ').append(c.caseValue()).append(":L").append(labels.get(c.target()));
+                }
+                default -> {}
+            }
+            out.append('\n');
+        }
     }
 }
