@@ -241,7 +241,8 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
          -- Zombie bites, standing and crawling: the start, success and fail clips and their\n\
          -- speeds, when the bite lands in the success clip, and how long a zombie must have\n\
          -- seen its target before it starts one. The engine's combat configuration\n\
-         -- (CombatConfigKey): each key's default as the game ships it.\n\
+         -- (CombatConfigKey): each key's default as the game ships it. The float constants\n\
+         -- the engine formulas Rules mirrors load, in bytecode order.\n\
          return {\n    attacks = {\n",
     );
     for (ty, prefix) in TYPES {
@@ -332,9 +333,28 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     if keys == 0 {
         bail!("the facts probe listed no combat configuration");
     }
+    // The float constants of the engine formulas Rules mirrors, in bytecode order. Rules reads
+    // them by position, so a formula whose shape changed must be re-read by hand first.
+    out.push_str("    },\n    formulas = {\n");
+    for line in probe.lines() {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("formula") {
+            continue;
+        }
+        let name = f.next().with_context(|| format!("unreadable probe line: {line}"))?;
+        let values: Vec<f64> = f.map(|v| v.parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("unreadable probe line: {line}"))?;
+        let expected = FORMULA_SHAPES.iter().find(|(n, _)| *n == name).map(|(_, k)| *k);
+        if expected != Some(values.len()) {
+            bail!("{name} now loads {} constants (Rules expects {expected:?}): re-read it and update Rules before regenerating", values.len());
+        }
+        writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "))?;
+    }
     out.push_str("    },\n}\n");
     Ok(out)
 }
+
+/// The engine formulas Rules mirrors and how many float constants each loads.
+const FORMULA_SHAPES: &[(&str, usize)] = &[("IsoGameCharacter.calculateCombatSpeed", 12)];
 
 /// A melee weapon's script values the decision code reads from the item in game.
 #[derive(Default)]

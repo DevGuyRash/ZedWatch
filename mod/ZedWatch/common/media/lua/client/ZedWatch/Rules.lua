@@ -35,6 +35,19 @@ Rules.facts = Facts
 local bite = Facts.bites.standing
 local function played(node) return node.clip / node.speed end
 
+-- The constants IsoGameCharacter.calculateCombatSpeed loads, in bytecode order (GameFacts
+-- .formulas, read from the game's own code by `zw-lab facts`, which checks their count): the
+-- base, the factor for a two-hander in one hand, the penalties per endurance and per
+-- heavy-load moodle level, the bonuses per weapon-skill and per Fitness level, the factor
+-- for a bag in the off hand, the per-swing roll's range, the limits (greatest, then least)
+-- and the heavy two-hander's bonus.
+local cs = Facts.formulas["IsoGameCharacter.calculateCombatSpeed"]
+local SPEED = {
+    base = cs[1], oneHand = cs[2], endurance = cs[3], heavyLoad = cs[4], skill = cs[5], fitness = cs[6],
+    bag = cs[7], rollLow = cs[8], rollHigh = cs[9], most = cs[10], least = cs[11], heavy = cs[12],
+}
+Rules.speed = SPEED
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
@@ -70,9 +83,9 @@ Rules.engine = {
     -- combat configuration's defaults read from the game's code: GameFacts.combat).
     damageBase = Facts.combat.BASE_WEAPON_DAMAGE_MULTIPLIER,
     damageLevel = Facts.combat.WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT,
-    -- A heavy two-hander swings a fifth faster after the combat speed limits
-    -- (calculateCombatSpeed), and a bag in the off hand a twentieth slower.
-    heavyBonus = 1.2, bagPenalty = 0.95,
+    -- A heavy two-hander swings faster after the combat speed limits (calculateCombatSpeed),
+    -- and a bag in the off hand slower.
+    heavyBonus = SPEED.heavy, bagPenalty = SPEED.bag,
     -- Being dragged down: three zombies on the survivor at once.
     dragDown = 3,
     zombieHealth = 1.0,      -- a fresh default-toughness zombie (measured)
@@ -109,7 +122,7 @@ Rules.profiles = {
         fallTime = 1.6,          -- s down after a fall (measured getting up 1.1 s)
         bumpTime = 0.5,          -- s halted by a bump (measured 0.46)
         recoil = 2.0,            -- s the survivor cannot act after a bite (measured: Rules.MEASURED)
-        combatRoll = 1.1,        -- the engine's per-swing speed roll, 1.1-1.2 (IsoGameCharacter.calculateCombatSpeed)
+        combatRoll = 1.1,        -- the engine's per-swing speed roll (from its bytecode: below)
         minRangeMargin = 0.05,   -- a blow inside MinRange plus this misses
         rangeMargin = 0.05,      -- ... and one beyond MaxRange minus this
         timing = 0.1,            -- a blow stops a bite only landing this much before it
@@ -154,6 +167,12 @@ for name, worse in pairs(Rules.MEASURED) do
     end
 end
 Rules.measured = Measured
+
+-- Rolled by the engine for every swing (calculateCombatSpeed): doom the slowest roll, normal
+-- the middle of the range, happy the fastest.
+Rules.profiles.doom.combatRoll = SPEED.rollLow
+Rules.profiles.normal.combatRoll = (SPEED.rollLow + SPEED.rollHigh) / 2
+Rules.profiles.happy.combatRoll = SPEED.rollHigh
 
 local merged = {}
 
@@ -211,14 +230,17 @@ end
 function Rules.combatSpeed(c, R, roll)
     R = R or Rules.doom
     c = c or {}
-    local s = 0.8 * (c.baseSpeed or 1)
-    if c.oneHandedTwoHander then s = s * 0.77 end
+    local s = SPEED.base * (c.baseSpeed or 1)
+    if c.oneHandedTwoHander then s = s * SPEED.oneHand end
+    -- An axe swings at the survivor's chop speed (IsoGameCharacter.getChopTreeSpeed, read live in
+    -- game: 1.0 with the Axeman trait, else 0.8).
     if c.axe then s = s * (c.chopSpeed or 0.8) end
-    s = s - 0.07 * (c.endurance or 0) - 0.07 * (c.heavy or 0) + 0.03 * (c.weaponLevel or 0) + 0.02 * (c.fitness or 0)
-    if c.bagInHand then s = s * R.bagPenalty end
-    s = s * (roll or R.combatRoll or 1.1)
-    s = math.max(0.8, math.min(1.6, s))
-    if c.weaponType == "heavy" and c.twoHanded then s = s * R.heavyBonus end
+    s = s - SPEED.endurance * (c.endurance or 0) - SPEED.heavyLoad * (c.heavy or 0)
+        + SPEED.skill * (c.weaponLevel or 0) + SPEED.fitness * (c.fitness or 0)
+    if c.bagInHand then s = s * SPEED.bag end
+    s = s * (roll or R.combatRoll or SPEED.rollLow)
+    s = math.max(SPEED.least, math.min(SPEED.most, s))
+    if c.weaponType == "heavy" and c.twoHanded then s = s * SPEED.heavy end
     return s
 end
 
@@ -250,7 +272,7 @@ function Rules.timing(c, R)
     c = c or {}
     local a = Rules.attack(c.weaponType)
     local clip = clipFor(a, c, R)
-    local fastest = clipFor(a, c, R, Rules.happy and Rules.happy.combatRoll or 1.2)
+    local fastest = clipFor(a, c, R, SPEED.rollHigh)
     local floor = a.floor or a
     local floorClip = clipFor(floor, c, R)
     local sh = Rules.shoveAnim(c.unarmed and "default" or c.weaponType)
