@@ -1,7 +1,7 @@
 -- ZedWatch gait selection: use only as much speed as the pursuers require.
--- Pure Lua. For each gait, estimate how long until the most dangerous engaged zombie closes
--- the gap if we flee at that gait; choose the slowest gait whose time exceeds its horizon.
--- Faster gaits need less look-ahead because they are the fallback, not the default.
+-- Pure Lua. For each gait, estimate how long until the first pursuer closes the gap if we
+-- flee at that gait in the best direction; choose the slowest gait whose time exceeds its
+-- horizon. Faster gaits need less look-ahead because they are the fallback, not the default.
 
 local Model = require "ZedWatch/Model"
 local Planner = require "ZedWatch/Planner"
@@ -26,13 +26,45 @@ function Gait.timeToClose(z, speed)
     return gap / closing
 end
 
-function Gait.margin(summary, speed)
-    local worst = 1e9
-    for _, z in ipairs(summary.engaged) do
-        local t = Gait.timeToClose(z, speed)
-        if t < worst then worst = t end
+-- Flight directions tried (sixteen around).
+local UX, UY = {}, {}
+for k = 0, 15 do UX[k + 1], UY[k + 1] = math.cos(k * math.pi / 8), math.sin(k * math.pi / 8) end
+
+-- Seconds of separation fleeing at `speed` buys: until the first pursuer closes to the
+-- buffer, fleeing in the best of sixteen directions. Each pursuer closes at its own speed
+-- less the part of ours carrying us away from it, so pursuers on opposite sides cannot both
+-- be fled from at once (two sprinters from both flanks out-close a jog). Without our
+-- position (`me`), every pursuer is taken to be fled from directly.
+function Gait.margin(summary, speed, me)
+    local zs = summary.engaged
+    if not me or not me.x then
+        local worst = 1e9
+        for _, z in ipairs(zs) do
+            local t = Gait.timeToClose(z, speed)
+            if t < worst then worst = t end
+        end
+        return worst
     end
-    return worst
+    local best = 0
+    for k = 1, 16 do
+        local ux, uy = UX[k], UY[k]
+        local worst = 1e9
+        for _, z in ipairs(zs) do
+            local gap = z.dist - Model.REACH - Gait.BUFFER
+            local t = 0
+            if gap > 0 then
+                local ax, ay = me.x - z.x, me.y - z.y
+                local d = math.sqrt(ax * ax + ay * ay)
+                local away = d > 1e-6 and (ux * ax + uy * ay) / d or 1
+                local closing = z.speed - speed * away
+                t = closing <= 0.02 and 1e9 or gap / closing
+            end
+            if t < worst then worst = t end
+            if worst <= best then break end
+        end
+        if worst > best then best = worst end
+    end
+    return best
 end
 
 -- opts: { allowSprint, minSprintEndurance, allowSneak }
@@ -48,7 +80,7 @@ function Gait.choose(state, summary, me, model, opts, now, wantSneak)
     else
         local margins = {}
         for _, g in ipairs(order) do
-            margins[g] = Gait.margin(summary, model:playerSpeed(g))
+            margins[g] = Gait.margin(summary, model:playerSpeed(g), me)
         end
         local tired = me.endurance ~= nil and me.endurance < (opts.minSprintEndurance or 0.25)
         local allowed = {}
@@ -96,8 +128,9 @@ function Gait.choose(state, summary, me, model, opts, now, wantSneak)
     return chosen, reason
 end
 
--- Gait.choose assumes pursuers chase from behind. A zombie ahead of or beside the chosen
--- route closes much faster, so the route itself also sets a minimum: the slowest permitted
+-- Gait.choose judges flight in the best direction. The chosen route may not run that way,
+-- and a zombie ahead of or beside it closes much faster, so the route itself also sets a
+-- minimum: the slowest permitted
 -- gait at which no zombie can cut the route off (interception risk at or below ROUTE_RISK).
 Gait.ROUTE_RISK = 0.05
 

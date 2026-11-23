@@ -25,6 +25,19 @@ T.case("distant sprinter needs a jog, not a sprint", function()
     T.eq((Gait.choose(Gait.newState(), s, fresh, model, opts, 0)), "run", "gait")
 end)
 
+T.case("sprinters on both flanks force a sprint where one behind would not", function()
+    -- Two sprinters 11 tiles out, east and west of us. Fleeing in any direction, at best
+    -- (north or south) neither falls behind: each closes the 8.75 tiles (11 - 1.05 - 1.2) at
+    -- its full 4.1 tiles/s, 2.13 s at any gait: under the jog's 5 s horizon. Fled from
+    -- directly (one sprinter alone, 11 tiles behind) a jog would keep 21.9 s.
+    local here = { x = 0, y = 0, endurance = 1, canSprint = true, canRun = true }
+    local s, model = summaryFor({ T.zed(1, 11, 0, Model.SPRINTER, { targetsMe = true }), T.zed(2, -11, 0, Model.SPRINTER, { targetsMe = true }) })
+    T.near(Gait.margin(s, model:playerSpeed("run"), here), 8.75 / 4.1, 1e-6, "margin")
+    T.eq((Gait.choose(Gait.newState(), s, here, model, opts, 0)), "sprint", "both flanks")
+    local one, model1 = summaryFor({ T.zed(1, 11, 0, Model.SPRINTER, { targetsMe = true }) })
+    T.eq((Gait.choose(Gait.newState(), one, here, model1, opts, 0)), "run", "one behind")
+end)
+
 T.case("close sprinter forces a sprint", function()
     -- run: gap 4-2.25=1.75 at closing 0.4 -> 4.4 s < 5 s; sprint 4.6 > 4.1 never closes.
     local s, model = summaryFor({ T.zed(1, 4, 0, Model.SPRINTER, { targetsMe = true }) })
