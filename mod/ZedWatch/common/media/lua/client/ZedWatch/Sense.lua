@@ -163,6 +163,16 @@ end
 -- the game or a mod adds is described the same way: reach (MaxRange times the skill range
 -- modifier), least reach, cone, hit count, speed, two-handedness, type, the character's skill
 -- level for it and the damage a blow does at that level.
+-- The engine's own combat speed for a swing now (IsoGameCharacter.calculateCombatSpeed, which
+-- rolls the per-swing roll and so advances the game's dice: call it sparingly) and the range
+-- Rules' formula gives for character `c` at the slowest and the fastest roll. Returns live,
+-- least, most, or nil when the engine does not answer.
+function Sense.combatSpeedCheck(player, c)
+    local ok, live = pcall(function() return player:calculateCombatSpeed() end)
+    if not ok or type(live) ~= "number" then return nil end
+    return live, Rules.combatSpeed(c, Rules.doom, Rules.speed.rollLow), Rules.combatSpeed(c, Rules.doom, Rules.speed.rollHigh)
+end
+
 -- The engine's damage multipliers for this survivor and weapon (CombatManager.getDamage
 -- multiplies the roll by both), 1 when the engine does not answer.
 function Sense.damageMods(player, item)

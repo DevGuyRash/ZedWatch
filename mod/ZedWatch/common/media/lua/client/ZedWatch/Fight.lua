@@ -19,6 +19,10 @@ local Fight = {}
 Fight.NEAR = 20              -- zombies within this radius take part in fight decisions
 Fight.ARM_INTERVAL = 8
 Fight.REST_FULL = 0.95
+-- The engine's own combat speed is checked against Rules' formula at most this often (and
+-- when the weapon changes): each check rolls the game's dice. Outside the formula's range by
+-- more than SPEED_TOLERANCE, the drift is logged and reported in ZedWatch.status.
+Fight.SPEED_CHECK_EVERY, Fight.SPEED_TOLERANCE = 10, 0.05
 
 local function log(...)
     local parts = {}
@@ -38,10 +42,26 @@ end
 
 -- The held weapon's profile with what this session has learned about it: how long a swing
 -- really takes and how many hits a kill really needs.
+-- Compare the engine's combat speed with Rules' formula for the weapon in hand, sparingly.
+local function checkSpeed(f, player, item, prof)
+    local t = Sense.now()
+    local last = f.speedCheck
+    if prof.unarmed or (last and last.name == prof.name and t - last.t < Fight.SPEED_CHECK_EVERY) then return end
+    local live, least, most = Sense.combatSpeedCheck(player, Sense.character(player, item))
+    local check = { name = prof.name, t = t, live = live, least = least, most = most }
+    if live and (live < least * (1 - Fight.SPEED_TOLERANCE) or live > most * (1 + Fight.SPEED_TOLERANCE)) then
+        check.drift = live / (live < least and least or most)
+        log(string.format("combat speed drift: the engine's %.3f is outside the formula's %.3f-%.3f for %s (x%.3f)",
+            live, least, most, tostring(prof.name), check.drift))
+    end
+    f.speedCheck = check
+end
+
 function Fight.profile(ctl, player)
     local item = player:getPrimaryHandItem()
     local prof = Sense.weaponProfile(player, item)
     local f = ctl.fight
+    checkSpeed(f, player, item, prof)
     -- Sense timed its strikes from the weapon type's animations; once its own blows have been
     -- timed, the swing is scaled to what they took.
     local learned = f.swing[prof.name]

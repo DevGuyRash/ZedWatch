@@ -81,6 +81,7 @@ function ZedWatch.status(player)
         level = s and Threat.LEVEL_NAME[s.level], engaged = s and #s.engaged or 0,
         reason = ctl.reason, activity = ctl.activity, kills = ctl.fight.kills or 0,
         used = ctl.used,   -- every tactic used since the controller was created
+        speedCheck = ctl.fight.speedCheck, -- the last check of the engine's combat speed against Rules
     }
 end
 

@@ -103,7 +103,13 @@ function Lab.status()
         p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
         p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, Lab.kills or 0, tostring(p:isDead()),
         tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none", #used > 0 and table.concat(used, ",") or "-",
-        Lab.profileSummary(p, weapon))
+        Lab.profileSummary(p, weapon) .. Lab.speedCheckSummary(zw.speedCheck))
+end
+
+-- ZedWatch's own last check of the engine's combat speed against Rules' formula.
+function Lab.speedCheckSummary(check)
+    if not check or not check.live then return "" end
+    return string.format(" check=%.3f/%.3f-%.3f%s", check.live, check.least, check.most, check.drift and string.format(" drift=%.3f", check.drift) or "")
 end
 
 -- What ZedWatch reads live about the survivor and the weapon in hand (Sense): the blow's
