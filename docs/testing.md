@@ -28,6 +28,12 @@ cargo run -p zedwatch-lab --bin zw-lab -- facts
 cargo run -p zedwatch-lab --bin zw-lab -- calibrate --check
 cargo run -p zedwatch-lab --bin zw-lab -- calibrate
 
+# After re-reading engine code a game update changed (facts names it), accept its fingerprint
+cargo run -p zedwatch-lab --bin zw-lab -- facts --accept-engine
+
+# Search ZedWatch's own decision constants for values that survive more arena rounds
+cargo run -p zedwatch-lab --bin zw-lab -- tune --evidence .lab/tune-1
+
 # The doomsday arena: whole fights in the hermetic Sim world, no game needed beyond its interpreter
 cargo run -p zedwatch-lab --bin zw-lab -- arena
 cargo run -p zedwatch-lab --bin zw-lab -- arena fast-ring --round 3 --rounds 1 --explain
@@ -49,7 +55,7 @@ cargo run -p zedwatch-lab --bin zw-lab -- send --evidence .lab/explore server "s
 cargo run -p zedwatch-lab --bin zw-lab -- stop --evidence .lab/explore
 ```
 
-A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. After a game update, three steps bring every value ZedWatch takes from the game up to date without editing any: `zw-lab facts` re-reads the animation sets, the item scripts and, by running the game's own code in its JVM (`tools/FactsProbe.java`), the combat configuration; a scenario run in the updated game records fresh combat traces; and `zw-lab calibrate` turns the traces into `Measured.lua`. The rest is read live in game: the weapon from the item, the character, the engine's damage multipliers and the body temperature's effect on combat speed, and the survivor's own swing times and blows per kill as they happen. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
+A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. After a game update, three steps bring every value ZedWatch takes from the game up to date without editing any: `zw-lab facts` re-reads the animation sets, the item scripts and, by running the game's own code in its JVM (`tools/FactsProbe.java`), the combat configuration; a scenario run in the updated game records fresh combat traces; and `zw-lab calibrate` turns the traces into `Measured.lua`, leaving out any run whose game ran under 15 frames a second (the machine busy elsewhere), since its timings are the machine's. Run scenarios for calibration on an otherwise quiet machine. The rest is read live in game: the weapon from the item, the character, the engine's damage multipliers and the body temperature's effect on combat speed, and the survivor's own swing times and blows per kill as they happen. Engine code that values were read from by hand (the bite reach, the lunge, the guard, the damage functions) is fingerprinted in `lab/engine-fingerprints.txt`: when an update changes one, `zw-lab facts` stops and names it with what depends on it, and `--accept-engine` takes the new fingerprint once that code has been re-read. In game, Fight checks the engine's own combat speed against Rules' formula every ten seconds of fighting at most and logs any drift. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
 
 ## The arena
 
@@ -62,6 +68,10 @@ Each scenario is played ten times by default (`--rounds N` for another count, `-
 The hunt (`--hunt N`) is the adversary: it plays N rounds past the recorded ten for every doomsday scenario and keeps each arrangement it loses in `tests/arena/hunted.lua`. Every ratchet run plays the hunted rounds too. They are open targets until a change survives one; mark it survived then, and losing it again fails the arena.
 
 Ten rounds from round 0 act as a ratchet: the command fails when a scenario survives fewer of them than `tests/arena/baseline.lua` records, and names any that survives more, so the record can be raised with the change that earned it. Any other selection, such as replaying one lost round, fails on any round not survived.
+
+## Tuning
+
+`zw-lab tune` searches ZedWatch's own decision constants, the ones `tests/arena/tunable.lua` lists (the planner's weights, when close combat starts, the reflex's distances, the fight verdict's margins), never the game's facts, which `tunable.lua` refuses. Each pass tries every listed constant a step either way (a weight times or over 1.3), plays each candidate on rounds past the arena's recorded ten (`--train-first`, `--train-rounds`), several at once at the lowest CPU priority, and keeps the best move if it survives `--margin` more rounds than the incumbent. The values found are then played against the starting ones on rounds the search never saw: the recorded ten, a further block (`--valid-first`, `--valid-rounds`) and every hunted arrangement not yet survived. It saves every candidate's score to `scores.tsv` as it finishes and rewrites `report.md` after each pass, so an interrupted search continues with `--resume` and plays only what is not yet scored. It changes no source: a change is applied by hand, the arena's record measured again, and the game lab run before it is trusted.
 
 ## How a session works
 
