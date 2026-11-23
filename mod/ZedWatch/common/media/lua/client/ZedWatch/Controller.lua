@@ -229,6 +229,16 @@ function Controller.update(ctl, player)
         end
         doorsBehind(ctl, player, t)
         Fight.frame(ctl, player, t)
+        -- Debug: every player state change, to see what puts the survivor on the ground.
+        if ctl.opts.debug then
+            local state = player:getCurrentStateName()
+            if state ~= ctl.lastState then
+                local nearest = ctl.summary and ctl.summary.nearest or 999
+                log(string.format("state %s -> %s bump=%s fall=%s gait=%s nearest=%.1f", tostring(ctl.lastState), tostring(state),
+                    tostring(player:getBumpType()), tostring(player:getBumpFallType()), tostring(gait), math.min(nearest, 999)))
+                ctl.lastState = state
+            end
+        end
     end
 end
 
