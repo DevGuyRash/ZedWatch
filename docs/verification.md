@@ -154,6 +154,37 @@ This run covered `clear-lone-idle`, `indoor-breach`, the five fights and bandagi
 
 The five-minute wave runs are not reliably survived. Over runs f6 and f7 on comparable code, the field and house waves always survived and the forest survived once, but the town waves died both times, and the forest once. Every death follows the same chain. A fight is judged winnable while more pursuers converge; when it is given up, a zombie is already within a tile or two; a bite also knocks the survivor down; and with three or more around, the game's drag-down kills. Fighting less makes it worse in this scenario (f8), because reinforcements keep arriving wherever the survivor goes. The next step is a better way to thin a growing crowd: lead it in a loop so it strings out, and fight only the head of the line. A tighter rule for when to start a fight was tried and did not do it.
 
+## Ropes, ladders and crawlers (third round)
+
+The third round added sheet-rope and ladder escapes and mixed crawlers into the scenarios. The live game confirmed the mechanics first:
+- Climbing a rope from the ground took about 2.5-4 s for one floor (Strength 5, Fitness 5).
+- Climbing out of an upstairs window with a rope tied went straight into climbing down, about 5 s from window to ground.
+- The railroad car ladder took about 4 s.
+
+The scenarios use a two-storey town house, whose upstairs window takes the lab's rope, and a railroad car with a ladder. Over the runs, each exposed failure was fixed:
+
+| Problem | Fix |
+|---|---|
+| Rope tying never triggered upstairs, because building entries pair a window with the outside square, which is open air upstairs. | Upper windows are found from the window objects. |
+| The tie scenario carried no hammer and nails, which a window without a tie-off point needs. | Added to the scenario. |
+| A climb was dropped when the path finder failed toward a roped window. | Steering, then vanilla's walk-to. |
+| A pending strike from a fight step cancelled a queued climb. | No strikes during a climb. |
+| A ladder approach stalled short of a railroad car's square. | Vanilla's walk-to within 4.5 tiles. |
+| After tying a rope and climbing down, the survivor climbed straight back up into the zombies. | Every climb checks its far end. |
+| The refuge filter hid the zombies below from that check. | The check reads every floor. |
+| Bare-handed survivors fought one zombie and walked away from a rope while two more arrived. | Climbs are taken over fights when unarmed or against a crowd, counting zombies about to notice. |
+
+Last two layouts of each climb scenario (runs c13, plus c10 for rope-down):
+
+| Scenario | Result |
+|---|---|
+| rope-up-escape | both untouched, ending upstairs with 9-11 zombies below |
+| ladder-escape | both reached the car roof; one took a hit on the way |
+| rope-down-escape | c10: 3 of 3 untouched and down on the ground; c13: untouched both times, once by rope and once by the stairs ("never used the climb tactic") |
+| tie-rope-escape | both untouched; the rope was tied and climbed down both times. It sometimes climbs back up once the zombies upstairs have moved away from the window |
+
+With crawlers mixed in, the following passed untouched: the 120-zombie horde, town, indoor start, and a three-type fight (crawler, shambler, fast shambler: all three killed). `horde-surround` died once with its two crawlers and then passed untouched in two layouts. With crawlers in every third wave, all four five-minute wave runs survived for the first time (run c5): the field with 5 hits, the house with 1, the forest untouched with 4 kills, and the town untouched but with no kills, after running about 200 tiles.
+
 ## Limits of this evidence
 
 One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
