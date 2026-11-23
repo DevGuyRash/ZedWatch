@@ -191,20 +191,15 @@ end
 Fight.nearby = nearby
 
 -- Carry out one Combat decision. Returns the decision.
-local function act(ctl, player, snap, s, t, prof, zeds, learned, cornered)
+local function act(ctl, player, snap, s, t, prof, zeds, learned)
     local me = snap.me
     local f = ctl.fight
     local level = ctl.opts.combatLevel or Combat.WINNABLE
     local d = Combat.choose(me, zeds, prof, {
-        kill = (level >= Combat.WINNABLE and not cornered) and Combat.killSeconds(prof, learned, me.endurance, me) or nil,
+        kill = level >= Combat.WINNABLE and Combat.killSeconds(prof, learned, me.endurance, me) or nil,
         walk = ctl.model:playerSpeed("walk"),
         shovedRecently = Fight.shovedRecently(f, t),
     })
-    -- Cornered by a crowd the fight cannot win: strike only what is at arm's length and
-    -- otherwise keep breaking away; never stand and wait for the next one.
-    if cornered and (d.kind == "wait" or d.kind == "advance" or d.kind == "approach") then
-        d = { kind = "break", target = d.target, why = "cornered: keep breaking away" }
-    end
     f.last = d
     if d.kind == "swing" or d.kind == "shove" or d.kind == "stomp" then
         Fight.strike(ctl, player, d.target.id, prof.name, t)
@@ -238,6 +233,8 @@ local function act(ctl, player, snap, s, t, prof, zeds, learned, cornered)
             ctl.goal = { x = p.x, y = p.y, z = me.z, why = "stepping back: " .. d.why }
             Motor.goTo(ctl.motor, player, p.x, p.y, me.z, t)
             ctl.moving = true
+        else
+            d.stalled = true
         end
     end
     return d
@@ -264,12 +261,29 @@ function Fight.step(ctl, player, snap, s, t, cornered)
         f.waitFor = nil
         return false
     end
+    -- Cornered by a crowd the fight cannot win: it only strikes what is at arm's length.
+    -- Moving stays with the escape planner and its gait (a fight's own step back is a walk
+    -- or a jog, which a crowd closes on), so the turn is the fight's only while it strikes.
+    if why == "cornered" then
+        if me.sitting then Motor.standUp(player); return true end
+        if not Sense.canStrike(player) then return ctl.tactic == "fight" end
+        local d = Combat.choose(me, nearby(s), prof, { shovedRecently = Fight.shovedRecently(f, t) })
+        f.last = d
+        if d.kind ~= "swing" and d.kind ~= "shove" and d.kind ~= "stomp" then return false end
+        if ctl.tactic ~= "fight" then log("fighting:", why, "with", prof.name) end
+        ctl.tactic, ctl.fightWhy = "fight", why
+        Fight.strike(ctl, player, d.target.id, prof.name, t)
+        ctl.planWhy = d.kind .. ": " .. d.why
+        return true
+    end
     if ctl.tactic ~= "fight" then log("fighting:", why, "with", prof.name) end
     ctl.tactic, ctl.fightWhy = "fight", why
     if me.sitting then Motor.standUp(player); return true end
     if not Sense.canStrike(player) then return true end
-    local d = act(ctl, player, snap, s, t, prof, nearby(s), learned, why == "cornered")
+    local d = act(ctl, player, snap, s, t, prof, nearby(s), learned)
     ctl.planWhy = d.kind .. ": " .. d.why
+    -- Nowhere to step back to: the escape planner looks further than a step.
+    if d.stalled then return false end
     return true
 end
 
