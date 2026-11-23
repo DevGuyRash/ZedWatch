@@ -143,6 +143,8 @@ local function think(ctl, player, t)
     local snap = Sense.snapshot(player, ctl)
     -- In a refuge reached by rope or ladder, zombies on other floors are not coming (they
     -- cannot climb); one that reaches our floor some other way ends the refuge.
+    -- Every zombie, on every floor: a climb must know who waits where it ends.
+    snap.allZeds = snap.zeds
     local refuge = ctl.refuge
     if refuge and snap.me.z ~= refuge.z then ctl.refuge, refuge = nil, nil end
     if refuge then

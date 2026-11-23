@@ -59,3 +59,11 @@ T.case("never climb up into zombies waiting at the top", function()
     T.eq((Climb.judge(fit, rope, 1, 10, 3)), false, "zombie upstairs")
     T.truthy((Climb.judge(fit, rope, 1, 10, 1e9)), "nobody upstairs")
 end)
+
+T.case("climbing out of a window onto a rope counts the time at the sill", function()
+    -- Walk 1 s, zombie at the window in 4.5 s: without the sill 4.5 - 1 - 0.8 = 2.7 s;
+    -- with 2.2 s at the sill 0.5 s, still positive; at 3.5 s it is not.
+    local viaWindow = { kind = "rope", down = true, floors = 1, exposed = 2.2 }
+    T.truthy((Climb.judge(fit, viaWindow, 1, 4.5, 1e9)), "just in time")
+    T.eq((Climb.judge(fit, viaWindow, 1, 3.5, 1e9)), false, "too late")
+end)

@@ -240,7 +240,7 @@ end
 -- are not in the threat summary).
 local function arrivalOnFloor(snap, model, x, y, z)
     local best = 1e9
-    for _, zed in ipairs(snap.zeds) do
+    for _, zed in ipairs(snap.allZeds or snap.zeds) do
         if zed.z == z and not zed.down then
             local tz = 1.2 + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
             if tz < best then best = tz end
@@ -265,6 +265,7 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
             local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
             -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
             local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
+            if opt.window then opt.exposed = Tactics.WINDOW_TIME.climb end
             local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
             if ok and walk < 6 and (not bestMargin or margin > bestMargin) then
                 best, bestMargin, bestWhy = opt, margin, why

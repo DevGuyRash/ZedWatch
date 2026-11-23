@@ -77,7 +77,8 @@ function Climb.judge(c, opt, walk, arrive, landing, emergency)
     local climb = Climb.seconds(c, opt.floors or 1, up)
     -- Going up, only the first moments are exposed; going down, the whole climb ends where
     -- zombies on the ground may be waiting.
-    local exposed = up and Climb.exposedSeconds(c) or 0
+    -- Climbing out of a window onto a rope keeps us at the sill for `opt.exposed` seconds.
+    local exposed = up and Climb.exposedSeconds(c) or (opt.exposed or 0)
     local margin = arrive - (walk + exposed) - 0.8
     -- The far end must be clear when we get there, whichever way we climb.
     margin = math.min(margin, landing - (walk + climb) - 1.0)
