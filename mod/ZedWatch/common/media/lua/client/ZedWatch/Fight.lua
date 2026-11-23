@@ -110,14 +110,17 @@ function Fight.reflex(ctl, player, t)
     -- The snapshot's entries (speed, pursuit, how long each has seen us) with this frame's
     -- positions and states: the reflex weighs every zombie that could bite before a strike
     -- is over, so it reads them as far out as the planner does.
-    local live = {}
+    local live, atHand = {}, false
+    local px, py = player:getX(), player:getY()
     for _, e in ipairs(snap.zeds) do
         if e.dist <= 8 then
             local z = e.id
             local st = z:getCurrentStateName() or ""
+            local zx, zy = z:getX(), z:getY()
+            if (zx - px) * (zx - px) + (zy - py) * (zy - py) <= Brain.REFLEX_REACH * Brain.REFLEX_REACH then atHand = true end
             local l = {}
             for k, v in pairs(e) do l[k] = v end
-            l.x, l.y, l.dead, l.crawling = z:getX(), z:getY(), z:isDead(), z:isCrawling()
+            l.x, l.y, l.dead, l.crawling = zx, zy, z:isDead(), z:isCrawling()
             l.staggered = st:find("Stagger", 1, true) ~= nil or st:find("HitReaction", 1, true) ~= nil
             l.climbing = st:find("Climb", 1, true) ~= nil
             -- A bite under way, timed to this frame: a state entered since the snapshot is
@@ -129,9 +132,11 @@ function Fight.reflex(ctl, player, t)
             live[#live + 1] = l
         end
     end
+    -- Nothing at hand: no strike to weigh (and no world to build this frame).
+    if not atHand then return false end
     local prof = Fight.profile(ctl, player)
     local level = ctl.opts.combatLevel or Combat.WINNABLE
-    local kind, target, d = Brain.reflex({ x = player:getX(), y = player:getY() }, live, prof, { onlyShove = level == Combat.NEVER })
+    local kind, target, d = Brain.reflex({ x = px, y = py }, live, prof, { onlyShove = level == Combat.NEVER })
     if not kind then
         -- Another zombie could bite before a strike is over: the planner weighs the moment,
         -- and the controller thinks again within half a think step instead of a whole one.

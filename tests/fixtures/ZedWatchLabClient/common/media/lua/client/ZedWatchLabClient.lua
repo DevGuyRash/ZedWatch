@@ -99,10 +99,27 @@ function Lab.status()
     local used = {}
     for k in pairs(zw.used or {}) do used[#used + 1] = k end
     table.sort(used)
-    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s used=%s",
+    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s used=%s%s",
         p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
         p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, Lab.kills or 0, tostring(p:isDead()),
-        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none", #used > 0 and table.concat(used, ",") or "-")
+        tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none", #used > 0 and table.concat(used, ",") or "-",
+        Lab.profileSummary(p, weapon))
+end
+
+-- What ZedWatch reads live about the survivor and the weapon in hand (Sense): the blow's
+-- expected damage with the engine's multipliers, the swing's timing, the combat speed, and
+-- the engine's own combat speed for this swing (calculateCombatSpeed, rolled).
+function Lab.profileSummary(p, weapon)
+    local ok, text = pcall(function()
+        local Sense = require "ZedWatch/Sense"
+        local Rules = require "ZedWatch/Rules"
+        local prof = Sense.weaponProfile(p, weapon)
+        local c = Sense.character(p, (not prof.unarmed) and weapon or nil)
+        return string.format(" dmg=%.3f mods=%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f", prof.damage or 0,
+            (not prof.unarmed) and Sense.damageMods(p, weapon) or 1, prof.swing or 0, Rules.combatSpeed(c, Rules.doom),
+            c.thermo or 1, p:calculateCombatSpeed())
+    end)
+    return ok and text or (" profile=" .. tostring(text))
 end
 
 -- Commands ------------------------------------------------------------------------------

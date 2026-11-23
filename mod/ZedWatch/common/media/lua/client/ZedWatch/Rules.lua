@@ -225,8 +225,10 @@ end
 -- two-hander in one hand, x the chop speed for an axe: 1.0 with the Axeman trait, else 0.8),
 -- less 0.07 per endurance and per heavy-load moodle level, plus 0.03 per weapon-skill level
 -- and 0.02 per Fitness level, x 0.95 with a bag in the off hand, times the per-swing roll
--- (`roll`, default the profile's), between 0.8 and 1.6; then x 1.2 for a heavy two-hander.
--- (Clothing, arm injuries and body temperature also slow it; the profile's roll stands in.)
+-- (`roll`, default the profile's) and the body temperature's modifier (`thermo`, read live in
+-- game), between 0.8 and 1.6; then x 1.2 for a heavy two-hander. (Clothing and arm injuries
+-- also slow it, through values the engine keeps private; in game the survivor's own swings,
+-- timed as they happen, correct for them: Fight.profile.)
 function Rules.combatSpeed(c, R, roll)
     R = R or Rules.doom
     c = c or {}
@@ -238,7 +240,7 @@ function Rules.combatSpeed(c, R, roll)
     s = s - SPEED.endurance * (c.endurance or 0) - SPEED.heavyLoad * (c.heavy or 0)
         + SPEED.skill * (c.weaponLevel or 0) + SPEED.fitness * (c.fitness or 0)
     if c.bagInHand then s = s * SPEED.bag end
-    s = s * (roll or R.combatRoll or SPEED.rollLow)
+    s = s * (roll or R.combatRoll or SPEED.rollLow) * (c.thermo or 1)
     s = math.max(SPEED.least, math.min(SPEED.most, s))
     if c.weaponType == "heavy" and c.twoHanded then s = s * SPEED.heavy end
     return s

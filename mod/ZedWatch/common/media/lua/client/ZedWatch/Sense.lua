@@ -163,6 +163,14 @@ end
 -- the game or a mod adds is described the same way: reach (MaxRange times the skill range
 -- modifier), least reach, cone, hit count, speed, two-handedness, type, the character's skill
 -- level for it and the damage a blow does at that level.
+-- The engine's damage multipliers for this survivor and weapon (CombatManager.getDamage
+-- multiplies the roll by both), 1 when the engine does not answer.
+function Sense.damageMods(player, item)
+    local okW, weapon = pcall(function() return item:getDamageMod(player) end)
+    local okH, hitting = pcall(function() return player:getHittingMod() end)
+    return ((okW and type(weapon) == "number") and weapon or 1) * ((okH and type(hitting) == "number") and hitting or 1)
+end
+
 local function profileOf(player, item, name, unarmed)
     local speed = item:getBaseSpeed()
     if not speed or speed <= 0 then speed = 1 end
@@ -179,7 +187,10 @@ local function profileOf(player, item, name, unarmed)
         weaponType = (not unarmed) and Sense.weaponType(item) or nil,
         range = item:getMaxRange(player) * (item:getRangeMod(player) or 1), minRange = unarmed and 0 or item:getMinRange(),
         baseSpeed = speed, twoHanded = item:isTwoHandWeapon(), axe = item:isOfWeaponCategory(WeaponCategory.AXE),
-        level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level),
+        -- Its blow's damage: the mean roll at the weapon level (Rules.damage), times the engine's
+        -- own multipliers for this survivor, read live: the weapon skill's (HandWeapon.getDamageMod)
+        -- and Strength's (IsoGameCharacter.getHittingMod).
+        level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level) * Sense.damageMods(player, item),
         hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
         -- A blow hits zombies within this dot of the facing (MinAngle: 0.72 is about 44 degrees).
         angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
@@ -412,6 +423,10 @@ function Sense.character(player, item)
         c.weaponLevel = player:getWeaponLevel(item)
     end
     c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer")
+    -- Body temperature slows or speeds every swing (calculateCombatSpeed multiplies by the
+    -- thermoregulator's combat modifier), read live.
+    local okT, thermo = pcall(function() return player:getBodyDamage():getThermoregulator():getCombatModifier() end)
+    if okT and type(thermo) == "number" and thermo > 0 then c.thermo = thermo end
     return c
 end
 
