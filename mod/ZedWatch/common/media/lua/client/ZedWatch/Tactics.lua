@@ -265,7 +265,7 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
             local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
             -- A route the path finder must plan queues behind every zombie's own path
             -- requests; a clear straight line is steered at once.
-            if not Motor.lineClear(me.x, me.y, opt.x, opt.y, me.z) then walk = walk + 1.5 end
+            if not Motor.lineClear(me.x, me.y, opt.x, opt.y, me.z) then walk = walk + 0.8 end
             -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
             local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
             if opt.window then opt.exposed = Tactics.WINDOW_TIME.climb end
