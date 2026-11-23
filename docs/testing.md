@@ -54,7 +54,9 @@ Fight scenarios give the survivor a weapon (or none) and require kills as well a
 - two fast shamblers against an axe;
 - crawlers against a crowbar.
 
-Wave scenarios last five minutes, in a field, at a house, in the woods and in town. Ten reinforcement waves of three zombies arrive from a new side every 25 seconds, alternating shamblers and fast shamblers. `rest-recovers` starts exhausted with nothing near and requires the survivor to sit down and recover. `encumbered-no-bag` requires holding the heaviest loose item in a free hand.
+Wave scenarios last five minutes, in a field, at a house, in the woods and in town. Ten reinforcement waves of three zombies arrive from a new side every 25 seconds, alternating shamblers and fast shamblers. Climb scenarios use a two-storey house in town and a railroad car with a ladder. The lab hangs a sheet rope from the house's upstairs window on the server, which first opens the window, since a rope goes only on an open window. The four scenarios are a rope up from the ground, the ladder onto the car's roof, a rope down from upstairs, and tying a rope. The last starts with sheet ropes, a hammer and nails, because that window has nothing to tie to. Crawlers are mixed into the horde, town, forest, indoor and wave scenarios, and into a three-type fight.
+
+`rest-recovers` starts exhausted with nothing near and requires the survivor to sit down and recover. `encumbered-no-bag` requires holding the heaviest loose item in a free hand.
 
 A fight only requires kills of zombies that actually reached the client. Several zombies created in the same server tick do not always replicate, so the lab spawns one zombie per command.
 
