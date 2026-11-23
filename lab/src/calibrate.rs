@@ -8,9 +8,10 @@
 //! which ships with the mod. A reading under half or over twice the median is another event
 //! cutting in (a state change the trace missed, a zombie left standing), not the reaction, and
 //! is set aside and counted. Rules takes the doom, normal and happy values from it: the worst
-//! reading, the median and the best. After a game update, running the lab's scenarios and then
-//! `zw-lab calibrate` brings them up to date; `--check` fails when the file no longer matches
-//! the traces at hand.
+//! reading, the median and the best. Only runs written by the game build of the newest trace
+//! count, so after a game update one scenario run and then `zw-lab calibrate` start the record
+//! afresh from the updated game; `--check` fails when the file no longer matches the traces at
+//! hand.
 
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashMap};
@@ -103,18 +104,34 @@ fn cluster(sorted: &[f64]) -> (Vec<f64>, usize) {
     (kept, aside)
 }
 
-/// `Measured.lua` from the client logs of the given evidence directories.
+/// The game build a client log was written by (`version=42.22.2 3d39148846`), if it says.
+fn build(text: &str) -> Option<String> {
+    let at = text.find("version=42")?;
+    let mut f = text[at + 8..].split_whitespace();
+    Some(format!("{} {}", f.next()?, f.next()?))
+}
+
+/// `Measured.lua` from the client logs of the given evidence directories: only those written
+/// by the game build of the newest one, so a run in an updated game starts the record afresh.
 fn measured(dirs: &[PathBuf]) -> Result<String> {
+    let mut logs = Vec::new();
+    for dir in dirs {
+        let path = dir.join("client.log");
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        logs.push((modified, build(&text), dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), text));
+    }
+    let Some(newest) = logs.iter().filter(|l| l.1.is_some()).max_by_key(|l| l.0).and_then(|l| l.1.clone()) else {
+        bail!("no traced runs (client.log naming the game build) in the evidence directories");
+    };
     let mut values: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
     let mut runs = Vec::new();
-    for dir in dirs {
-        let log = dir.join("client.log");
-        let Ok(bytes) = std::fs::read(&log) else { continue };
-        durations(&String::from_utf8_lossy(&bytes), &mut values);
-        runs.push(dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    }
-    if runs.is_empty() {
-        bail!("no traced runs (client.log) in the evidence directories");
+    for (_, b, name, text) in &logs {
+        if b.as_deref() == Some(newest.as_str()) {
+            durations(text, &mut values);
+            runs.push(name.clone());
+        }
     }
     runs.sort();
     let mut out = String::from(
@@ -140,6 +157,7 @@ fn measured(dirs: &[PathBuf]) -> Result<String> {
             num(kept[kept.len() - 1])
         )?;
     }
+    writeln!(out, "    build = \"{newest}\",")?;
     writeln!(out, "    runs = {{ {} }},", runs.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", "))?;
     out.push_str("}\n");
     Ok(out)
@@ -203,6 +221,13 @@ LOG  : Lua f:8> [ZWLAB] PSTATE 4500 IdleState - face=1.00,0.00
         assert_eq!(out.get("hitReaction"), Some(&vec![1.8]));
         assert_eq!(out.get("shoveStagger").map(|v| (v[0] * 1000.0).round()), Some(690.0));
         assert_eq!(out.get("recoil"), Some(&vec![1.5]));
+    }
+
+    #[test]
+    fn the_game_build_is_read_from_the_client_log() {
+        let log = "LOG  : General f:0> version=42.22.2 3d39148846 demo=false\n";
+        assert_eq!(build(log).as_deref(), Some("42.22.2 3d39148846"));
+        assert_eq!(build("no version here"), None);
     }
 
     #[test]
