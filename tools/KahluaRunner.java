@@ -9,9 +9,11 @@ import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaClosure;
 
 /**
- * Runs one ZedWatch unit test file inside the game's own Kahlua interpreter.
- * Arguments: client Lua root, tests root, test file name. {@code require} resolves
- * module names against the client root first, then the tests root.
+ * Runs one ZedWatch Lua script (a unit test file or the arena) inside the game's own Kahlua
+ * interpreter. Arguments: client Lua root, tests root, script name, then any arguments for
+ * the script, which it reads as the global table {@code ARGS}. {@code require} resolves
+ * module names against the client root first, then the tests root. {@code clock()} returns
+ * seconds from a monotonic clock, for timing.
  */
 public final class KahluaRunner {
     public static void main(String[] args) throws Exception {
@@ -33,6 +35,10 @@ public final class KahluaRunner {
             }
             return frame.push(loaded.rawget(name));
         });
+        KahluaTable scriptArgs = platform.newTable();
+        for (int i = 3; i < args.length; i++) scriptArgs.rawset((double) (i - 2), args[i]);
+        env.rawset("ARGS", scriptArgs);
+        env.rawset("clock", (JavaFunction) (frame, count) -> frame.push(System.nanoTime() / 1e9));
         evaluate(thread, env, within(tests, script));
         System.out.println("KAHLUA PASS " + script);
     }

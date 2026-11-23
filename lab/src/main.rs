@@ -33,6 +33,29 @@ enum Cmd {
         /// Only run test files whose name contains this text.
         filter: Option<String>,
     },
+    /// Run the arena: whole fights in the hermetic combat world under the doom rules, with
+    /// ZedWatch's decision code in the loop (inside the game's Kahlua interpreter).
+    Arena {
+        /// Only run scenarios whose name contains this text.
+        filter: Option<String>,
+        /// Print every decision and bite.
+        #[arg(long)]
+        trace: bool,
+        /// Also print every step with a zombie within two tiles.
+        #[arg(long)]
+        steps: bool,
+        /// Print every decision with its leading candidates and what their scores are made of.
+        #[arg(long)]
+        explain: bool,
+        /// Run each scenario this many times: reseeded, the scene turned and the zombies moved
+        /// a little after the first round. Ten rounds from round 0 compare against the
+        /// recorded baseline (tests/arena/baseline.lua).
+        #[arg(long, default_value_t = 10)]
+        rounds: u32,
+        /// Start from this round (to replay one round: `--round K` alone).
+        #[arg(long, default_value_t = 0)]
+        round: u32,
+    },
     /// Start a disposable server + headless client session and keep it running.
     Session {
         #[arg(long)]
@@ -111,6 +134,10 @@ fn main() -> Result<()> {
             println!("built {}", root.display());
         }
         Cmd::Unit { filter } => kahlua::run(&game::game_dir(cli.game.as_deref())?, filter.as_deref())?,
+        Cmd::Arena { filter, trace, steps, explain, rounds, round } => {
+            let mode = if explain { "explain" } else if steps { "steps" } else if trace { "trace" } else { "" };
+            kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds.max(1), round)?
+        }
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
             let ready = session.wait_ready(Duration::from_secs(900))?;
