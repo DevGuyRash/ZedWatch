@@ -107,25 +107,37 @@ function Fight.reflex(ctl, player, t)
     local snap = ctl.snap
     if not snap or ctl.moving or ctl.climb or ctl.tie or ctl.window then return false end
     if t - (ctl.fight.reflexT or -1e9) < 0.3 or not Sense.canStrike(player) then return false end
+    -- The snapshot's entries (speed, pursuit, how long each has seen us) with this frame's
+    -- positions and states: the reflex weighs every zombie that could bite before a strike
+    -- is over, so it reads them as far out as the planner does.
     local live = {}
     for _, e in ipairs(snap.zeds) do
-        if e.dist <= 4 then
+        if e.dist <= 8 then
             local z = e.id
             local st = z:getCurrentStateName() or ""
-            live[#live + 1] = { id = z, x = z:getX(), y = z:getY(), dead = z:isDead(), crawling = z:isCrawling(),
-                down = e.down, staggered = st:find("Stagger", 1, true) ~= nil or st:find("HitReaction", 1, true) ~= nil,
-                climbing = st:find("Climb", 1, true) ~= nil,
-                -- A bite under way, timed to this frame: a state entered since the snapshot is
-                -- taken to have begun right after it (under doom, as early as it could have).
-                biting = st:find("Attack", 1, true) ~= nil and st:find("Vehicle", 1, true) == nil,
-                outcome = z:getAttackOutcome(),
-                stateFor = (e.state == st) and ((e.stateFor or 0) + (t - snap.t)) or (t - snap.t) }
+            local l = {}
+            for k, v in pairs(e) do l[k] = v end
+            l.x, l.y, l.dead, l.crawling = z:getX(), z:getY(), z:isDead(), z:isCrawling()
+            l.staggered = st:find("Stagger", 1, true) ~= nil or st:find("HitReaction", 1, true) ~= nil
+            l.climbing = st:find("Climb", 1, true) ~= nil
+            -- A bite under way, timed to this frame: a state entered since the snapshot is
+            -- taken to have begun right after it (under doom, as early as it could have).
+            l.biting = st:find("Attack", 1, true) ~= nil and st:find("Vehicle", 1, true) == nil
+            l.outcome = z:getAttackOutcome()
+            l.state = st
+            l.stateFor = (e.state == st) and ((e.stateFor or 0) + (t - snap.t)) or (t - snap.t)
+            live[#live + 1] = l
         end
     end
     local prof = Fight.profile(ctl, player)
     local level = ctl.opts.combatLevel or Combat.WINNABLE
     local kind, target, d = Brain.reflex({ x = player:getX(), y = player:getY() }, live, prof, { onlyShove = level == Combat.NEVER })
-    if not kind then return false end
+    if not kind then
+        -- Another zombie could bite before a strike is over: the planner weighs the moment,
+        -- and the controller thinks again within half a think step instead of a whole one.
+        if target == "plan" then ctl.thinkSoon = true end
+        return false
+    end
     ctl.fight.last = { kind = kind, why = "reflex" }
     ctl.fight.reflexT = t
     ctl.fight.waitFor = nil

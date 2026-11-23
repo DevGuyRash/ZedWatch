@@ -108,22 +108,65 @@ end)
 
 -- The reflex and the verdict ----------------------------------------------------------
 
+-- A zombie coming for us (lunging, it has seen us for a second).
+local function pursuer(x, y, extra)
+    local z = { x = x, y = y, lunging = true, targetsMe = true, seen = 1 }
+    for k, v in pairs(extra or {}) do z[k] = v end
+    return z
+end
+
 T.case("the reflex swings at a lone zombie at hand and shoves when another is near", function()
     -- Doom: the reflex reaches 0.85 tiles; a shove connects within 0.35-0.85 tiles when it
-    -- lands, and a blow only lands beyond 0.5.
+    -- lands, and a blow only lands beyond 0.5. A strike commits the survivor from the press
+    -- (the engine answering after 0.05 + 0.02 s) until free, and until a guard can be up on
+    -- another side (0.07 s more to answer, 0.15 s to turn): a 0.95 s swing for 1.24 s, a
+    -- shove (0.85 of its 0.8333 s clip, 0.7083 s) for 0.9983 s. A lunging zombie D tiles out
+    -- (2.7 tiles/s) could bite (Sim.eta) after (D - 0.72) / 2.7 + 0.51 s: before a swing is
+    -- answered within 2.691 tiles, before a shove is within 2.0385.
     local me = { x = 0, y = 0 }
-    T.eq((Brain.reflex(me, { { x = 0.8, y = 0 } }, axe)), "swing", "alone")
+    T.eq((Brain.reflex(me, { pursuer(0.8, 0) }, axe)), "swing", "alone")
     -- Inside 0.55 tiles (a blow's least reach, 0.5, and a little) a blow cannot land: shove.
-    T.eq((Brain.reflex(me, { { x = 0.45, y = 0 } }, axe)), "shove", "alone, too close for a blow")
-    T.eq((Brain.reflex(me, { { x = 0.5, y = 0 }, { x = 2, y = 0 } }, axe)), "shove", "another within 3 tiles")
-    -- Armed, it prefers the shove only within 0.6 tiles; beyond, the blow lands and reels it longer.
-    T.eq((Brain.reflex(me, { { x = 0.8, y = 0 }, { x = 2, y = 0 } }, axe)), "swing", "another near, beyond 0.6: swing")
-    T.eq((Brain.reflex(me, { { x = 0.3, y = 0 }, { x = 2, y = 0 } }, axe)), "swing", "too close for a shove: swing to guard")
+    T.eq((Brain.reflex(me, { pursuer(0.45, 0) }, axe)), "shove", "alone, too close for a blow")
+    -- Another 2.8 tiles out bites after 1.280 s at the soonest: the swing is answered first.
+    T.eq((Brain.reflex(me, { pursuer(0.58, 0), pursuer(2.8, 0) }, axe)), "swing", "another clear of the swing")
+    -- 2 tiles out, after 0.984 s: within 0.6 tiles, the shove frees us sooner.
+    T.eq((Brain.reflex(me, { pursuer(0.58, 0), pursuer(2, 0) }, axe)), "shove", "another within a swing, target within 0.6")
+    -- Beyond 0.6, a shove only if it is clear: 2.2 tiles out bites after 1.058 s.
+    T.eq((Brain.reflex(me, { pursuer(0.8, 0), pursuer(2.2, 0) }, axe)), "shove", "beyond 0.6, a clear shove")
+    -- 1.6 tiles out bites after 0.836 s: neither strike is clear, the moment is the planner's.
+    local kind, why = Brain.reflex(me, { pursuer(0.8, 0), pursuer(1.6, 0) }, axe)
+    T.eq(kind, nil, "neither clear: no strike")
+    T.eq(why, "plan", "neither clear: the planner's")
+    -- One that has not noticed us yet needs a second first (Brain.state): 2 tiles out it bites
+    -- after 1.0 + 0.5 (seen long enough) + 0.51 = 2.01 s, clear of the swing.
+    T.eq((Brain.reflex(me, { pursuer(0.8, 0), { x = 2, y = 0 } }, axe)), "swing", "another that has not noticed us")
+    -- Too close for a shove, with its bite under way: alone, the swing's guard answers it;
+    -- with another 1.6 tiles out (0.836 s), committing to a swing is the planner's call.
+    T.eq((Brain.reflex(me, { pursuer(0.3, 0, { biting = true, stateFor = 0.1 }) }, axe)), "swing",
+        "too close for a shove, biting: swing to guard")
+    T.eq(select(2, Brain.reflex(me, { pursuer(0.3, 0, { biting = true, stateFor = 0.1 }), pursuer(1.6, 0) }, axe)), "plan",
+        "too close for a shove, biting, another coming: the planner's")
     T.eq((Brain.reflex(me, { { x = 0.5, y = 0 } }, axe, { onlyShove = true })), "shove", "fighting off: self-defence only")
     T.eq((Brain.reflex(me, { { x = 0.8, y = 0 } }, axe, { onlyShove = true })), "shove", "the shove reaches 0.85 when it lands")
     T.eq((Brain.reflex(me, { { x = 0.3, y = 0 } }, axe, { onlyShove = true })), nil, "a shove would miss")
     T.eq((Brain.reflex(me, { { x = 0.5, y = 0, staggered = true } }, axe)), nil, "already reeling")
     T.eq((Brain.reflex(me, { { x = 1.0, y = 0 } }, axe)), nil, "not at hand")
+end)
+
+T.case("a slow weapon's swing is clear less often, and plans look past it", function()
+    -- A heavy weapon swinging in 2.0 s commits the survivor for 0.07 + 2.0 + 0.07 + 0.15 =
+    -- 2.29 s. Another lunging zombie 3 tiles out could bite after 2.28 / 2.7 + 0.51 = 1.354 s:
+    -- clear of the axe's 1.24 s, not of the heavy swing; clear of a shove (0.9983 s), so the
+    -- heavy weapon shoves.
+    local heavy = { range = 1.35, minRange = 0.61, swing = 2.0, damage = 0.64, hits = 3, angle = 0.8, weaponType = "heavy" }
+    local me = { x = 0, y = 0 }
+    T.eq((Brain.reflex(me, { pursuer(0.8, 0), pursuer(3, 0) }, axe)), "swing", "axe")
+    T.eq((Brain.reflex(me, { pursuer(0.8, 0), pursuer(3, 0) }, heavy)), "shove", "heavy")
+    -- Plans are played out for at least 2 s, and past a swing and the answer to what follows:
+    -- 0.07 + swing + 0.2 (a think step) + 0.07 + 0.165 (a shove landing) + 0.1. The axe's
+    -- 0.95 s swing needs 1.555 s, so 2 s; the heavy weapon's 2.605 s.
+    T.near(Brain.state(me, {}, axe).horizon, 2.0, 1e-9, "axe horizon")
+    T.near(Brain.state(me, {}, heavy).horizon, 0.07 + 2.0 + 0.2 + 0.07 + (0.15 * 0.6667 / 0.8 + 0.04) + 0.1, 1e-9, "heavy horizon")
 end)
 
 T.case("a shove is pressed ahead of a zombie so that it lands as it comes into reach", function()

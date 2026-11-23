@@ -200,8 +200,9 @@ end
 function Controller.update(ctl, player)
     local t = Sense.now()
     checkReclaim(ctl, player, t)
-    if t - ctl.lastThinkT >= Controller.THINK_INTERVAL then
-        ctl.lastThinkT = t
+    -- A moment the fight reflex leaves to the planner is thought about sooner.
+    if t - ctl.lastThinkT >= (ctl.thinkSoon and Controller.THINK_INTERVAL / 2 or Controller.THINK_INTERVAL) then
+        ctl.lastThinkT, ctl.thinkSoon = t, false
         local ok, err = pcall(think, ctl, player, t)
         if not ok then
             -- Report, never die silently: a broken think step must be visible in console.txt.

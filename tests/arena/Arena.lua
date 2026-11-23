@@ -245,7 +245,7 @@ function Arena.run(sc)
     local fight = {}
     local gaitState = Gait.newState()
     local tactic, routeGoal, planT, trappedT, lastRoute = nil, nil, -1e9, -1e9, nil
-    local tThink = 0
+    local tThink, lastThink = 0, -1e9
     local stats = { decisions = 0, ms = 0, msMax = 0, all = {} }
     local onlyShove = level == Combat.NEVER
 
@@ -283,12 +283,19 @@ function Arena.run(sc)
         end
         -- The frame reflex: standing and free, a zombie at hand is struck at once. (Thinking
         -- instead, with the whole simulation, at the moment the survivor is free again was
-        -- measured worse: 116 against 128 of 130 rounds survived.)
+        -- measured worse: 116 against 128 of 130 rounds survived.) A moment it leaves to the
+        -- planner is thought about at once, half a think step after the last at the soonest,
+        -- as the game's controller does.
         if Sim.isFree(w) and not w.me.moving then
             local kind, target = Brain.reflex(w.me, Sim.observe(w), weapon, { onlyShove = onlyShove })
-            if kind then apply({ kind = kind, entry = target }, "reflex") end
+            if kind then
+                apply({ kind = kind, entry = target }, "reflex")
+            elseif target == "plan" then
+                tThink = math.min(tThink, math.max(w.t, lastThink + R.think / 2))
+            end
         end
         if w.t >= tThink - 1e-9 then
+            lastThink = w.t
             tThink = tThink + R.think
             local entries = Sim.observe(w)
             for _, e in ipairs(entries) do e.class, e.sees = classes[e.id], true end

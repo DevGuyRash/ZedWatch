@@ -49,9 +49,11 @@ Brain.STEP_DIRECTIONS = { 5, 3 } -- steps are tried at a walk in the five of eig
 Brain.CLIMB_SECONDS = 1.8      -- a zombie climbing in through a window
 Brain.ROUTE_SLACK = 10         -- the escape route is kept unless a move scores this much better
 -- The frame-rate reflex: a zombie this close is struck at once. Alone it gets a swing (its
--- guard voids a bite from the front); within REFLEX_SHOVE with another within REFLEX_CROWD,
--- or bare-handed, a shove, which lands sooner and frees us sooner for the next.
-Brain.REFLEX_REACH, Brain.REFLEX_CROWD = 0.85, 3.0
+-- guard voids a bite from the front); when another could bite before a swing is over and
+-- answered (Brain.clearFor), within REFLEX_SHOVE, or bare-handed, a shove, which lands
+-- sooner and frees us sooner for the next. Farther out with another coming, a shove only if
+-- that is clear, otherwise the moment is the planner's: it plays the moves out.
+Brain.REFLEX_REACH = 0.85
 Brain.REFLEX_INSIDE = 0.05     -- this little beyond a blow's least reach still calls for a shove
 Brain.REFLEX_SHOVE = 0.6        -- armed, the reflex shoves rather than swings (another near) only this close
 Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
@@ -106,14 +108,43 @@ function Brain.relevant(z, me, R, H, goal)
     return false
 end
 
+-- How far ahead plans are played for a weapon timed as `prof` (Sim.timed) under R: at least
+-- Sim.HORIZON, and long enough to see a swing through and what follows it answered (a think
+-- step, then a shove landing, R.timing before a bite would): a slow weapon's long swing must
+-- not hide where it leaves the survivor.
+function Brain.horizon(prof, R)
+    R = R or Rules.doom
+    local tm = Sim.timed(prof, R)
+    local late = (R.latency or 0) + (R.jitter or 0)
+    local strike = prof.unarmed and tm.shove or tm.swing
+    return math.max(Sim.HORIZON, late + strike + R.think + late + tm.shoveHitAt + R.timing)
+end
+
 -- The Sim state for what the survivor sees. `me` = { x, y, fx, fy, endurance }, `entries`
 -- as Sense's, `prof` = the weapon profile. opts: { rules, busy, moving, walk, run, sprint,
 -- perKill (learned blows per kill), character, near, goal (the escape route's goal),
--- horizon }. Returns the state and the entries it uses, in the state's order.
+-- horizon (default: Brain.horizon for the weapon) }. Returns the state (with the horizon it
+-- was built for) and the entries it uses, in the state's order.
 function Brain.state(me, entries, prof, opts)
     opts = opts or {}
     local R = opts.rules or Rules.doom
-    local H = opts.horizon or Sim.HORIZON
+    -- The weapon's strikes timed for this character under R (Rules.timing): from its type's
+    -- animations and the character's combat speed, or scaled to the swing time learned in game.
+    local c = opts.character
+    local cw = {}
+    for k, v in pairs(c or {}) do cw[k] = v end
+    cw.weaponType, cw.unarmed = prof.weaponType or cw.weaponType, prof.unarmed
+    if prof.baseSpeed then cw.baseSpeed = prof.baseSpeed end
+    if prof.axe ~= nil then cw.axe = prof.axe end
+    if prof.twoHanded ~= nil then cw.twoHanded = prof.twoHanded end
+    local tm = Rules.timing(cw, R)
+    local k = 1
+    if prof.swing and not prof.unarmed and (prof.learned or not c) then k = prof.swing / tm.swing end
+    local timed = {
+        swing = tm.swing * k, hitAt = tm.hitAt * k, hitEarly = tm.hitEarly * k,
+        floorSwing = tm.floorSwing * k, floorHitAt = tm.floorHitAt * k, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
+    }
+    local H = opts.horizon or Brain.horizon(timed, R)
     local refs = {}
     for _, z in ipairs(entries) do
         if z.dist <= (opts.near or 20) and not z.otherFloor and Brain.relevant(z, me, R, H, opts.goal) then
@@ -156,31 +187,20 @@ function Brain.state(me, entries, prof, opts)
     local perHit = prof.damage or 0
     if opts.perKill and opts.perKill > 0 then perHit = R.zombieHealth / opts.perKill end
     perHit = perHit * Rules.enduranceDamage(me.endurance)
-    -- The weapon's strikes timed for this character under R (Rules.timing): from its type's
-    -- animations and the character's combat speed, or scaled to the swing time learned in game.
-    local c = opts.character
-    local cw = {}
-    for k, v in pairs(c or {}) do cw[k] = v end
-    cw.weaponType, cw.unarmed = prof.weaponType or cw.weaponType, prof.unarmed
-    if prof.baseSpeed then cw.baseSpeed = prof.baseSpeed end
-    if prof.axe ~= nil then cw.axe = prof.axe end
-    if prof.twoHanded ~= nil then cw.twoHanded = prof.twoHanded end
-    local tm = Rules.timing(cw, R)
-    local k = 1
-    if prof.swing and not prof.unarmed and (prof.learned or not c) then k = prof.swing / tm.swing end
+    local sp = {
+        range = prof.range, minRange = prof.minRange or 0, damage = perHit, hits = prof.hits or 1,
+        angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance, weaponType = cw.weaponType,
+    }
+    for key, v in pairs(timed) do sp[key] = v end
     local state = {
         me = {
             x = me.x, y = me.y, fx = me.fx or 1, fy = me.fy or 0, busy = opts.busy or 0, guard = opts.busy or 0,
             moving = opts.moving or false, walk = opts.walk or 1.9, run = opts.run or 3.7, sprint = opts.sprint or 4.6,
         },
         zeds = zeds,
-        prof = {
-            range = prof.range, minRange = prof.minRange or 0, damage = perHit, hits = prof.hits or 1,
-            angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance, weaponType = cw.weaponType,
-            swing = tm.swing * k, hitAt = tm.hitAt * k, hitEarly = tm.hitEarly * k,
-            floorSwing = tm.floorSwing * k, floorHitAt = tm.floorHitAt * k, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
-        },
+        prof = sp,
         shoveKnock = Rules.shoveKnock(c and c or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad }),
+        horizon = H,
     }
     return state, refs
 end
@@ -210,39 +230,69 @@ function Brain.shoveRange(z, R, d, prof)
     return R.shoveReach - 0.05 + v * (R.latency + hit)
 end
 
--- The reflex's strike on zombie n among `zeds` (Sim zombies or entries), or nil when no
--- strike can help: a shove only connects within its reach when it lands (Rules.shoveReach),
--- so out of it an armed survivor swings (the guard voids a bite from the front) and a
--- bare-handed one does not strike at all. Too close for a blow to land (Rules.swingMinReach), a shove
--- makes room where a swing would only guard, unless n's bite (landing in `biteIn` s) is too
--- near for a shove to stop it: then only the swing's guard answers it.
-function Brain.reflexKind(prof, zeds, n, x, y, onlyShove, R, biteIn)
+-- How long a strike of `kind` ("swing" or "shove") keeps the survivor from answering
+-- anything else, with the weapon's timing under R (Sim.timed): from the press, the engine
+-- answering at its latest, until free again, and then until a guard can be up toward a
+-- zombie coming from any side (pressed at once, answered at the latest, turned to it).
+function Brain.commitment(prof, kind, R)
     R = R or Rules.doom
-    local d = dist(n.x, n.y, x, y)
+    local tm = Sim.timed(prof, R)
+    local late = (R.latency or 0) + (R.jitter or 0)
+    return late + (kind == "swing" and tm.swing or tm.shove) + late + R.turn
+end
+
+-- Can the survivor in world w commit to a strike of `kind` at zombie n: could no other zombie
+-- land a bite (Sim.eta, wherever it comes from: a guard is not counted on) before the
+-- survivor is free to answer it? A slow weapon commits longer, so fewer moments are clear.
+function Brain.clearFor(w, n, kind)
+    local me = w.me
+    local busy = Brain.commitment(w.prof, kind, w.R)
+    for _, z in ipairs(w.zs) do
+        if z ~= n and not z.dead and Sim.eta(w, z, me.x, me.y) < busy then return false end
+    end
+    return true
+end
+
+-- The reflex's strike on zombie n in world w, or nil when no strike can help, and nil,
+-- "plan" when the moment is the planner's: a shove only connects within its reach when it
+-- lands (Rules.shoveReach), so out of it an armed survivor swings (the guard voids a bite
+-- from the front) and a bare-handed one does not strike at all. Too close for a blow to land
+-- (Rules.swingMinReach), a shove makes room where a swing would only guard, unless n's bite
+-- (landing in `biteIn` s) is too near for a shove to stop it: then only the swing's guard
+-- answers it. With another zombie able to bite before a strike is over and answered, the
+-- reflex does not commit to it blindly: a weapon's long swing is the planner's to weigh.
+function Brain.reflexKind(w, n, onlyShove, biteIn)
+    local R, me, prof = w.R, w.me, w.prof
+    local d = dist(n.x, n.y, me.x, me.y)
     local shoveOk = d >= R.shoveTooClose and d <= R.shoveReach
     if prof.unarmed or onlyShove then return shoveOk and "shove" or nil end
-    if shoveOk and biteIn and R.latency + Sim.timed(prof, R).shoveHitAt >= biteIn - R.timing then return "swing" end
+    if shoveOk and biteIn and R.latency + prof.shoveHitAt >= biteIn - R.timing then return "swing" end
     if shoveOk and d < R.swingMinReach + Brain.REFLEX_INSIDE then return "shove" end
-    if shoveOk and d <= Brain.REFLEX_SHOVE then
-        for _, z in ipairs(zeds) do
-            local downed = (type(z.down) == "number" and z.down > 0) or z.down == true
-            local climbing = (z.climb or 0) > 0 or z.climbing == true
-            if z ~= n and not z.dead and not downed and not z.crawling and not climbing
-                and dist(z.x, z.y, x, y) <= Brain.REFLEX_CROWD then
-                return "shove"
-            end
-        end
+    if Brain.clearFor(w, n, "swing") then return "swing" end
+    -- Another could bite before a swing is over and answered: a shove frees us sooner.
+    if shoveOk and (d <= Brain.REFLEX_SHOVE or Brain.clearFor(w, n, "shove")) then return "shove" end
+    return nil, "plan"
+end
+
+-- The reflex in world w (the survivor standing and free): the nearest standing zombie at
+-- hand that is not reeling, unless the plan's next action strikes it. Returns the action or nil.
+local function reflexAction(w, onlyShove, planned)
+    local n, nd
+    for _, z in ipairs(w.zs) do
+        if z.d <= Brain.REFLEX_REACH and z.stagger <= 0 and Sim.standing(z) and (not nd or z.d < nd) then n, nd = z, z.d end
     end
-    return "swing"
+    if not n or (planned and planned.target == n.i) then return nil end
+    local biteIn = (n.biteT0 and n.outcome ~= "fail" and not n.landed) and (n.biteT0 + w.R.biteLand - w.t) or nil
+    local kind, why = Brain.reflexKind(w, n, onlyShove, biteIn)
+    if kind then return { kind = kind, target = n.i } end
+    return nil, why
 end
 
 -- Continuation for Sim.play: the reflex every step, the plan's next move at think steps.
 local function control(w, planned, onTick)
-    local n = (not w.me.moving) and Sim.nearestStanding(w, Brain.REFLEX_REACH) or nil
-    if n and n.stagger <= 0 and not (planned and planned.target == n.i) then
-        local biteIn = (n.biteT0 and n.outcome ~= "fail" and not n.landed) and (n.biteT0 + w.R.biteLand - w.t) or nil
-        local kind = Brain.reflexKind(w.prof, w.zs, n, w.me.x, w.me.y, false, w.R, biteIn)
-        if kind then return { kind = kind, target = n.i } end
+    if not w.me.moving then
+        local a = reflexAction(w, false, planned)
+        if a then return a end
     end
     if onTick then return planned end
     return nil
@@ -341,12 +391,13 @@ function Brain.score(out, W, H)
     return s
 end
 
--- The best plan from `state`. opts: { mode, rules, goal, canMove, allow, horizon, weights }.
--- Returns plan, score, outcome (with .runnerUp), and the escape route's own score.
+-- The best plan from `state`. opts: { mode, rules, goal, canMove, allow, horizon (default:
+-- the state's), weights }. Returns plan, score, outcome (with .runnerUp), and the escape
+-- route's own score.
 function Brain.choose(state, opts)
     opts = opts or {}
     local W = opts.weights or Brain.WEIGHTS[opts.mode or "fight"] or Brain.WEIGHTS.fight
-    local H = opts.horizon or Sim.HORIZON
+    local H = opts.horizon or state.horizon or Sim.HORIZON
     local playOpts = { rules = opts.rules, horizon = H, goal = opts.goal, control = control, stopOnBite = true }
     local scored = {}
     local routeScore
@@ -416,27 +467,29 @@ function Brain.choose(state, opts)
 end
 
 -- The frame-rate reflex: standing and free, a zombie at hand that is upright and not reeling
--- is struck at once. `entries` carry live positions; opts: { onlyShove, rules }. Returns the
--- action kind and the entry to strike, or nil.
+-- is struck at once. `entries` are shaped like Sense's snapshot entries, with live positions;
+-- they become a Sim world as for planning (Brain.state), so the reflex in the game is the one
+-- every plan is played with. opts: { onlyShove, rules, character }. Returns the action kind,
+-- the entry to strike and its distance, or nil.
 function Brain.reflex(me, entries, prof, opts)
     opts = opts or {}
     local R = opts.rules or Rules.doom
-    local best, bestD
-    local upright = {}
+    local seen, from = {}, {}
     for _, z in ipairs(entries) do
-        local reeling = z.staggered or z.climbing
-        if not z.down and not z.crawling and not reeling and not z.dead then
-            local d = dist(z.x, z.y, me.x, me.y)
-            if d <= Brain.REFLEX_CROWD then upright[#upright + 1] = z end
-            if d <= Brain.REFLEX_REACH and (not bestD or d < bestD) then best, bestD = z, d end
+        if not z.dead then
+            local e = {}
+            for k, v in pairs(z) do e[k] = v end
+            e.dist = dist(z.x, z.y, me.x, me.y)
+            seen[#seen + 1] = e
+            from[e] = z
         end
     end
-    if not best then return nil end
-    local biteIn = (best.biting and best.outcome ~= "fail" and best.outcome ~= "interrupted"
-        and (best.stateFor or 0) < R.biteLand) and (R.biteLand - (best.stateFor or 0)) or nil
-    local kind = Brain.reflexKind(prof, upright, best, me.x, me.y, opts.onlyShove, R, biteIn)
-    if not kind then return nil end
-    return kind, best, bestD
+    local state, refs = Brain.state(me, seen, prof, { rules = R, character = opts.character })
+    local w = Sim.world(state, R)
+    local a, why = reflexAction(w, opts.onlyShove)
+    if not a then return nil, why end
+    local e = refs[a.target]
+    return a.kind, from[e], e.dist
 end
 
 -- Think steps ------------------------------------------------------------------------
