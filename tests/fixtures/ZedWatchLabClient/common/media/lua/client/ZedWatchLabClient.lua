@@ -379,11 +379,63 @@ Events.OnPlayerUpdate.Add(function(player)
         say("READY", Lab.status())
     end
     Lab.trackHealth(player)
+    Lab.traceStates(player)
     local now = getTimestampMs()
     if Lab.telemetry and now >= Lab.nextTelemetry then
         Lab.nextTelemetry = now + 500
         say("T", now, Lab.status())
     end
+end)
+
+-- Combat trace: every state change of the survivor and of each zombie within four tiles,
+-- stamped with the game clock in milliseconds, plus landed blows and swings. ZedWatch's
+-- close-combat model is calibrated against these timings (bite start to outcome to damage,
+-- hit reactions, shove staggers, lunges).
+Lab.zstate = {}
+function Lab.traceStates(p)
+    local now = getTimestampMs()
+    local ps = p:getCurrentStateName() or ""
+    local atk = p:getVariableString("AttackType") or ""
+    local key = ps .. "|" .. atk
+    if key ~= Lab.pstate then
+        Lab.pstate = key
+        say("PSTATE", now, ps, atk ~= "" and atk or "-",
+            string.format("face=%.2f,%.2f", p:getForwardDirectionX(), p:getForwardDirectionY()))
+    end
+    local seen = {}
+    local list = getCell():getZombieList()
+    for i = 0, list:size() - 1 do
+        local z = list:get(i)
+        local d = IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY())
+        if d <= 4 and not z:isDead() then
+            local id = z:getOnlineID()
+            seen[id] = true
+            local st = z:getCurrentStateName() or ""
+            local oc = z:getAttackOutcome() or ""
+            local k = st .. "|" .. oc
+            if Lab.zstate[id] ~= k then
+                Lab.zstate[id] = k
+                say("ZSTATE", now, id, st, oc ~= "" and oc or "-", string.format("d=%.2f", d),
+                    string.format("hp=%.2f", z:getHealth()), string.format("seen=%.1f", z:getTargetSeenTime()))
+            end
+        end
+    end
+    for id in pairs(Lab.zstate) do
+        if not seen[id] then Lab.zstate[id] = nil end
+    end
+end
+
+Events.OnHitZombie.Add(function(zombie, attacker)
+    local p = Lab.player()
+    if not p or attacker ~= p then return end
+    say("ZHIT", getTimestampMs(), zombie:getOnlineID(),
+        string.format("d=%.2f", IsoUtils.DistanceTo(zombie:getX(), zombie:getY(), p:getX(), p:getY())),
+        string.format("hp=%.2f", zombie:getHealth()))
+end)
+
+Events.OnWeaponSwing.Add(function(character, weapon)
+    if character ~= Lab.player() then return end
+    say("SWING", getTimestampMs(), weapon and weapon:getType() or "hands", tostring(character:isDoShove()))
 end)
 
 -- Damage is measured from body health: in multiplayer the damage events are not raised on
