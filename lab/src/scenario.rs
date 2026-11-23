@@ -87,6 +87,8 @@ pub mod place {
     pub const ROAD_FENCED: (f32, f32) = (10891.5, 10091.5);
     pub const ROAD_OPEN: (f32, f32) = (10815.5, 9900.5);
     pub const ROAD_FOREST: (f32, f32) = (10521.5, 9712.5);
+    /// East-west, a crop field (corn tiles, vegetation_farming_01_77/78) on the south side only.
+    pub const ROAD_CROPS: (f32, f32) = (10440.5, 10050.5);
     /// Beside a railroad car with a ladder at (10718, 10544): its roof is out of reach.
     pub const LADDER: (f32, f32) = (10716.5, 10546.5);
 }
@@ -343,6 +345,7 @@ fn fights() -> Vec<Scenario> {
         road("road-fenced", "On a road fenced on both sides as a horde builds up from up-road, down-road and every side", ROAD_FENCED, true),
         road("road-open", "On a road through open fields as a horde builds up from up-road, down-road and every side", ROAD_OPEN, false),
         road("road-forest", "On a road through woods as a horde builds up from up-road, down-road and every side", ROAD_FOREST, false),
+        road("road-cornfield", "On a road beside a corn field as a horde builds up from up-road, down-road and every side", ROAD_CROPS, true),
     ]);
     let mut clear = fight("clear-lone-idle", "Clear the area: walk up to an unaware lone shambler and kill it", FIELD,
         vec![s(10.0, 3.0, 1, "shambler", 0.0)], Some("Base.Axe"), 1, 70);
