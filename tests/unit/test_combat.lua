@@ -21,14 +21,21 @@ T.case("lone zombie at arm's length gets the axe", function()
 end)
 
 T.case("second zombie far enough: still swing", function()
-    -- Other arrives in (2.0 - 1.05) / 0.6 = 1.58 s > swing 0.95 + margin 0.35 = 1.30 s.
-    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-2.0, 0) }, axe).kind, "swing", "kind")
+    -- Beyond 3 tiles it walks: (3.5 - 1.05) / 0.6 = 4.1 s > swing 0.95 + margin 0.35 = 1.30 s.
+    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-3.5, 0) }, axe).kind, "swing", "kind")
+end)
+
+T.case("a second zombie two tiles off will lunge: no swing", function()
+    -- Within 3 tiles it lunges at 2.5 tiles/s: (2.0 - 1.05) / 2.5 = 0.38 s, too soon even
+    -- for a shove (0.875 s), so step back.
+    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-2.0, 0) }, axe).kind, "retreat", "kind")
 end)
 
 T.case("second zombie closer: shove instead of swing", function()
-    -- Other arrives in (1.6 - 1.05) / 0.6 = 0.92 s: too soon for a swing (1.30 s), enough
-    -- for a shove (0.7 + 0.175 = 0.875 s).
-    T.eq(Combat.choose(me, { zed(1.15, 0), zed(-1.6, 0) }, axe).kind, "shove", "kind")
+    -- A sprinter 5 tiles off arrives in (5 - 1.05) / 4.1 = 0.96 s: too soon for a swing
+    -- (1.30 s), enough for a shove (0.7 + 0.175 = 0.875 s).
+    local sprinter = zed(-5.0, 0, { class = Model.SPRINTER, speed = 4.1 })
+    T.eq(Combat.choose(me, { zed(1.15, 0), sprinter }, axe).kind, "shove", "kind")
 end)
 
 T.case("two at arm's length: step back", function()
@@ -64,9 +71,12 @@ T.case("knocked-down zombies nearby keep the fight going", function()
 end)
 
 T.case("no stomp while another is about to arrive", function()
-    -- Standing zombie at 1.6 arrives in 0.92 s < stomp 0.9 + 0.35 = 1.25 s; the downed one
-    -- needs 2 s to get up, which is less than 0.92 + 1.30, so the move is to step back.
-    T.eq(Combat.choose(me, { zed(0.8, 0, { down = true }), zed(-1.6, 0) }, axe).kind, "retreat", "kind")
+    -- The standing zombie at 1.6 lunges in within (1.6 - 1.05) / 2.5 = 0.22 s, so there is
+    -- no time for a floor blow on the downed one. Waiting for it and striking as it comes
+    -- in is done by 0.22 + 0.95 + 0.35 = 1.52 s, before the downed one is up (2 s).
+    local d = Combat.choose(me, { zed(0.8, 0, { down = true }), zed(-1.6, 0) }, axe)
+    T.eq(d.kind, "wait", "kind")
+    T.eq(d.target.x, -1.6, "the standing one")
 end)
 
 T.case("single approaching zombie: let it walk into range", function()

@@ -46,6 +46,7 @@ Combat.MARGIN = 0.35            -- seconds of slack kept on every commitment
 Combat.GRAB = 0.95
 Combat.LUNGE_SPEED = 2.5        -- tiles/s of a lunging zombie (bursts well above its walk)
 Combat.WINDOW_LUNGE = 1.7       -- keep this far from a zombie climbing in (its lunge knocks down)
+Combat.LUNGE_RANGE = 3.0        -- pursuers closer than this are expected to lunge
 Combat.ZOMBIE_HEALTH = 1.0      -- measured: a fresh default-toughness zombie
 Combat.STAGGER_SECONDS = 0.8    -- a reeling zombie cannot attack for about this long
 Combat.STOMPS_TO_KILL = 4       -- prior for an unarmed stomp on a downed zombie
@@ -98,7 +99,11 @@ function Combat.reachTime(me, z)
     if z.climbing then delay = delay + 1.5 end
     if z.staggered then delay = delay + Combat.STAGGER_SECONDS end
     local speed = z.speed or 0.5
-    if z.lunging then speed = math.max(speed, Combat.LUNGE_SPEED) end
+    -- A pursuer this close lunges for its last tiles: expect it at lunge speed.
+    local raw = dist(me.x, me.y, z.x, z.y)
+    if z.lunging or (z.engaged and not z.down and not z.crawling and raw < Combat.LUNGE_RANGE) then
+        speed = math.max(speed, Combat.LUNGE_SPEED)
+    end
     return delay + d / math.max(speed, 0.05)
 end
 
