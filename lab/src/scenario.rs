@@ -292,11 +292,12 @@ fn fights() -> Vec<Scenario> {
     rope_down.seconds = 45;
     rope_down.expect_tactic = Some("climb");
     list.push(rope_down);
-    let mut tie = base("tie-rope-escape", "Upstairs with fast zombies on the floor and two sheet ropes in the pack: tie one and climb down",
-        ROPE_UPSTAIRS, vec![s(4.0, 0.0, 3, "fast", 0.5)]);
+    // That window has nothing to tie to, so the rope is nailed: hammer and nails as well.
+    let mut tie = base("tie-rope-escape", "Upstairs with shamblers on the floor, sheet ropes, a hammer and nails: nail a rope to the window and climb down",
+        ROPE_UPSTAIRS, vec![s(4.0, 0.0, 3, "shambler", 0.5)]);
     tie.floor = 1;
     tie.setup = vec!["server:unrope 10747 10592 1"];
-    tie.items = vec![("Base.SheetRope", 2, "carry")];
+    tie.items = vec![("Base.SheetRope", 2, "carry"), ("Base.Hammer", 1, "carry"), ("Base.Nails", 4, "carry")];
     tie.seconds = 45;
     tie.expect_tactic = Some("climb");
     list.push(tie);

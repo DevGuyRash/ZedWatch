@@ -82,7 +82,7 @@ end
 -- Items for the survivor: inventories are server-authoritative, so lab items are created
 -- here and replicated; equipping then works through vanilla timed actions on the client.
 Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
-    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage", "Base.SheetRope", "Base.Rope" }
+    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage", "Base.SheetRope", "Base.Rope", "Base.Nails" }
 
 function Lab.give(fullType, count, condition)
     local p = Lab.player()
