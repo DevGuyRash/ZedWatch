@@ -512,12 +512,20 @@ end
 
 -- Sheltering makes sense unless an open door will let a pursuer in before we can shut it.
 -- Hiding behind doors works against a few pursuers that lose interest; a growing crowd
--- thumps its way in and pins the survivor inside, so leave before that.
+-- thumps its way in and pins the survivor inside. Against more than this many, leave
+-- while an escape route nobody can cut off exists (checked every two seconds).
 Tactics.SHELTER_MAX = 6
 
 function Tactics.shelterViable(ctl, player, snap, s, t)
     if not snap.me.building or breached(s) then return false end
-    if #s.engaged > Tactics.SHELTER_MAX then return false end
+    if #s.engaged > Tactics.SHELTER_MAX then
+        if t - (ctl.shelterCheckT or -1e9) > 2 then
+            ctl.shelterCheckT = t
+            local best = Tactics.plan(ctl, player, snap, s, t, false)
+            ctl.shelterLeave = best ~= nil and best.terms.intercept < 0.3
+        end
+        if ctl.shelterLeave then return false end
+    end
     for _, w in ipairs(doorWork(ctl, player, snap, s, t)) do
         if w.open and not w.reachable and w.theirs < 10 then return false end
     end
