@@ -64,6 +64,8 @@ local allowSneak = tick("allowSneak", "Sneak when unseen", true,
     "Sneak past zombies that have not noticed you, when no pursuer is close enough for the slower pace to matter.")
 local closeDoors = tick("closeDoors", "Close and lock doors behind me", true,
     "Close doors between you and pursuers, and lock them from inside when hiding in a building.")
+local climb = tick("climb", "Use sheet ropes and ladders", true,
+    "Climb a sheet rope or ladder out of reach (zombies cannot follow), or down one to get away, when the climb is fast enough and the fall risk low. With rope in your bag it can tie its own escape rope to an upstairs window.")
 local windows = tick("windows", "Use windows as exits", true,
     "Open, or if necessary break, a window to escape. Broken glass is cleared first when there is time.")
 local glassEmergency = tick("glassEmergency", "Climb through broken glass in emergencies", true,
@@ -112,6 +114,7 @@ function Options.values()
         allowSneak = allowSneak:getValue() == true,
         closeDoors = closeDoors:getValue() == true,
         windows = windows:getValue() == true,
+        climb = climb:getValue() == true,
         glassEmergency = glassEmergency:getValue() == true,
         organize = organize:getValue() == true,
         afkSeconds = num(afk, 60),

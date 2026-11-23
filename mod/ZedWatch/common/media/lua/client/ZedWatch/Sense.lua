@@ -201,6 +201,7 @@ function Sense.snapshot(player, ctl)
         canRun = player:isAllowRun(),
         sneaking = player:isSneaking(),
         down = Sense.playerDown(player),
+        climbing = player:isClimbing(),
         -- Floor attacks (stomps, weapon blows on a downed zombie) only happen with the
         -- player's "auto prone attack" option; a client mod cannot press the manual key.
         canStomp = getCore():isOptionAutoProneAtk(),
@@ -306,6 +307,79 @@ function Sense.entries(player, radius)
         if dx * dx + dy * dy < 60 * 60 and dx * dx + dy * dy > radius * radius then
             out[#out + 1] = { kind = "safehouse", x = math.floor(hx) + 0.5, y = math.floor(hy) + 0.5, z = pz,
                 entry = true, safehouse = true }
+        end
+    end
+    return out
+end
+
+-- The survivor's climbing stats for Climb (perks, moodles, traits).
+function Sense.climber(player)
+    local moodles = player:getMoodles()
+    local function trait(t) return t ~= nil and player:hasTrait(t) end
+    return {
+        strength = player:getPerkLevel(Perks.Strength), fitness = player:getPerkLevel(Perks.Fitness),
+        nimble = player:getPerkLevel(Perks.Nimble),
+        endurance = moodles:getMoodleLevel(MoodleType.ENDURANCE), drunk = moodles:getMoodleLevel(MoodleType.DRUNK),
+        heavy = moodles:getMoodleLevel(MoodleType.HEAVY_LOAD), pain = moodles:getMoodleLevel(MoodleType.PAIN),
+        obese = trait(CharacterTrait.OBESE), overweight = trait(CharacterTrait.OVERWEIGHT),
+        clumsy = trait(CharacterTrait.CLUMSY), allThumbs = trait(CharacterTrait.ALL_THUMBS),
+        dextrous = trait(CharacterTrait.DEXTROUS), burglar = trait(CharacterTrait.BURGLAR),
+        gymnast = trait(CharacterTrait.GYMNAST),
+    }
+end
+
+-- Sheet ropes and ladders within `radius` on the survivor's floor that the survivor can use:
+--   { kind = "rope"|"ladder", down, x, y, z (where to stand), toZ, floors, ladder }
+-- Going up a rope ends at its top; going down ends on the floor below.
+function Sense.climbs(player, radius)
+    local out = {}
+    local cell = getCell()
+    local px, py, pz = math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ())
+    for dy = -radius, radius do
+        for dx = -radius, radius do
+            local sq = cell:getGridSquare(px + dx, py + dy, pz)
+            if sq then
+                local cx, cy = sq:getX() + 0.5, sq:getY() + 0.5
+                if IsoWindow.isSheetRopeHere(sq) then
+                    if player:canClimbSheetRope(sq) and not IsoWindow.isTopOfSheetRopeHere(sq) then
+                        local top = pz
+                        local above = sq
+                        while above and not IsoWindow.isTopOfSheetRopeHere(above) and top < pz + 4 do
+                            top = top + 1
+                            above = cell:getGridSquare(sq:getX(), sq:getY(), top)
+                        end
+                        -- The top of the rope is tied on the floor the climb ends on.
+                        out[#out + 1] = { kind = "rope", down = false, x = cx, y = cy, z = pz, toZ = top, floors = math.max(1, top - pz) }
+                    end
+                    -- The top of a rope hangs outside a window: climbing out through that
+                    -- window puts the survivor on the rope, going down (measured).
+                    if player:canClimbDownSheetRope(sq) then
+                        local bottom = pz - 1
+                        while bottom > 0 do
+                            local below = cell:getGridSquare(sq:getX(), sq:getY(), bottom)
+                            if not below or below:TreatAsSolidFloor() then break end
+                            bottom = bottom - 1
+                        end
+                        for _, dir in ipairs({ IsoDirections.N, IsoDirections.S, IsoDirections.E, IsoDirections.W }) do
+                            local inside = sq:getAdjacentSquare(dir)
+                            local window = inside and inside:getWindowTo(sq)
+                            if window and inside:isFree(false) then
+                                out[#out + 1] = { kind = "rope", down = true, x = inside:getX() + 0.5, y = inside:getY() + 0.5,
+                                    z = pz, toZ = bottom, floors = math.max(1, pz - bottom), window = window,
+                                    bottomX = cx, bottomY = cy }
+                            end
+                        end
+                    end
+                end
+                local ladder = player:getClimbLadder(sq)
+                if ladder then
+                    out[#out + 1] = { kind = "ladder", down = false, x = cx, y = cy, z = pz, toZ = pz + 1, floors = 1, ladder = ladder }
+                end
+                local under = player:getClimbLadderDown(sq)
+                if under then
+                    out[#out + 1] = { kind = "ladder", down = true, x = cx, y = cy, z = pz, toZ = pz - 1, floors = 1, ladder = under }
+                end
+            end
         end
     end
     return out

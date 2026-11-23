@@ -39,6 +39,8 @@ pub struct Scenario {
     pub name: &'static str,
     pub summary: &'static str,
     pub place: (f32, f32),
+    /// Floor the survivor starts on.
+    pub floor: i32,
     pub spawns: Vec<Spawn>,
     /// Make every zombie notice the survivor immediately (worst case).
     pub aggro: bool,
@@ -74,11 +76,17 @@ pub mod place {
     pub const TOWN: (f32, f32) = (10721.5, 10600.5);
     pub const FOREST: (f32, f32) = (10560.5, 10440.5);
     pub const INDOOR: (f32, f32) = (10721.5, 10630.5);
+    /// Beside a two-storey house in town: its upstairs window at (10747, 10592) opens over
+    /// the open ground at (10746, 10592), where the lab hangs a sheet rope.
+    pub const ROPE_GROUND: (f32, f32) = (10744.5, 10592.5);
+    pub const ROPE_UPSTAIRS: (f32, f32) = (10749.5, 10592.5);
+    /// Beside a railroad car with a ladder at (10718, 10544): its roof is out of reach.
+    pub const LADDER: (f32, f32) = (10716.5, 10546.5);
 }
 
 fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<Spawn>) -> Scenario {
     Scenario {
-        name, summary, place: at, spawns, aggro: true, start: Start::Manual, seconds: 70,
+        name, summary, place: at, floor: 0, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
         expect_hands_off: false, keys: vec![], expect_final_mode: None, waves: vec![], expect_kills: 0,
         expect_tactic: None, items: vec![],
@@ -105,7 +113,8 @@ pub fn catalog() -> Vec<Scenario> {
         base("field-sprinter-pack", "Three sprinters from one side",
             FIELD, vec![s(18.0, 2.0, 3, "sprinter", 2.0)]),
         base("horde-surround", "A loose ring of 30 shamblers and fast shamblers, 8-14 tiles out",
-            FIELD, [ring(9.0, 10, "shambler"), ring(13.0, 12, "shambler"), ring(11.0, 8, "fast")].concat()),
+            FIELD, [ring(9.0, 10, "shambler"), ring(13.0, 12, "shambler"), ring(11.0, 8, "fast"),
+                vec![s(5.0, 3.0, 1, "crawler", 0.0), s(-4.0, -5.0, 1, "crawler", 0.0)]].concat()),
         base("horde-center", "Dropped inside a 40-zombie crowd",
             FIELD, vec![s(8.0, 8.0, 10, "shambler", 4.0), s(-9.0, 6.0, 10, "shambler", 4.0),
                 s(-7.0, -9.0, 10, "shambler", 4.0), s(9.0, -8.0, 10, "fast", 4.0)]),
@@ -113,21 +122,21 @@ pub fn catalog() -> Vec<Scenario> {
             FIELD, vec![s(12.0, 0.0, 12, "shambler", 5.0), s(-12.0, 0.0, 13, "shambler", 5.0),
                 s(0.0, 16.0, 2, "sprinter", 2.0)]),
         base("town-mixed", "Town street: ten fast and fifteen shamblers among houses",
-            TOWN, vec![s(10.0, 5.0, 10, "fast", 4.0), s(-10.0, -6.0, 15, "shambler", 5.0)]),
+            TOWN, vec![s(10.0, 5.0, 10, "fast", 4.0), s(-10.0, -6.0, 15, "shambler", 5.0), s(5.0, -6.0, 2, "crawler", 1.0)]),
         base("indoor-start", "Inside a house with twelve fast shamblers gathering outside",
-            INDOOR, vec![s(12.0, 0.0, 6, "fast", 3.0), s(-12.0, 3.0, 6, "fast", 3.0)]),
+            INDOOR, vec![s(12.0, 0.0, 6, "fast", 3.0), s(-12.0, 3.0, 6, "fast", 3.0), s(8.0, -6.0, 1, "crawler", 0.0)]),
         base("forest-few", "In the woods with four fast shamblers",
             FOREST, vec![s(10.0, 2.0, 2, "fast", 2.0), s(-9.0, -4.0, 2, "fast", 2.0)]),
         base("forest-horde", "In the woods with a twenty-zombie mixed group",
             FOREST, vec![s(11.0, 0.0, 10, "shambler", 4.0), s(-10.0, 5.0, 8, "fast", 4.0),
-                s(0.0, -14.0, 2, "fast", 2.0)]),
+                s(0.0, -14.0, 2, "fast", 2.0), s(-5.0, -5.0, 2, "crawler", 1.0)]),
         base("close-emergency", "Three fast shamblers already three tiles away",
             FIELD, vec![s(3.0, 0.0, 1, "fast", 0.0), s(-2.0, 2.5, 1, "fast", 0.0), s(0.0, -3.0, 1, "fast", 0.0)]),
         base("sprinter-close", "A sprinter six tiles away",
             FIELD, vec![s(6.0, 0.0, 1, "sprinter", 0.0)]),
         base("horde-massive", "A 120-zombie horde in four groups around the survivor",
             FIELD, vec![s(16.0, 0.0, 30, "shambler", 6.0), s(-16.0, 0.0, 30, "shambler", 6.0),
-                s(0.0, 18.0, 30, "fast", 6.0), s(0.0, -20.0, 30, "shambler", 6.0)]),
+                s(0.0, 18.0, 30, "fast", 6.0), s(0.0, -20.0, 30, "shambler", 6.0), s(7.0, 7.0, 4, "crawler", 3.0)]),
         base("crawlers-and-shamblers", "Crawlers underfoot with shamblers behind",
             FIELD, vec![s(4.0, 2.0, 3, "crawler", 1.0), s(10.0, -4.0, 5, "shambler", 3.0)]),
     ];
@@ -189,14 +198,21 @@ pub fn catalog() -> Vec<Scenario> {
 
 /// Reinforcements arriving every `every` seconds from a new side each time (golden-angle
 /// steps), `count` at a time, alternating shamblers and fast shamblers.
+/// Every third wave also drops a crawler closer in (crawlers are slow and low, and bite
+/// whoever stands over them).
 fn waves(first: f32, every: f32, n: u32, dist: f32, count: u32) -> Vec<(f32, Spawn)> {
-    (0..n)
-        .map(|k| {
-            let a = k as f32 * 2.399_963;
-            let speed = if k % 2 == 0 { "shambler" } else { "fast" };
-            (first + k as f32 * every, s(a.cos() * dist, a.sin() * dist, count, speed, 2.0))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for k in 0..n {
+        let a = k as f32 * 2.399_963;
+        let at = first + k as f32 * every;
+        let speed = if k % 2 == 0 { "shambler" } else { "fast" };
+        out.push((at, s(a.cos() * dist, a.sin() * dist, count, speed, 2.0)));
+        if k % 3 == 1 {
+            let b = a + 1.3;
+            out.push((at, s(b.cos() * 8.0, b.sin() * 8.0, 1, "crawler", 1.0)));
+        }
+    }
+    out
 }
 
 /// Fighting back: winnable fights must be won, and sustained pressure from every side must
@@ -223,6 +239,9 @@ fn fights() -> Vec<Scenario> {
             vec![s(12.0, 2.0, 1, "fast", 0.0), s(-11.0, -3.0, 1, "fast", 0.0)], Some("Base.Axe"), 2, 90),
         fight("fight-crawlers", "Crawlers underfoot and a crowbar: stomp or swing them dead", FIELD,
             vec![s(4.0, 2.0, 1, "crawler", 0.0), s(-4.0, 3.0, 1, "crawler", 0.0)], Some("Base.Crowbar"), 2, 75),
+        fight("fight-mixed-types", "A crawler, a shambler and a fast shambler from three sides, and an axe", FIELD,
+            vec![s(5.0, -3.0, 1, "crawler", 0.0), s(11.0, 4.0, 1, "shambler", 0.0), s(-14.0, 2.0, 1, "fast", 0.0)],
+            Some("Base.Axe"), 3, 100),
     ];
     let wave = |name, summary, at, weapon, kills| {
         let mut sc = fight(name, summary, at, vec![s(12.0, 0.0, 3, "shambler", 2.0)], Some(weapon), kills, 300);
@@ -251,6 +270,36 @@ fn fights() -> Vec<Scenario> {
     treat.seconds = 45;
     treat.expect_tactic = Some("treat");
     list.push(treat);
+    // Ropes and ladders: zombies never climb either.
+    let mut rope_up = base("rope-up-escape", "A fast crowd closing in beside a house with a sheet rope hanging from upstairs",
+        ROPE_GROUND, vec![s(-13.0, 2.0, 6, "fast", 2.0), s(4.0, 12.0, 4, "shambler", 2.0), s(6.0, -3.0, 1, "crawler", 0.0)]);
+    rope_up.setup = vec!["server:rope 10747 10592 1"];
+    rope_up.seconds = 50;
+    rope_up.expect_tactic = Some("climb");
+    list.push(rope_up);
+    let mut ladder = base("ladder-escape", "A ring of fast shamblers beside a railroad car with a ladder to its roof",
+        LADDER, (0..9).map(|i| {
+            let a = i as f32 * std::f32::consts::TAU / 9.0;
+            s(a.cos() * 12.0, a.sin() * 12.0, 1, "fast", 1.0)
+        }).collect());
+    ladder.seconds = 50;
+    ladder.expect_tactic = Some("climb");
+    list.push(ladder);
+    let mut rope_down = base("rope-down-escape", "Upstairs with fast zombies on the floor and a sheet rope out of the window",
+        ROPE_UPSTAIRS, vec![s(4.0, 0.0, 3, "fast", 0.5)]);
+    rope_down.floor = 1;
+    rope_down.setup = vec!["server:rope 10747 10592 1"];
+    rope_down.seconds = 45;
+    rope_down.expect_tactic = Some("climb");
+    list.push(rope_down);
+    let mut tie = base("tie-rope-escape", "Upstairs with fast zombies on the floor and two sheet ropes in the pack: tie one and climb down",
+        ROPE_UPSTAIRS, vec![s(4.0, 0.0, 3, "fast", 0.5)]);
+    tie.floor = 1;
+    tie.setup = vec!["server:unrope 10747 10592 1"];
+    tie.items = vec![("Base.SheetRope", 2, "carry")];
+    tie.seconds = 45;
+    tie.expect_tactic = Some("climb");
+    list.push(tie);
     let mut rest = base("rest-recovers", "Exhausted after a fight with nothing near: sit down and recover", FIELD,
         vec![s(24.0, 0.0, 1, "shambler", 0.0)]);
     rest.setup = vec!["endurance 0.2"];
@@ -310,7 +359,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     session.client("unencumber")?;
     session.client("unequip")?;
     session.server("strip")?;
-    session.client(&format!("tp {} {} 0", sc.place.0, sc.place.1))?;
+    session.client(&format!("tp {} {} {}", sc.place.0, sc.place.1, sc.floor))?;
     std::thread::sleep(Duration::from_secs(3));
     out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
     session.server("clear 150")?;

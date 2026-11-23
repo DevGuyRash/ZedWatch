@@ -222,6 +222,186 @@ function Tactics.windowStep(ctl, player, snap, s, t)
     return false
 end
 
+-- Ropes and ladders -------------------------------------------------------------------------
+
+Tactics.CLIMB_INTERVAL = 2.0
+
+local Climb = require "ZedWatch/Climb"
+
+function Tactics.climbs(ctl, player, t)
+    if t - (ctl.climbsT or -1e9) >= Tactics.CLIMB_INTERVAL then
+        ctl.climbOptions = Sense.climbs(player, 10)
+        ctl.climbsT = t
+    end
+    return ctl.climbOptions or {}
+end
+
+-- First arrival of any zombie on floor `z` at (x, y), from the raw snapshot (other floors
+-- are not in the threat summary).
+local function arrivalOnFloor(snap, model, x, y, z)
+    local best = 1e9
+    for _, zed in ipairs(snap.zeds) do
+        if zed.z == z and not zed.down then
+            local tz = 1.2 + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
+            if tz < best then best = tz end
+        end
+    end
+    return best
+end
+
+-- Climb a sheet rope or ladder out of reach (zombies never climb either), or down one away
+-- from pursuers on our floor. Returns true when a climb was started.
+function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
+    if s.nearest < 1.5 then return false end
+    local me = snap.me
+    local climber = Sense.climber(player)
+    local runSpeed = ctl.model:playerSpeed("run")
+    local best, bestMargin, bestWhy
+    for _, opt in ipairs(Tactics.climbs(ctl, player, t)) do
+        local key = opt.x .. "," .. opt.y .. "," .. opt.z
+        if (ctl.badClimbs[key] or -1) < t then
+            local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
+            local landing = opt.down and arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ) or 1e9
+            local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
+            if ok and walk < 6 and (not bestMargin or margin > bestMargin) then
+                best, bestMargin, bestWhy = opt, margin, why
+            end
+        end
+    end
+    if not best then return false end
+    ctl.climb = { opt = best, stage = "approach", started = t, z = me.z, key = best.x .. "," .. best.y .. "," .. best.z }
+    ctl.tactic = "climb"
+    ctl.gait = "run"
+    Motor.goTo(ctl.motor, player, best.x, best.y, best.z, t, 0.35)
+    ctl.moving = true
+    log(string.format("%s %s escape: %s (margin %.1fs, %d floor(s))", best.kind, best.down and "down" or "up",
+        bestWhy, bestMargin, best.floors))
+    return true
+end
+
+local function giveUpClimb(ctl, t, why)
+    if ctl.climb then ctl.badClimbs[ctl.climb.key] = t + 20 end
+    ctl.climb = nil
+    log("climb abandoned:", why)
+end
+
+-- Advance a climb. Returns true while the climb owns the turn.
+function Tactics.climbStep(ctl, player, snap, s, t)
+    local c = ctl.climb
+    if not c then return false end
+    local me = snap.me
+    if me.z ~= c.z then
+        ctl.climb = nil
+        ctl.climbsT, ctl.entriesT = -1e9, -1e9
+        -- Up a rope or ladder is a refuge: zombies below cannot follow that way.
+        if me.z > c.z then ctl.refuge = { z = me.z } else ctl.refuge = nil end
+        log("climbed to floor " .. me.z)
+        return false
+    end
+    if c.stage == "approach" then
+        if ctl.motor.status == "failed" or t - c.started > 8 then giveUpClimb(ctl, t, "no way to it"); return false end
+        if arrival(s, c.opt.x, c.opt.y) < 0.4 then giveUpClimb(ctl, t, "cut off"); return false end
+        local sq = player:getCurrentSquare()
+        local there = sq and sq:getX() + 0.5 == c.opt.x and sq:getY() + 0.5 == c.opt.y
+        if there then
+            Motor.stop(ctl.motor, player)
+            ctl.moving = false
+            local action
+            if c.opt.kind == "rope" and c.opt.window then
+                action = ISClimbThroughWindow:new(player, c.opt.window, 0)
+            elseif c.opt.kind == "rope" then
+                action = ISClimbSheetRopeAction:new(player, c.opt.down)
+            else
+                action = ISClimbLadderAction:new(player, c.opt.down, c.opt.ladder)
+            end
+            Motor.queue(ctl.motor, player, action, "climb")
+            c.stage, c.acted = "acting", t
+        elseif ctl.motor.status ~= "working" then
+            Motor.goTo(ctl.motor, player, c.opt.x, c.opt.y, c.opt.z, t, 0.35)
+            ctl.moving = true
+        end
+        return true
+    end
+    -- Acting: the engine's climb state runs until we reach the other floor.
+    if player:isClimbing() or Motor.actionBusy(ctl.motor, player) then
+        if t - c.acted < 30 then return true end
+    end
+    if t - c.acted > 1.5 then giveUpClimb(ctl, t, "the climb did not start or failed") end
+    return c ~= nil and ctl.climb ~= nil
+end
+
+-- On an upper floor with pursuers inside: tie our own sheet rope (or rope) to a window and
+-- climb down, the vanilla way (ISAddSheetRope). Needs enough rope, and nails and a hammer
+-- unless the window has somewhere to tie it.
+function Tactics.tieRope(ctl, player, snap, s, t)
+    local me = snap.me
+    if me.z < 1 or s.nearest < 3 or t < (ctl.tieRetryT or 0) then return false end
+    ctl.tieRetryT = t + 10
+    local inv = player:getInventory()
+    local ropes = math.max(inv:getNumberOfItem("SheetRope"), inv:getNumberOfItem("Rope"))
+    if ropes < 1 then return false end
+    local canNail = inv:containsTypeRecurse("Nails") and inv:getFirstTagEvalRecurse(ItemTag.HAMMER, function(i) return not i:isBroken() end) ~= nil
+    local runSpeed = ctl.model:playerSpeed("run")
+    local best, bestMargin
+    for _, e in ipairs(Tactics.entries(ctl, player, t)) do
+        local w = e.obj
+        -- A rope goes only on an open or broken window; a closed, unlocked one is opened first.
+        local usable = instanceof(w, "IsoWindow") and not w:isBarricaded() and not w:haveSheetRope()
+            and (w:IsOpen() or w:isSmashed() or (not w:isLocked() and not w:isPermaLocked()))
+        local need = usable and IsoWindow.countAddSheetRope(w:getSquare(), w:getNorth()) or 0
+        if usable and need > 0 and need <= ropes
+            and (canNail or w:getSprite():getProperties():has("TieSheetRope")) then
+            local walk = Planner.dist(me.x, me.y, e.x, e.y) / runSpeed
+            -- Tying takes about a second, the climb down a few more.
+            local margin = arrival(s, e.x, e.y) - walk - 1.5
+            if margin > 2 and walk < 5 and (not bestMargin or margin > bestMargin) then best, bestMargin = e, margin end
+        end
+    end
+    if not best then return false end
+    ctl.tie = { entry = best, started = t }
+    ctl.tactic = "climb"
+    Motor.goTo(ctl.motor, player, best.x, best.y, me.z, t, 0.6)
+    ctl.moving = true
+    log(string.format("tying an escape rope (margin %.1fs)", bestMargin))
+    return true
+end
+
+function Tactics.tieStep(ctl, player, snap, s, t)
+    local tie = ctl.tie
+    if not tie then return false end
+    local me = snap.me
+    if t - tie.started > 12 or s.nearest < 1.2 then
+        ctl.tie = nil
+        Motor.cancelAction(ctl.motor, player)
+        log("rope tying abandoned")
+        return false
+    end
+    local w = tie.entry.obj
+    if w.haveSheetRope and w:haveSheetRope() then
+        ctl.tie = nil
+        ctl.climbsT = -1e9
+        return Tactics.climbEscape(ctl, player, snap, s, t, true)
+    end
+    if Motor.actionBusy(ctl.motor, player) then return true end
+    if Planner.dist(me.x, me.y, tie.entry.x, tie.entry.y) < 1.0 and not tie.queued then
+        Motor.stop(ctl.motor, player)
+        ctl.moving = false
+        local inv = player:getInventory()
+        if not w:IsOpen() and not w:isSmashed() then
+            local open = ISOpenCloseWindow:new(player, w)
+            open.zedwatch = true
+            ISTimedActionQueue.add(open)
+        end
+        local need = IsoWindow.countAddSheetRope(w:getSquare(), w:getNorth())
+        Motor.queue(ctl.motor, player, ISAddSheetRope:new(player, w, inv:getNumberOfItem("SheetRope") >= need), "tie")
+        tie.queued = true
+    elseif ctl.motor.status ~= "working" and not tie.queued then
+        Motor.goTo(ctl.motor, player, tie.entry.x, tie.entry.y, me.z, t, 0.6)
+        ctl.moving = true
+    end
+    return true
+end
+
 -- Shelter ----------------------------------------------------------------------------------
 
 local function breached(s)
@@ -536,6 +716,11 @@ function Tactics.decide(ctl, player, snap, s, t)
         stopMoving(ctl, player)
         return
     end
+    -- On a rope or ladder: the engine's climb state owns the survivor until it ends.
+    if snap.me.climbing then
+        ctl.tactic = "climb"
+        return
+    end
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
         if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat")
@@ -545,11 +730,16 @@ function Tactics.decide(ctl, player, snap, s, t)
         elseif ctl.window then
             Tactics.windowStep(ctl, player, snap, s, t)
             return
+        elseif ctl.climb then
+            Tactics.climbStep(ctl, player, snap, s, t)
+            return
         else
             return
         end
     end
     if ctl.window and Tactics.windowStep(ctl, player, snap, s, t) then return end
+    if ctl.climb and Tactics.climbStep(ctl, player, snap, s, t) then return end
+    if ctl.tie and Tactics.tieStep(ctl, player, snap, s, t) then return end
     -- Lighten the load whenever there is time: nobody pursuing, or contact far enough away
     -- and no ring forming (a closing ring needs the time for getting out).
     if s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3 then
@@ -588,6 +778,10 @@ function Tactics.decide(ctl, player, snap, s, t)
             if best then
                 local trapped = best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75
                 if trapped then ctl.trappedT = t end
+                -- A rope or ladder out of reach ends the chase outright: take it whenever a
+                -- crowd is after us or the ground routes are contested.
+                if (trapped or #s.engaged >= 3) and ctl.opts.climb and Tactics.climbEscape(ctl, player, snap, s, t, trapped) then return end
+                if (trapped or #s.engaged >= 3) and ctl.opts.climb and Tactics.tieRope(ctl, player, snap, s, t) then return end
                 if trapped and ctl.opts.windows and Tactics.windowEscape(ctl, player, snap, s, t) then return end
                 go(ctl, player, best, t)
             end

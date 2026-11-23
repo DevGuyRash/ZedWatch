@@ -82,7 +82,7 @@ end
 -- Items for the survivor: inventories are server-authoritative, so lab items are created
 -- here and replicated; equipping then works through vanilla timed actions on the client.
 Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
-    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage" }
+    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage", "Base.SheetRope", "Base.Rope" }
 
 function Lab.give(fullType, count, condition)
     local p = Lab.player()
@@ -123,6 +123,33 @@ local commands = {}
 function commands.give(a) return Lab.give(a[1], tonumber(a[2] or 1), tonumber(a[3])) end
 
 function commands.strip() return Lab.strip() end
+
+local function windowAt(x, y, z)
+    local sq = getCell():getGridSquare(x, y, z)
+    if not sq then return nil end
+    for i = 0, sq:getObjects():size() - 1 do
+        local o = sq:getObjects():get(i)
+        if instanceof(o, "IsoWindow") then return o end
+    end
+end
+
+-- rope <x> <y> <z>: open the window there and hang a sheet rope from it (a window must be
+-- open or broken to take a rope).
+function commands.rope(a)
+    local w = windowAt(tonumber(a[1]), tonumber(a[2]), tonumber(a[3]))
+    if not w then return "no window" end
+    if w:haveSheetRope() then return "already" end
+    if not w:IsOpen() and not w:isSmashed() then w:ToggleWindow(Lab.player()) end
+    return "added=" .. tostring(w:addSheetRope(Lab.player(), "SheetRope"))
+end
+
+-- unrope <x> <y> <z>: take a rope down again (the window stays open).
+function commands.unrope(a)
+    local w = windowAt(tonumber(a[1]), tonumber(a[2]), tonumber(a[3]))
+    if not w then return "no window" end
+    if not w:haveSheetRope() then return "none" end
+    return "removed=" .. tostring(w:removeSheetRope(Lab.player()))
+end
 
 -- A bleeding cut on the left forearm (body damage is server-authoritative).
 function commands.wound()

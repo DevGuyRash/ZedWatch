@@ -28,7 +28,7 @@ function Controller.new(player)
         lastThinkT = 0, lastPlanT = -1e9, entriesT = -1e9, entries = {},
         lastInputT = t, lastAttackT = -1e9, moveSince = nil, aimSince = nil,
         moving = false, assist = false, advice = nil, closed = {}, badGoals = {},
-        badWindows = {}, badDoors = {}, fight = Fight.newState(),
+        badWindows = {}, badDoors = {}, badClimbs = {}, fight = Fight.newState(),
     }
 end
 
@@ -42,6 +42,7 @@ Controller.log = log
 -- Per-engagement state that must never leak into the next engagement.
 local function clearTransient(ctl)
     ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
+    ctl.climb, ctl.tie = nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.trappedT = nil, nil
@@ -140,6 +141,17 @@ end
 local function think(ctl, player, t)
     ctl.opts = Options.values()
     local snap = Sense.snapshot(player, ctl)
+    -- In a refuge reached by rope or ladder, zombies on other floors are not coming (they
+    -- cannot climb); one that reaches our floor some other way ends the refuge.
+    local refuge = ctl.refuge
+    if refuge and snap.me.z ~= refuge.z then ctl.refuge, refuge = nil, nil end
+    if refuge then
+        local kept = {}
+        for _, z in ipairs(snap.zeds) do
+            if z.z == snap.me.z then kept[#kept + 1] = z end
+        end
+        snap.zeds = kept
+    end
     local s = Threat.assess(snap, ctl.model, ctl.memory)
     ctl.snap, ctl.summary = snap, s
     -- Zombies the steering bends around (standing ones close by).
