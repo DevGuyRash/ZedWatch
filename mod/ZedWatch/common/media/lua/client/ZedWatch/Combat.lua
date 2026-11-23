@@ -211,7 +211,7 @@ function Combat.winnable(s, me, prof, level, learned)
     -- out (we walk faster than they do), so against them half the time is enough. Fast ones
     -- keep pace with a step back: the first kill starts only when the first one arrives,
     -- and the gaps behind it are what they are.
-    local first = Combat.reachTime(me, near[1])
+    local first = near[1] and Combat.reachTime(me, near[1]) or 0
     for k, z in ipairs(near) do
         if k > 1 then
             local need = (z.speed or 1) < Combat.KITE_SPEED and (k - 1) * kill * 0.5

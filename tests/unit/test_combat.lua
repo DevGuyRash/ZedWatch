@@ -293,3 +293,10 @@ T.case("a fast pair far enough apart is still a fight", function()
     local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
     T.truthy((Combat.viable(summary({ zed(2.7, 0, fast), zed(6, 0, fast) }), me, axe, Combat.WINNABLE, false)), "viable")
 end)
+
+T.case("pursuers all beyond the queue radius do not break the fight test", function()
+    -- 30 tiles > the 25-tile queue radius: nothing to queue, and no error.
+    local s = summary({ zed(30, 0, { class = Model.FAST, speed = 1.3 }) })
+    local ok = pcall(Combat.viable, s, me, axe, Combat.WINNABLE, false)
+    T.truthy(ok, "no error")
+end)
