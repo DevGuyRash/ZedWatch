@@ -815,7 +815,10 @@ function Tactics.decide(ctl, player, snap, s, t)
             if not z.down and z.dist < 8 then crowd = crowd + 1 end
         end
     end
-    if s.level >= Threat.THREAT and crowd >= 3 and ctl.opts.climb
+    -- Without a weapon, a fight is slow and risky even against one: a safe climb wins.
+    local unarmed = Sense.weaponProfile(player, player:getPrimaryHandItem()).unarmed
+    local worthIt = crowd >= 3 or (unarmed and crowd >= 1 and s.level >= Threat.DANGER)
+    if s.level >= Threat.THREAT and worthIt and ctl.opts.climb
         and (Tactics.climbEscape(ctl, player, snap, s, t, false) or Tactics.tieRope(ctl, player, snap, s, t)) then
         return
     end
