@@ -81,6 +81,12 @@ pub mod place {
     pub const ROPE_GROUND: (f32, f32) = (10744.5, 10592.5);
     pub const ROPE_UPSTAIRS: (f32, f32) = (10749.5, 10592.5);
     pub const ROPE_UPSTAIRS_BY_WINDOW: (f32, f32) = (10748.5, 10592.5);
+    /// Straight roads found with the lab's road survey (fixture terrain probe):
+    /// east-west with fences on both sides; north-south with open ground on both sides;
+    /// north-south through woods on both sides.
+    pub const ROAD_FENCED: (f32, f32) = (10891.5, 10091.5);
+    pub const ROAD_OPEN: (f32, f32) = (10815.5, 9900.5);
+    pub const ROAD_FOREST: (f32, f32) = (10521.5, 9712.5);
     /// Beside a railroad car with a ladder at (10718, 10544): its roof is out of reach.
     pub const LADDER: (f32, f32) = (10716.5, 10546.5);
 }
@@ -221,6 +227,40 @@ fn waves(first: f32, every: f32, n: u32, dist: f32, count: u32) -> Vec<(f32, Spa
     out
 }
 
+/// A horde building up on a road: groups up-road and down-road and in the fields on both
+/// sides to begin with, then ever larger waves from up-road, down-road and both sides,
+/// mostly shamblers with fast shamblers, crawlers and the odd sprinter mixed in.
+/// `along_x`: the road runs east-west (along x) rather than north-south.
+fn road_horde(along_x: bool) -> (Vec<Spawn>, Vec<(f32, Spawn)>) {
+    // (along the road, across it) -> (dx, dy)
+    let at = |along: f32, across: f32| if along_x { (along, across) } else { (across, along) };
+    let place = |along: f32, across: f32, n: u32, speed: &'static str, spread: f32| {
+        let (dx, dy) = at(along, across);
+        s(dx, dy, n, speed, spread)
+    };
+    let start = vec![
+        place(18.0, 0.0, 4, "shambler", 2.0), place(-18.0, 0.0, 4, "shambler", 2.0),
+        place(4.0, 12.0, 2, "shambler", 2.0), place(-4.0, -12.0, 2, "fast", 2.0),
+        place(9.0, -6.0, 1, "crawler", 0.0),
+    ];
+    let mut waves = Vec::new();
+    for k in 0..11u32 {
+        let t = 15.0 + 20.0 * k as f32;
+        let n = 3 + k / 2;
+        let (along, across) = match k % 4 {
+            0 => (22.0, 0.0),
+            1 => (-22.0, 0.0),
+            2 => (3.0, 16.0),
+            _ => (-3.0, -16.0),
+        };
+        let speed = if k % 3 == 2 { "fast" } else { "shambler" };
+        waves.push((t, place(along, across, n, speed, 3.0)));
+        if k % 4 == 1 { waves.push((t, place(-along * 0.4, 8.0, 1, "crawler", 1.0))); }
+        if k == 5 || k == 9 { waves.push((t, place(-along * 1.2, 0.0, 1, "sprinter", 0.0))); }
+    }
+    (start, waves)
+}
+
 /// Fighting back: winnable fights must be won, and sustained pressure from every side must
 /// be survived for minutes, killing what can be killed safely.
 fn fights() -> Vec<Scenario> {
@@ -290,6 +330,19 @@ fn fights() -> Vec<Scenario> {
             vec![s(13.0, 0.0, 10, "shambler", 4.0), s(-12.0, 2.0, 10, "shambler", 4.0), s(0.0, 14.0, 6, "fast", 3.0),
                 s(3.0, -24.0, 2, "sprinter", 2.0), s(5.0, 4.0, 1, "crawler", 0.0), s(-5.0, -4.0, 1, "crawler", 0.0),
                 s(-4.0, 5.0, 1, "crawler", 0.0)], None, 0),
+    ]);
+    // Roads: a horde builds up from up-road, down-road and both sides for four minutes.
+    let road = |name, summary, at, along_x: bool| {
+        let (start, waves) = road_horde(along_x);
+        let mut sc = fight(name, summary, at, start, Some("Base.Axe"), 0, 240);
+        sc.waves = waves;
+        sc.items.push(("Base.Bandage", 3, "carry"));
+        sc
+    };
+    list.extend([
+        road("road-fenced", "On a road fenced on both sides as a horde builds up from up-road, down-road and every side", ROAD_FENCED, true),
+        road("road-open", "On a road through open fields as a horde builds up from up-road, down-road and every side", ROAD_OPEN, false),
+        road("road-forest", "On a road through woods as a horde builds up from up-road, down-road and every side", ROAD_FOREST, false),
     ]);
     let mut clear = fight("clear-lone-idle", "Clear the area: walk up to an unaware lone shambler and kill it", FIELD,
         vec![s(10.0, 3.0, 1, "shambler", 0.0)], Some("Base.Axe"), 1, 70);
