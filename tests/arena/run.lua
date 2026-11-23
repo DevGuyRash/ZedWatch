@@ -156,10 +156,11 @@ for _, sc in ipairs(scenarios) do
 end
 -- The hunted rounds: open targets until survived; once recorded as survived, a lost one fails.
 if ratchet and #hunted > 0 then
-    local kept, now = 0, {}
+    local kept, played, now = 0, 0, {}
     for _, h in ipairs(hunted) do
         local sc = byName(h.scenario)
         if sc and (not filter or filter == "" or sc.name:find(filter, 1, true)) then
+            played = played + 1
             local res = Arena.run(Arena.variant(sc, h.round))
             Arena.checkShared(shared, Arena.sharedState(), sc.name .. " hunted round " .. h.round)
             if res.survived then kept = kept + 1 end
@@ -167,7 +168,7 @@ if ratchet and #hunted > 0 then
             if not res.survived and h.survived then failed[#failed + 1] = string.format("%s (hunted round %d, recorded survived)", h.scenario, h.round) end
         end
     end
-    print(string.format("ARENA hunted rounds: %d/%d survived", kept, #hunted))
+    print(string.format("ARENA hunted rounds: %d/%d survived", kept, played))
     if #now > 0 then above[#above + 1] = "hunted rounds now survived (mark them in tests/arena/hunted.lua): " .. table.concat(now, ", ") end
 end
 print(string.format("ARENA %d/%d survived", survivedTotal, total))
