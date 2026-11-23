@@ -315,11 +315,20 @@ function Tactics.climbStep(ctl, player, snap, s, t)
         -- The last few steps go through vanilla's own walk-to (as the context menu does): it
         -- gets onto squares that steering against an object's collision cannot.
         local target = getCell():getGridSquare(math.floor(c.opt.x), math.floor(c.opt.y), c.opt.z)
-        if target and (gap < 2.5 or (ctl.motor.status == "failed" and gap < 4.5)) then
+        local onIt = target ~= nil and player:getCurrentSquare() == target
+        -- A clear straight line is steered (the path finder can fail toward a window's square,
+        -- and a failed vanilla walk empties the queue, climb included).
+        local steerable = target and not onIt and gap < 2.5 and Motor.lineClear(me.x, me.y, c.opt.x, c.opt.y, me.z)
+        if steerable then
+            if ctl.motor.status ~= "working" or ctl.motor.mode ~= "steer" then
+                Motor.goTo(ctl.motor, player, c.opt.x, c.opt.y, c.opt.z, t, 0.3)
+            end
+            ctl.moving = true
+        elseif target and (onIt or gap < 2.5 or (ctl.motor.status == "failed" and gap < 4.5)) then
             Motor.stop(ctl.motor, player)
             ctl.moving = false
             ctl.fight.waitFor = nil
-            if player:getCurrentSquare() ~= target then
+            if not onIt then
                 local walk = ISWalkToTimedAction:new(player, target)
                 walk.zedwatch = true
                 ISTimedActionQueue.add(walk)
