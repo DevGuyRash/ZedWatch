@@ -58,7 +58,7 @@ local assist = tick("assist", "Threat warnings while you play", true,
 local hud = tick("hud", "Show the ZedWatch status line", true, "A short status line at the top of the screen.")
 local allowSprint = tick("allowSprint", "Allow sprinting", true,
     "ZedWatch sprints only when walking or jogging cannot keep a safe gap.")
-local minSprint = slider("minSprintEndurance", "Keep this much endurance before sprinting (%)", 0, 80, 5, 25,
+local minSprint = slider("minSprintEndurance", "Keep this much endurance before sprinting (percent)", 0, 80, 5, 25,
     "Below this, ZedWatch sprints only when jogging would let a zombie reach you within two seconds.")
 local allowSneak = tick("allowSneak", "Sneak when unseen", true,
     "Sneak past zombies that have not noticed you, when no pursuer is close enough for the slower pace to matter.")
