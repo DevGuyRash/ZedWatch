@@ -277,3 +277,19 @@ T.case("a winnable fight takes on at most five", function()
     T.eq(ok, false, "viable")
     T.truthy(why:find("too many"), why)
 end)
+
+T.case("a fast zombie on the heels of the first arrives mid-kill: no fight", function()
+    -- Kill = 3 swings * 0.95 = 2.85 s. The first, at 2.7 tiles, lunges: (2.7 - 1.05) / 2.5
+    -- = 0.66 s. The second walks at 1.3: (4.5 - 1.05) / 1.3 = 2.65 s, before the first kill
+    -- is done at 0.66 + 2.85 * 0.85 = 3.08 s (fast zombies keep pace with a step back).
+    -- The third, (9 - 1.05) / 1.3 = 6.1 s, would be in time.
+    local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
+    local s = summary({ zed(2.7, 0, fast), zed(4.5, 0, fast), zed(9, 0, fast) })
+    T.eq((Combat.viable(s, me, axe, Combat.WINNABLE, false)), false, "viable")
+end)
+
+T.case("a fast pair far enough apart is still a fight", function()
+    -- First 0.66 s as above; second (6 - 1.05) / 1.3 = 3.81 s >= 3.08 s.
+    local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
+    T.truthy((Combat.viable(summary({ zed(2.7, 0, fast), zed(6, 0, fast) }), me, axe, Combat.WINNABLE, false)), "viable")
+end)

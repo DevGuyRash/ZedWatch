@@ -54,6 +54,7 @@ Combat.MIN_FIGHT_ENDURANCE = 0.3
 Combat.QUEUE_RADIUS = 25        -- pursuers this close count in the "can we win" queue test
 Combat.JOIN_RADIUS = 8          -- idle zombies this close join a fight in moments
 Combat.MAX_FIGHT, Combat.MAX_FIGHT_CLEAR = 5, 7   -- most zombies a winnable fight takes on
+Combat.KITE_SPEED = 1.2         -- zombies slower than this (tiles/s) can be spaced out by kiting
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1).
 function Combat.damageFactor(endurance)
@@ -206,12 +207,18 @@ function Combat.winnable(s, me, prof, level, learned)
         return false, "not enough endurance for " .. #near
     end
     table.sort(near, function(a, b) return Combat.reachTime(me, a) < Combat.reachTime(me, b) end)
-    -- The k-th arrival must not come before k-1 kills are done (a little slack for kiting,
-    -- which spaces a crowd out; more when the crowd is slow).
+    -- The k-th arrival must not come before k-1 kills are done. Kiting spaces slow zombies
+    -- out (we walk faster than they do), so against them half the time is enough. Fast ones
+    -- keep pace with a step back: the first kill starts only when the first one arrives,
+    -- and the gaps behind it are what they are.
+    local first = Combat.reachTime(me, near[1])
     for k, z in ipairs(near) do
-        local slack = (z.speed or 1) < 1.2 and 0.5 or 0.85
-        if k > 1 and Combat.reachTime(me, z) < (k - 1) * kill * slack then
-            return false, string.format("%d arrive faster than %.1fs per kill", #near, kill)
+        if k > 1 then
+            local need = (z.speed or 1) < Combat.KITE_SPEED and (k - 1) * kill * 0.5
+                or first + (k - 1) * kill * 0.85
+            if Combat.reachTime(me, z) < need then
+                return false, string.format("%d arrive faster than %.1fs per kill", #near, kill)
+            end
         end
     end
     if (s.enclosure or 0) > 0.6 and #near > 2 then return false, "surrounded" end
