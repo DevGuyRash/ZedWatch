@@ -330,6 +330,38 @@ function Tactics.climbStep(ctl, player, snap, s, t)
     return c ~= nil and ctl.climb ~= nil
 end
 
+-- Windows of our building on our floor, with the square to stand on inside. Building
+-- entries pair each window with the square outside it, which on an upper floor is open air
+-- and often does not exist, so upper windows are found from the window objects themselves.
+function Tactics.upperWindows(player, me, radius)
+    local out, seen = {}, {}
+    local cell = getCell()
+    local px, py = math.floor(me.x), math.floor(me.y)
+    for dy = -radius, radius do
+        for dx = -radius, radius do
+            local sq = cell:getGridSquare(px + dx, py + dy, me.z)
+            if sq then
+                local objects = sq:getObjects()
+                for i = 0, objects:size() - 1 do
+                    local w = objects:get(i)
+                    if instanceof(w, "IsoWindow") and not seen[w] then
+                        seen[w] = true
+                        -- The window lies on the north or west edge of its square.
+                        local other = w:getNorth() and cell:getGridSquare(sq:getX(), sq:getY() - 1, me.z)
+                            or cell:getGridSquare(sq:getX() - 1, sq:getY(), me.z)
+                        local inside = sq
+                        if not (sq:getBuilding() and sq:getBuilding() == me.building) then inside = other end
+                        if inside and inside:getBuilding() == me.building and inside:isFree(false) then
+                            out[#out + 1] = { kind = "window", obj = w, x = inside:getX() + 0.5, y = inside:getY() + 0.5, z = me.z }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- On an upper floor with pursuers inside: tie our own sheet rope (or rope) to a window and
 -- climb down, the vanilla way (ISAddSheetRope). Needs enough rope, and nails and a hammer
 -- unless the window has somewhere to tie it.
@@ -343,7 +375,7 @@ function Tactics.tieRope(ctl, player, snap, s, t)
     local canNail = inv:containsTypeRecurse("Nails") and inv:getFirstTagEvalRecurse(ItemTag.HAMMER, function(i) return not i:isBroken() end) ~= nil
     local runSpeed = ctl.model:playerSpeed("run")
     local best, bestMargin
-    for _, e in ipairs(Tactics.entries(ctl, player, t)) do
+    for _, e in ipairs(Tactics.upperWindows(player, me, 6)) do
         local w = e.obj
         -- A rope goes only on an open or broken window; a closed, unlocked one is opened first.
         local usable = instanceof(w, "IsoWindow") and not w:isBarricaded() and not w:haveSheetRope()
@@ -751,6 +783,11 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- Fight when the fight can be won, or when there is no way out.
     -- Sheltering behind closed doors beats fighting in the open; once a zombie is inside or
     -- at the window, it is fought where it comes in.
+    -- A climb out of reach beats any fight against a crowd.
+    if s.level >= Threat.THREAT and #s.engaged >= 3 and ctl.opts.climb
+        and (Tactics.climbEscape(ctl, player, snap, s, t, false) or Tactics.tieRope(ctl, player, snap, s, t)) then
+        return
+    end
     if s.level >= Threat.THREAT or Fight.downedNear(s) then
         local cornered = (s.coverage or 0) > 0.75 or (ctl.trappedT or -1e9) > t - 2
         local sheltered = Tactics.shelterViable(ctl, player, snap, s, t)
