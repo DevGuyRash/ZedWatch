@@ -7,8 +7,9 @@
 -- Zombie bites, standing and crawling: the start, success and fail clips and their
 -- speeds, when the bite lands in the success clip, and how long a zombie must have
 -- seen its target before it starts one. The engine's combat configuration
--- (CombatConfigKey): each key's default as the game ships it. The float constants
--- the engine formulas Rules mirrors load, in bytecode order.
+-- (CombatConfigKey): each key's default as the game ships it. Bare hands' reach and
+-- cone (the shove's, from its item script). The float constants the engine
+-- formulas Rules mirrors load, in bytecode order.
 return {
     attacks = {
         ["2handed"] = { clip = 1, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 1, speed = "combat", hit = 0.25, delay = 12 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 12 } },
@@ -90,6 +91,7 @@ return {
         ENDURANCE_LOSS_FINAL_MULTIPLIER = 0.04,
         BALLISTICS_CONTROLLER_DISTANCE_THRESHOLD = 2.75,
     },
+    bareHands = { range = 1.1, angle = 0.5, hits = 3 },
     formulas = {
         ["IsoGameCharacter.calculateCombatSpeed"] = { 0.8, 0.77, 0.07, 0.07, 0.03, 0.02, 0.95, 1.1, 1.2, 1.6, 0.8, 1.2 },
     },

@@ -202,7 +202,8 @@ end
 function Sense.unarmed(player)
     if not Sense.bareHands then Sense.bareHands = instanceItem("Base.BareHands") end
     if Sense.bareHands then return profileOf(player, Sense.bareHands, "hands", true) end
-    return { name = "hands", unarmed = true, range = 1.1, minRange = 0, damage = 0, hits = 1, endurance = 0.006, angle = 0.5 }
+    local hands = Rules.facts.bareHands
+    return { name = "hands", unarmed = true, range = hands.range, minRange = 0, damage = 0, hits = 1, endurance = 0.006, angle = hands.angle }
 end
 
 function Sense.weaponProfile(player, item)

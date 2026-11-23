@@ -74,7 +74,7 @@ Rules.engine = {
     -- works out the hit list again at the collision (CombatManager.attackCollisionCheck), within
     -- BareHands' MaxRange 1.1 (0.2 more on a zombie lunging at us; isMeleeAttackRange). The
     -- reach measured at the collision is a profile value (shoveReach).
-    shoveCone = 0.5,         -- the shove's MinAngle 0.5 (60 degrees)
+    shoveCone = Facts.bareHands.angle,  -- the shove's cone: bare hands' MinAngle (0.5, 60 degrees)
     shoveTooClose = 0.35,    -- a zombie this close is missed (measured: 0.3 tiles missed)
     bodyGap = 0.3,           -- zombies close in this near, centre to centre (measured: bites started at 0.32)
     stompReach = 0.6, stompTime = 0.96, stompHit = 0.32, stompDamage = 0.25,
@@ -173,6 +173,9 @@ Rules.measured = Measured
 Rules.profiles.doom.combatRoll = SPEED.rollLow
 Rules.profiles.normal.combatRoll = (SPEED.rollLow + SPEED.rollHigh) / 2
 Rules.profiles.happy.combatRoll = SPEED.rollHigh
+-- At best a shove reaches as far as bare hands' own MaxRange (the engine's reach, before its
+-- bonus against a lunging zombie); doom and normal keep the reach measured at the collision.
+Rules.profiles.happy.shoveReach = Facts.bareHands.range
 
 local merged = {}
 

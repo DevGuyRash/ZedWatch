@@ -241,8 +241,9 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
          -- Zombie bites, standing and crawling: the start, success and fail clips and their\n\
          -- speeds, when the bite lands in the success clip, and how long a zombie must have\n\
          -- seen its target before it starts one. The engine's combat configuration\n\
-         -- (CombatConfigKey): each key's default as the game ships it. The float constants\n\
-         -- the engine formulas Rules mirrors load, in bytecode order.\n\
+         -- (CombatConfigKey): each key's default as the game ships it. Bare hands' reach and\n\
+         -- cone (the shove's, from its item script). The float constants the engine\n\
+         -- formulas Rules mirrors load, in bytecode order.\n\
          return {\n    attacks = {\n",
     );
     for (ty, prefix) in TYPES {
@@ -333,9 +334,14 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     if keys == 0 {
         bail!("the facts probe listed no combat configuration");
     }
+    // Bare hands, the engine's shove: its reach and cone (BareHands' item script).
+    let items = weapon_items(media)?;
+    let hands = items.iter().find(|w| w.name == "BareHands").context("no BareHands item script")?;
+    let value = |k: &str| hands.fields.get(k).and_then(|v| v.parse::<f64>().ok()).with_context(|| format!("BareHands has no {k}"));
+    writeln!(out, "    }},\n    bareHands = {{ range = {}, angle = {}, hits = {} }},", num(value("MaxRange")?), num(value("MinAngle")?), num(value("MaxHitcount")?))?;
+    out.push_str("    formulas = {\n");
     // The float constants of the engine formulas Rules mirrors, in bytecode order. Rules reads
     // them by position, so a formula whose shape changed must be re-read by hand first.
-    out.push_str("    },\n    formulas = {\n");
     for line in probe.lines() {
         let mut f = line.split_whitespace();
         if f.next() != Some("formula") {
@@ -405,7 +411,8 @@ fn weapon_type(w: &Weapon) -> &'static str {
 }
 
 /// The arena's `weapons.lua`: every melee weapon in the game's item scripts.
-fn weapons(media: &Path) -> Result<String> {
+/// Every weapon item the game's scripts define, parsed.
+fn weapon_items(media: &Path) -> Result<Vec<Weapon>> {
     let mut files = Vec::new();
     let mut stack = vec![media.join("scripts")];
     while let Some(dir) = stack.pop() {
@@ -419,20 +426,25 @@ fn weapons(media: &Path) -> Result<String> {
         }
     }
     files.sort();
-    let mut list = Vec::new();
+    let mut items = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         if !text.contains("base:weapon") {
             continue;
         }
-        for w in parse_items(&text) {
-            let is_weapon = w.fields.get("ItemType").is_some_and(|t| t == "base:weapon");
-            let ranged = w.fields.get("Ranged").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-            let damage = w.fields.get("MaxDamage").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-            let ty = weapon_type(&w);
-            if is_weapon && !ranged && damage > 0.0 && ty != "throwing" && w.fields.contains_key("MaxRange") {
-                list.push((w, ty));
-            }
+        items.extend(parse_items(&text).into_iter().filter(|w| w.fields.get("ItemType").is_some_and(|t| t == "base:weapon")));
+    }
+    Ok(items)
+}
+
+fn weapons(media: &Path) -> Result<String> {
+    let mut list = Vec::new();
+    for w in weapon_items(media)? {
+        let ranged = w.fields.get("Ranged").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let damage = w.fields.get("MaxDamage").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let ty = weapon_type(&w);
+        if !ranged && damage > 0.0 && ty != "throwing" && w.fields.contains_key("MaxRange") {
+            list.push((w, ty));
         }
     }
     list.sort_by(|a, b| a.0.name.cmp(&b.0.name));
