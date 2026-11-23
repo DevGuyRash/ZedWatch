@@ -121,9 +121,10 @@ function Lab.profileSummary(p, weapon)
         local Rules = require "ZedWatch/Rules"
         local prof = Sense.weaponProfile(p, weapon)
         local c = Sense.character(p, (not prof.unarmed) and weapon or nil)
-        return string.format(" dmg=%.3f mods=%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f", prof.damage or 0,
-            (not prof.unarmed) and Sense.damageMods(p, weapon) or 1, prof.swing or 0, Rules.combatSpeed(c, Rules.doom),
-            c.thermo or 1, p:calculateCombatSpeed())
+        local cfg = Sense.damageRules()
+        return string.format(" dmg=%.3f mods=%.3f cfg=%.3f/%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f", prof.damage or 0,
+            (not prof.unarmed) and Sense.damageMods(p, weapon) or 1, cfg.damageBase, cfg.damageLevel, prof.swing or 0,
+            Rules.combatSpeed(c, Rules.doom), c.thermo or 1, p:calculateCombatSpeed())
     end)
     return ok and text or (" profile=" .. tostring(text))
 end

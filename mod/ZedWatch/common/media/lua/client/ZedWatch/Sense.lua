@@ -173,6 +173,18 @@ function Sense.combatSpeedCheck(player, c)
     return live, Rules.combatSpeed(c, Rules.doom, Rules.speed.rollLow), Rules.combatSpeed(c, Rules.doom, Rules.speed.rollHigh)
 end
 
+-- The doom rules with the damage factors of the combat configuration the running game has
+-- (getCombatConfig: a server or mod may change it), or the shipped defaults (GameFacts.combat,
+-- already in Rules) when the game does not answer.
+function Sense.damageRules()
+    local ok, base, increment = pcall(function()
+        local cfg = getCombatConfig()
+        return cfg:get(CombatConfigKey.BASE_WEAPON_DAMAGE_MULTIPLIER), cfg:get(CombatConfigKey.WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT)
+    end)
+    if not ok or type(base) ~= "number" or type(increment) ~= "number" then return Rules.doom end
+    return setmetatable({ damageBase = base, damageLevel = increment }, { __index = Rules.doom })
+end
+
 -- The engine's damage multipliers for this survivor and weapon (CombatManager.getDamage
 -- multiplies the roll by both), 1 when the engine does not answer.
 function Sense.damageMods(player, item)
@@ -197,10 +209,11 @@ local function profileOf(player, item, name, unarmed)
         weaponType = (not unarmed) and Sense.weaponType(item) or nil,
         range = item:getMaxRange(player) * (item:getRangeMod(player) or 1), minRange = unarmed and 0 or item:getMinRange(),
         baseSpeed = speed, twoHanded = item:isTwoHandWeapon(), axe = item:isOfWeaponCategory(WeaponCategory.AXE),
-        -- Its blow's damage: the mean roll at the weapon level (Rules.damage), times the engine's
+        -- Its blow's damage: the mean roll at the weapon level (Rules.damage, with the running
+        -- game's combat configuration), times the engine's
         -- own multipliers for this survivor, read live: the weapon skill's (HandWeapon.getDamageMod)
         -- and Strength's (IsoGameCharacter.getHittingMod).
-        level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level) * Sense.damageMods(player, item),
+        level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level, Sense.damageRules()) * Sense.damageMods(player, item),
         hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
         -- A blow hits zombies within this dot of the facing (MinAngle: 0.72 is about 44 degrees).
         angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
