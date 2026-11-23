@@ -66,6 +66,8 @@ end
 
 local function go(ctl, player, goal, t)
     ctl.goal = goal
+    -- The way out, for close combat while escaping (Fight.routeGoal).
+    ctl.routeGoal, ctl.routeGoalT, ctl.routeGait = goal, t, ctl.gait
     ctl.planWhy = goal.why
     Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t)
     ctl.moving = true

@@ -111,7 +111,23 @@ end
 -- attack button handler does not check these itself (vanilla input code does).
 function Sense.canStrike(player)
     return not Sense.attacking(player) and not player:isAttackStarted() and player:getMeleeDelay() <= 0
-        and not player:isSitOnGround()
+        and not player:isSitOnGround() and Sense.recoilLeft(player) == nil
+end
+
+-- Seconds a recoil still keeps the survivor from acting, or nil when there is none. The
+-- engine ignores attacks during them (measured in the lab: a bite's hit reaction lasts
+-- 1.5-2.9 s, a bump about 0.5 s, getting up after a fall about 1.1 s).
+Sense.RECOIL = { PlayerHitReactionState = 1.5, BumpedState = 0.5, PlayerGetUpState = 1.1, PlayerFallDownState = 1.6,
+    PlayerKnockedDown = 2.5 }
+function Sense.recoilLeft(player)
+    local name = stateName(player)
+    local base = Sense.RECOIL[name]
+    if not base then return nil end
+    local t = now()
+    if Sense.recoilName ~= name or Sense.recoilPlayer ~= player then
+        Sense.recoilName, Sense.recoilPlayer, Sense.recoilT = name, player, t
+    end
+    return math.max(0.1, base - (t - Sense.recoilT))
 end
 
 -- On the floor after a fall, a failed vault or a knock-down: nothing can be done until the
@@ -125,8 +141,10 @@ end
 
 -- Fighting profile of a held item (see Combat). Anything that is not a melee weapon in
 -- working order counts as bare hands: the survivor shoves and stomps.
+-- The game's BareHands weapon: MaxRange 1.1, a 0.5-dot (60 degree) cone; its shove pushes
+-- the nearest zombie in reach.
 Sense.UNARMED = { name = "hands", unarmed = true, range = 1.1, minRange = 0, swing = 0.65, damage = 0,
-    hits = 1, endurance = 0.006 }
+    hits = 1, endurance = 0.006, angle = 0.5 }
 
 function Sense.weaponProfile(player, item)
     if not item or not instanceof(item, "HandWeapon") or item:isRanged() or item:isBroken()
@@ -142,6 +160,8 @@ function Sense.weaponProfile(player, item)
         swing = 0.95 / speed,
         damage = (item:getMinDamage() + item:getMaxDamage()) / 2 * 0.3,
         hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
+        -- A blow hits zombies within this dot of the facing (MinAngle: 0.72 is about 44 degrees).
+        angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
         condition = item:getCondition(), conditionMax = item:getConditionMax(),
         twoHanded = item:isTwoHandWeapon(),
     }
@@ -209,6 +229,8 @@ function Sense.snapshot(player, ctl)
         strength = player:getPerkLevel(Perks.Strength),
         sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,
+        -- Facing: a bite from within about 45 degrees of it does nothing while we swing or shove.
+        fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(),
         building = player:getCurrentBuilding(),
     }
     local prev = ctl.prevZeds or {}
@@ -227,11 +249,17 @@ function Sense.snapshot(player, ctl)
                 crawling = z:isCrawling() }
             -- On a multiplayer client the lunge state is "LungeNetworkState".
             local state = z:getCurrentStateName() or ""
+            entry.state = state
             entry.climbing = state:find("Climb", 1, true) ~= nil
             entry.lunging = state:find("Lunge", 1, true) ~= nil
             -- Reeling from a hit or shove: it cannot attack for a moment.
             entry.staggered = state:find("Stagger", 1, true) ~= nil or state:find("HitReaction", 1, true) ~= nil
+            -- Biting: the engine's attack state (bite start, then success or fail).
+            entry.biting = state:find("Attack", 1, true) ~= nil and state:find("Vehicle", 1, true) == nil
+            entry.outcome = entry.biting and z:getAttackOutcome() or nil
             entry.health = z:getHealth()
+            -- How long it has watched its target: a bite needs half a second of it.
+            entry.seen = z:getTargetSeenTime()
             if me.building then
                 local zsq = z:getCurrentSquare()
                 entry.inside = zsq ~= nil and zsq:getBuilding() == me.building
@@ -245,6 +273,12 @@ function Sense.snapshot(player, ctl)
                 window = p.window
             end
             nextPrev[z] = { x = zx, y = zy, t = t, window = window }
+            -- Seconds in the current engine state (a bite lands 0.51 s after it starts; a
+            -- stagger or hit reaction lasts a known time).
+            local key = state .. (entry.down and "|down" or "")
+            if p and p.state == key then nextPrev[z].stateT = p.stateT else nextPrev[z].stateT = t end
+            nextPrev[z].state = key
+            entry.stateFor = t - nextPrev[z].stateT
             entry.targetsMe = z:getTarget() == player
             entry.remote = z:isRemoteZombie()
             if entry.targetsMe and zz == me.z and d < 30 then
@@ -313,19 +347,38 @@ function Sense.entries(player, radius)
 end
 
 -- The survivor's climbing stats for Climb (perks, moodles, traits).
-function Sense.climber(player)
+-- The survivor as the engine's formulas see it (Rules.lua): perk levels, moodle levels,
+-- traits, and the held weapon's speed facts. Climb, Rules and Brain all read this one table.
+function Sense.character(player, item)
     local moodles = player:getMoodles()
     local function trait(t) return t ~= nil and player:hasTrait(t) end
-    return {
+    local c = {
         strength = player:getPerkLevel(Perks.Strength), fitness = player:getPerkLevel(Perks.Fitness),
-        nimble = player:getPerkLevel(Perks.Nimble),
+        nimble = player:getPerkLevel(Perks.Nimble), sprinting = player:getPerkLevel(Perks.Sprinting),
+        lightfooted = player:getPerkLevel(Perks.Lightfoot), sneak = player:getPerkLevel(Perks.Sneak),
+        weaponLevel = player:getWeaponLevel(),
         endurance = moodles:getMoodleLevel(MoodleType.ENDURANCE), drunk = moodles:getMoodleLevel(MoodleType.DRUNK),
         heavy = moodles:getMoodleLevel(MoodleType.HEAVY_LOAD), pain = moodles:getMoodleLevel(MoodleType.PAIN),
         obese = trait(CharacterTrait.OBESE), overweight = trait(CharacterTrait.OVERWEIGHT),
-        clumsy = trait(CharacterTrait.CLUMSY), allThumbs = trait(CharacterTrait.ALL_THUMBS),
-        dextrous = trait(CharacterTrait.DEXTROUS), burglar = trait(CharacterTrait.BURGLAR),
-        gymnast = trait(CharacterTrait.GYMNAST),
+        underweight = trait(CharacterTrait.UNDERWEIGHT), veryUnderweight = trait(CharacterTrait.VERY_UNDERWEIGHT),
+        clumsy = trait(CharacterTrait.CLUMSY), graceful = trait(CharacterTrait.GRACEFUL),
+        allThumbs = trait(CharacterTrait.ALL_THUMBS), dextrous = trait(CharacterTrait.DEXTROUS),
+        burglar = trait(CharacterTrait.BURGLAR), gymnast = trait(CharacterTrait.GYMNAST),
+        thickSkinned = trait(CharacterTrait.THICK_SKINNED), thinSkinned = trait(CharacterTrait.THIN_SKINNED),
+        axeman = trait(CharacterTrait.AXEMAN), chopSpeed = player:getChopTreeSpeed(),
     }
+    if item and instanceof(item, "HandWeapon") then
+        c.baseSpeed = item:getBaseSpeed()
+        -- The engine's own test (calculateCombatSpeed): an axe swings at the chop speed.
+        c.axe = item:isOfWeaponCategory(WeaponCategory.AXE)
+        c.oneHandedTwoHander = item:isTwoHandWeapon() and player:getSecondaryHandItem() ~= item
+    end
+    return c
+end
+
+-- Climb reads the same character table.
+function Sense.climber(player)
+    return Sense.character(player, player:getPrimaryHandItem())
 end
 
 -- Sheet ropes and ladders within `radius` on the survivor's floor that the survivor can use:

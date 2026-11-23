@@ -1,0 +1,246 @@
+local T = require "helper"
+local Rules = require "ZedWatch/Rules"
+local Sim = require "ZedWatch/Sim"
+local Brain = require "ZedWatch/Brain"
+
+-- The world's mechanics, each worked out by hand from the rules in Rules.lua. Most cases use
+-- the normal profile (the measured medians): a bite starts within 0.72 tiles once the zombie
+-- has watched its target 0.5 s, is decided 0.32 s later and lands 0.51 s after its start; a
+-- bite from the front does nothing during our swing (not our shove); pursuers within 3.5
+-- tiles lunge at 2.5 tiles/s; an axe blow lands 0.35 of the way into its 0.95 s swing.
+
+local N, D = Rules.normal, Rules.doom
+
+-- The axe (Base.Axe script: MaxRange 1.2, MinRange 0.61, MinAngle 0.72, MaxHitcount 2;
+-- a swing measured at 0.95 s; about 0.35 damage a hit against health 1.0).
+local axe = { range = 1.2, minRange = 0.61, swing = 0.95, damage = 0.35, hits = 2, angle = 0.72, endurance = 0.01 }
+
+local function state(zeds, me, prof)
+    local m = { x = 0, y = 0, fx = 1, fy = 0, busy = 0, guard = 0, moving = false, walk = 1.9, run = 3.7, sprint = 4.6 }
+    for k, v in pairs(me or {}) do m[k] = v end
+    return { me = m, zeds = zeds, prof = prof or axe }
+end
+
+local function zed(x, y, extra)
+    local z = { x = x, y = y, speed = 0.6, seen = 1, health = 1 }
+    for k, v in pairs(extra or {}) do z[k] = v end
+    return z
+end
+
+-- Played with Brain's reflex and think steps (as the controller acts), under `rules`.
+local function play(st, plan, rules, extra)
+    local opts = { rules = rules or N, control = Brain.control }
+    for k, v in pairs(extra or {}) do opts[k] = v end
+    return Sim.play(st, plan, opts)
+end
+
+T.case("a zombie in reach bites 0.51 s after it starts, and again after it recovers", function()
+    -- At 0.7 tiles the bite starts at once and lands at 0.51 s; the zombie is busy until
+    -- 1.28 s, starts again by 1.3 s and lands by 1.81 s, inside two seconds. (No reflex.)
+    local out = Sim.play(state({ zed(0.7, 0) }), { { kind = "wait", dur = 2.0 } }, { rules = N })
+    T.near(out.firstBite, 0.51, 1e-6, "first bite")
+    T.eq(out.bites, 2, "bites")
+end)
+
+T.case("a bite from the front does nothing while we swing", function()
+    -- At 0.35 tiles the zombie is inside a swing's 0.4-tile minimum reach (normal): the blow
+    -- misses, but the swing guards the front until 0.95 s, so the bite landing at 0.51 s
+    -- does nothing. The reflex swings again at 1.0 s and guards the next bite (started at
+    -- 1.3 s, landing at 1.81 s) the same way.
+    local out = play(state({ zed(0.35, 0) }), { { kind = "swing", target = 1 } })
+    T.eq(out.bites, 0, "bites")
+    T.eq(out.damage, 0, "the blows missed")
+end)
+
+T.case("the guard covers only the front", function()
+    -- Swinging at a zombie ahead: one 0.9 tiles behind lunges to 0.65 tiles in 0.1 s, starts
+    -- a bite then and lands it at 0.61 s, behind our back.
+    local out = play(state({ zed(1.0, 0), zed(-0.9, 0) }), { { kind = "swing", target = 1 } })
+    T.truthy(out.bites >= 1, "bitten from behind")
+    T.near(out.firstBite, 0.61, 1e-6, "when")
+end)
+
+T.case("a swing turned on a biter guards it once we face it", function()
+    -- A zombie 0.7 tiles behind starts a bite at once (landing at 0.51 s). The reflex turns
+    -- and swings at it; after 0.1 s of turning the guard covers it, before the bite lands.
+    local out = play(state({ zed(-0.7, 0) }), { { kind = "wait", dur = 2.0 } })
+    T.eq(out.bites, 0, "bites")
+end)
+
+T.case("a survivor already running outruns a zombie at its heels", function()
+    -- Running at 3.7 tiles/s from a shambler 0.7 tiles behind: after the first 0.1 s we are
+    -- 1.07 tiles off before it can start a bite, and its 2.5 tiles/s lunge never closes in.
+    local out = play(state({ zed(-0.7, 0) }, { moving = true }), { { kind = "move", x = 20, y = 0, speed = 3.7 } })
+    T.eq(out.bites, 0, "bites")
+end)
+
+T.case("a bite already under way is not outrun from a standstill", function()
+    -- The bite started 0.2 s ago: it is decided 0.12 s from now, before we are moving
+    -- (0.15 s to get going), so it succeeds and lands at 0.31 s.
+    local out = Sim.play(state({ zed(-0.7, 0, { biteAt = 0.2, outcome = "start" }) }),
+        { { kind = "move", x = 20, y = 0, speed = 3.7 } }, { rules = N, stopOnBite = true })
+    T.eq(out.bites, 1, "bites")
+    T.near(out.firstBite, 0.31, 1e-6, "when")
+end)
+
+T.case("a shove too late to stop a bite neither stops nor delays it", function()
+    -- The bite started 0.3 s ago, 0.5 tiles ahead: it is decided at 0.02 s (in reach) and
+    -- lands at 0.21 s. The shove, pressed at 0.02 s (latency), lands at 0.17 s: under 0.08 s
+    -- before the bite, too late to stop it. The zombie reels back, and its bite lands on time.
+    local out = Sim.play(state({ zed(0.5, 0, { biteAt = 0.3, outcome = "start" }) }),
+        { { kind = "shove", target = 1 } }, { rules = N, stopOnBite = true })
+    T.eq(out.stun, 1, "shoved")
+    T.eq(out.bites, 1, "bites")
+    T.near(out.firstBite, 0.21, 1e-6, "when")
+end)
+
+T.case("a shove buys the time a bite needs, but only within its short reach", function()
+    -- A fast zombie 0.6 tiles ahead starts a bite at once; the shove (pressed within its
+    -- 0.7-tile reach) lands at 0.15 s, stops the bite, pushes it to 1.6 tiles and takes it
+    -- out until about 0.85 s. Lunging back, it is within the reflex's 0.85 tiles by 1.2 s;
+    -- the reflex swing lands before its next bite would. From 0.9 tiles the same shove is
+    -- pressed out of reach and misses (measured: none of 9 at 0.9-1.0 tiles connected): the
+    -- zombie lunges in and its bite lands at 0.61 s.
+    local fast = { speed = 1.3 }
+    local shoved = play(state({ zed(0.6, 0, fast) }), { { kind = "shove", target = 1 } })
+    T.eq(shoved.bites, 0, "shoved")
+    T.eq(shoved.stun, 2, "staggered by the shove and the swing")
+    local far = Sim.play(state({ zed(0.9, 0, fast) }), { { kind = "shove", target = 1 } }, { rules = N })
+    T.eq(far.stun, 0, "out of reach")
+    T.near(far.firstBite, 0.61, 1e-6, "bitten")
+end)
+
+T.case("a lunging zombie walks into the blow", function()
+    -- Swinging at a fast zombie 1.0 tiles off: it lunges 0.25 tiles per 0.1 s and starts a
+    -- bite 0.5 tiles away at 0.2 s; the blow lands at 0.33 s, still outside the 0.4-tile
+    -- minimum reach (measured: blows pressed at 0.4-0.6 tiles hit), and stops the bite.
+    local out = play(state({ zed(1.0, 0, { speed = 1.3 }) }), { { kind = "swing", target = 1 } })
+    T.near(out.damage, 0.35, 1e-6, "hit")
+    T.eq(out.bites, 0, "bites")
+end)
+
+T.case("a shambler walking in is met by an ambush swing", function()
+    -- From 2.5 tiles it lunges at 2.5 tiles/s, closing 0.83 tiles in the 0.33 s before a
+    -- blow lands. The ambush swings at 0.3 s (1.75 tiles off), landing at 0.63 s with the
+    -- zombie 1.0 tile away, inside 0.64-1.2: 0.35 damage; it then reels 2.5 s.
+    local out = play(state({ zed(2.5, 0) }), { { kind = "ambush", target = 1, dur = 1.5 } })
+    T.near(out.damage, 0.35, 1e-6, "damage")
+    T.eq(out.bites, 0, "bites")
+end)
+
+T.case("two fast zombies from opposite sides: a swing leaves the back open, shoves do not", function()
+    -- One 0.6 tiles ahead (biting at once), one 2.0 tiles behind (0.5 tiles off by 0.6 s, its
+    -- bite landing at 1.11 s). Swinging at the first (from 0.02 s, 0.95 s long) leaves the
+    -- reflex free only at 1.0 s, too late for a shove to stop that bite, so it swings to guard:
+    -- started at 1.02 s and turning about, it guards from 1.12 s, just after the bite lands.
+    -- Shoving the first instead frees us at 0.69 s to shove the second, landing at 0.87 s,
+    -- before its bite; the first, back by 1.3 s, is shoved again before its next bite lands.
+    local fast = { speed = 1.3 }
+    local swung = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "swing", target = 1 } })
+    T.truthy(swung.bites >= 1, "swing leaves the back open")
+    local shoved = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "shove", target = 1 } })
+    T.eq(shoved.bites, 0, "shove then shove")
+end)
+
+T.case("a zombie climbing in through a window can lunge at anyone near", function()
+    -- Climbing in 1.0 tiles away with a second left: in its last 0.6 s (from 0.4 s) anyone
+    -- within 1.7 tiles can be knocked over.
+    local out = Sim.play(state({ zed(1.0, 0, { climbLeft = 1.0 }) }), { { kind = "wait", dur = 2.0 } }, { rules = N })
+    T.truthy(out.lunge, "in lunge reach")
+end)
+
+T.case("a floor blow does five times the damage", function()
+    -- 0.35 x 5 = 1.75 kills a zombie of health 1.0 on the floor 0.9 tiles away.
+    local out = play(state({ zed(0.9, 0, { downLeft = 3.0 }) }), { { kind = "swing", target = 1 } })
+    T.eq(out.kills, 1, "kills")
+end)
+
+T.case("three zombies at arm's length are a drag-down risk", function()
+    -- Three standing within 0.9 tiles at once: the engine drags a survivor down.
+    local out = Sim.play(state({ zed(0.8, 0), zed(-0.8, 0), zed(0, 0.8) }), { { kind = "wait", dur = 2.0 } }, { rules = N })
+    T.truthy(out.crowd >= 3, "crowd")
+end)
+
+T.case("running into a standing zombie bumps the survivor", function()
+    -- Running at 3.7 tiles/s at an idle zombie 1.0 tiles ahead: after 0.2 s we are 0.26 tiles
+    -- from it, inside the 0.6-tile bump reach, moving toward it: bumped. Running away from
+    -- one at our side is not a bump.
+    local into = play(state({ zed(1.0, 0, { noticeIn = 10 }) }, { moving = true }),
+        { { kind = "move", x = 3, y = 0, speed = 3.7, dur = 0.6 } })
+    T.eq(into.bumps, 1, "into")
+    local away = play(state({ zed(-0.5, 0, { noticeIn = 10 }) }, { moving = true }),
+        { { kind = "move", x = 3, y = 0, speed = 3.7, dur = 0.6 } })
+    T.eq(away.bumps, 0, "away")
+end)
+
+T.case("a crawler closed in on is killed on the floor before its bite lands", function()
+    -- A crawler 3 tiles off crawls at 0.35 tiles/s and bites from 1.3 tiles. Closing in at a
+    -- walk, it starts a bite at 0.8 s (1.3 tiles); the floor blow starts at 0.9 s, within its
+    -- 1.3-tile reach, and kills it (0.35 x 5) at 1.23 s, before the bite lands (1.31 s).
+    local out = play(state({ zed(3, 0, { crawling = true, speed = 0.35 }) }), { { kind = "engage", target = 1, speed = 1.9 } })
+    T.eq(out.kills, 1, "kills")
+    T.eq(out.bites, 0, "bites")
+end)
+
+T.case("with a random source the dice are rolled; without one they go against us", function()
+    -- Normal rules: a bump becomes a fall 35 % of the time. Planning (no random source)
+    -- counts every chance against us as certain; a world with rng() = 0.5 rolls it, and
+    -- 0.5 >= 0.35 is no fall.
+    local plan = { { kind = "move", x = 3, y = 0, speed = 3.7, dur = 0.6 } }
+    local planned = Sim.play(state({ zed(1.0, 0, { noticeIn = 10 }) }, { moving = true }), plan, { rules = N })
+    T.eq(planned.falls, 1, "planned")
+    local w = Sim.world(state({ zed(1.0, 0, { noticeIn = 10 }) }, { moving = true }), N, { rng = function() return 0.5 end })
+    Sim.act(w, plan[1])
+    for _ = 1, 5 do Sim.step(w) end
+    T.eq(w.out.bumps, 1, "bumped")
+    T.eq(w.out.falls, 0, "rolled: no fall")
+end)
+
+T.case("doom: blows land later and miss sooner", function()
+    -- Doom: the blow lands 0.40 of the way into the swing (0.38 s), and the effective reach
+    -- is 1.15 tiles. A zombie standing 1.18 tiles away is out of reach (normal: 1.2).
+    local still = { noticeIn = 10 }
+    local normal = play(state({ zed(1.18, 0, still) }), { { kind = "swing", target = 1 } }, N)
+    local doom = play(state({ zed(1.18, 0, still) }), { { kind = "swing", target = 1 } }, D)
+    T.near(normal.damage, 0.35, 1e-6, "normal: hit")
+    T.eq(doom.damage, 0, "doom: out of reach")
+end)
+
+T.case("doom: a bite leaves the survivor recoiling longest", function()
+    -- After a bite the survivor cannot act: doom 2.0 s, normal 1.5 s (measured 1.47-2.94 s).
+    -- A bite at 0.51 s keeps a doom survivor busy until 2.51 s.
+    local w = Sim.world(state({ zed(0.7, 0) }), D)
+    while w.t < 0.6 do Sim.step(w) end
+    T.eq(w.out.bites, 1, "bitten")
+    T.near(w.me.free, 0.51 + 2.0, 1e-6, "busy until")
+end)
+
+T.case("the world is reproducible: the same seed gives the same fight", function()
+    -- Two worlds with the same random source sequence end identically.
+    local function lcg(seed)
+        return function() seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 end
+    end
+    local function run()
+        local w = Sim.world(state({ zed(2, 0, { speed = 1.3 }), zed(-3, 1) }), D, { rng = lcg(42), jitter = 0.1 })
+        Sim.act(w, { kind = "shove", target = 1 })
+        for _ = 1, 30 do Sim.step(w) end
+        return w
+    end
+    local a, b = run(), run()
+    T.eq(a.out.bites, b.out.bites, "bites")
+    T.near(a.zs[1].x, b.zs[1].x, 1e-12, "zombie 1")
+    T.near(a.me.x, b.me.x, 1e-12, "survivor")
+end)
+
+T.case("two zombies in reach at once overload a survivor who can answer one at a time", function()
+    -- Both are in reach and have watched us: each bite would land 0.51 s from now. Our first
+    -- shove lands at 0.17 s (0.02 latency + 0.15), in time (before 0.51 - 0.08); the second
+    -- could only land 0.67 s later, at 0.84 s: that zombie counts, by how soon it comes.
+    local w = Sim.world(state({ zed(0.6, 0), zed(-0.6, 0) }), N)
+    T.near(Sim.result(w).overload, math.exp(-0.51), 1e-9, "one too many")
+    local lone = Sim.world(state({ zed(0.6, 0) }), N)
+    T.near(Sim.result(lone).overload, 0, 1e-12, "one can be answered")
+    -- A survivor still running at the end does not stand and wait for them.
+    local run = Sim.world(state({ zed(0.6, 0), zed(-0.6, 0) }, { moving = true }), N)
+    T.near(Sim.result(run).overload, 0, 1e-12, "on the move")
+end)

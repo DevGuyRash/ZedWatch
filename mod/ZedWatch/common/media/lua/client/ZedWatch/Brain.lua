@@ -1,0 +1,551 @@
+-- ZedWatch close-combat brain. Pure Lua over plain tables: no game API.
+--
+-- Decides what the survivor does when zombies are close, by looking ahead in the Sim world
+-- under the doom rules (Rules.lua): every candidate move (strike a zombie, strike it twice,
+-- shove it, stomp it, ambush it as it walks into range, close in on it, step in one of eight
+-- directions at a walk or a jog, hold, or run the escape route) is played two seconds
+-- forward, and the outcome is scored. A landed bite outweighs everything; then come kills
+-- and damage (damage counts as its share of a kill, sooner counting more), zombies left
+-- reeling, bumps, and how soon anything could bite at the end. Planning with the worst case
+-- means a move is only chosen if it still works when the engine's timing and dice go
+-- against the survivor.
+--
+-- The same code decides in the game (Fight.lua adapts Sense's snapshot and carries the
+-- choice out through Motor) and in the arena (tests/arena), which runs whole fights in the
+-- Sim world. A think step is one call:
+--   Brain.fightStep(view, memory)  fight when Combat says it can be won (or when cornered):
+--                                  simulated moves at close quarters, positioning farther out
+--   Brain.escapeStep(view)         while escaping: a strike, shove or step when clearly better
+--                                  than running the escape route
+-- and between think steps Brain.reflex strikes a zombie at hand. Underneath:
+--   Brain.state(me, entries, prof, opts)   what the survivor sees -> a Sim state
+--   Brain.choose(state, opts)              the best plan (and its outcome)
+--   Brain.verdict(memory, ok, why, fighting)  hysteresis between fighting and leaving
+-- Entries are shaped like Sense's snapshot entries (Sim.observe produces the same shape);
+-- actions are Sim actions, with `entry` naming the zombie entry they aim at.
+
+local Rules = require "ZedWatch/Rules"
+local Sim = require "ZedWatch/Sim"
+local Combat = require "ZedWatch/Combat"
+local Model = require "ZedWatch/Model"
+
+local Brain = {}
+
+-- Score weights per mode. "fight" values kills, "escape" ground covered along the escape
+-- route, "survive" (cornered) only safety.
+Brain.WEIGHTS = {
+    fight = { bite = 1000, lunge = 600, drag = 400, bump = 150, kill = 15, damage = 35, stun = 3, danger = 40, progress = 0, effort = 0.5, move = 1 },
+    escape = { bite = 1000, lunge = 600, drag = 400, bump = 150, kill = 4, damage = 8, stun = 3, danger = 60, progress = 12, effort = 0.2, move = 0 },
+    survive = { bite = 1000, lunge = 600, drag = 400, bump = 150, kill = 6, damage = 12, stun = 4, danger = 70, progress = 0, effort = 0.2, move = 1 },
+}
+Brain.REFINE = 3               -- leading first moves refined with a second move
+Brain.CLOSE = 4.5              -- a pursuer this close (lunge range and a tile) is close combat
+Brain.SIM_ZEDS = 8             -- the nearest few zombies are played out ...
+Brain.AHEAD = 4                -- ... of those that could matter within the horizon: that could come
+                               -- within lunge range of anywhere the survivor gets to (a step, a
+                               -- close-in) or of the escape route's next stretch
+Brain.STEP_DIRECTIONS = { 5, 3 } -- steps are tried at a walk in the five of eight directions that
+                               -- keep clearest, at a jog in the three clearest
+Brain.CLIMB_SECONDS = 1.8      -- a zombie climbing in through a window
+Brain.ROUTE_SLACK = 10         -- the escape route is kept unless a move scores this much better
+-- The frame-rate reflex: a zombie this close is struck at once. Alone it gets a swing (its
+-- guard voids a bite from the front); with another within REFLEX_CROWD, or bare-handed, a
+-- shove, which lands sooner and frees us sooner for the next.
+Brain.REFLEX_REACH, Brain.REFLEX_CROWD = 0.85, 3.0
+Brain.REFLEX_INSIDE = 0.05     -- this little beyond a blow's least reach still calls for a shove
+Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
+
+local dist = Sim.dist
+
+-- Is zombie z coming for us right now? The engine's own evidence: lunging or biting,
+-- closing in, or targeting us with us in sight. A zombie that merely knows of us but stands
+-- idle needs a moment to notice before it moves.
+function Brain.pursuing(z)
+    return z.lunging or z.biting or (z.approach or 0) > 0.25 or (z.targetsMe and (z.seen or 0) > 0) or false
+end
+
+-- Close combat: is any zombie close enough that the next two seconds decide it?
+function Brain.closeQuarters(entries)
+    for _, z in ipairs(entries) do
+        if z.biting or z.climbing then
+            if z.dist <= Brain.CLOSE then return true end
+        elseif z.down and not z.crawling then
+            if z.dist <= 2.5 then return true end
+        elseif z.dist <= 1.5 or (z.dist <= Brain.CLOSE and Brain.pursuing(z)) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Distance from (px, py) to the segment from (ax, ay) to (bx, by).
+local function segmentDist(px, py, ax, ay, bx, by)
+    local vx, vy = bx - ax, by - ay
+    local l2 = vx * vx + vy * vy
+    local u = l2 > 1e-9 and math.max(0, math.min(1, ((px - ax) * vx + (py - ay) * vy) / l2)) or 0
+    return dist(px, py, ax + vx * u, ay + vy * u)
+end
+
+-- Could zombie entry z matter within the horizon H? Only if, at its pace, it could come
+-- within lunge range (a crawler: bite range) of anywhere the survivor gets to by then: a
+-- step or a close-in (Brain.AHEAD tiles), or the escape route's next stretch.
+function Brain.relevant(z, me, R, H, goal)
+    local reach = z.crawling and R.crawlerReach or R.lungeRange
+    local closes = (z.speed or 0.6) * H
+    if z.dist - closes <= reach + Brain.AHEAD then return true end
+    if goal then
+        local gx, gy = goal.x - me.x, goal.y - me.y
+        local gl = math.sqrt(gx * gx + gy * gy)
+        if gl > 1e-6 then
+            local run = math.min(gl, (goal.speed or 3.7) * H)
+            local d = segmentDist(z.x, z.y, me.x, me.y, me.x + gx / gl * run, me.y + gy / gl * run)
+            if d - closes <= reach + 1 then return true end
+        end
+    end
+    return false
+end
+
+-- The Sim state for what the survivor sees. `me` = { x, y, fx, fy, endurance }, `entries`
+-- as Sense's, `prof` = the weapon profile. opts: { rules, busy, moving, walk, run, sprint,
+-- perKill (learned blows per kill), character, near, goal (the escape route's goal),
+-- horizon }. Returns the state and the entries it uses, in the state's order.
+function Brain.state(me, entries, prof, opts)
+    opts = opts or {}
+    local R = opts.rules or Rules.doom
+    local H = opts.horizon or Sim.HORIZON
+    local refs = {}
+    for _, z in ipairs(entries) do
+        if z.dist <= (opts.near or 20) and not z.otherFloor and Brain.relevant(z, me, R, H, opts.goal) then
+            refs[#refs + 1] = z
+        end
+    end
+    table.sort(refs, function(a, b) return a.dist < b.dist end)
+    for i = #refs, Brain.SIM_ZEDS + 1, -1 do refs[i] = nil end
+    local zeds = {}
+    for i, z in ipairs(refs) do
+        local held = z.stateFor or 0
+        local stagger, kind = 0, "hit"
+        if z.staggered then
+            kind = (z.state or ""):find("Stagger", 1, true) and "shove" or "hit"
+            stagger = (kind == "shove" and R.shoveStagger or R.hitReaction) - held
+        end
+        local outcome = z.outcome
+        if outcome == "interrupted" then outcome = "fail" end
+        local coming = Brain.pursuing(z)
+        zeds[i] = {
+            x = z.x, y = z.y, speed = z.speed or 0.6, crawling = z.crawling,
+            downLeft = (z.down and not z.crawling) and math.max(0.4, Sim.DOWN_SECONDS - held) or 0,
+            staggerLeft = math.max(0, stagger), staggerKind = kind,
+            climbLeft = z.climbing and math.max(0.3, Brain.CLIMB_SECONDS - held) or 0,
+            -- Pursuers come at once; others need a moment to notice (and to have seen us half
+            -- a second before they can bite). A remote zombie's seen time is not replicated.
+            noticeIn = coming and 0 or 1.0,
+            seen = coming and math.max(z.seen or 0, z.targetsMe and 0 or R.seenToBite) or 0,
+            health = z.health or R.zombieHealth,
+            biteAt = z.biting and held or nil, outcome = outcome,
+        }
+        -- A zombie that has watched us for under half a second waits in its attack state
+        -- (the engine's grace period): its bite clip starts only once it has.
+        if z.biting and (outcome == nil or outcome == "start") and (z.seen or 1) < R.seenToBite then
+            zeds[i].biteAt = (z.seen or 0) - R.seenToBite
+        end
+    end
+    -- Damage a hit really does: the learned blows per kill when there are some, otherwise the
+    -- weapon's prior; both scaled by the endurance moodle.
+    local perHit = prof.damage or 0
+    if opts.perKill and opts.perKill > 0 then perHit = R.zombieHealth / opts.perKill end
+    perHit = perHit * Rules.enduranceDamage(me.endurance)
+    local c = opts.character
+    local swing = prof.swing
+    if not prof.learned and not prof.unarmed and c then swing = Rules.swingSeconds(c, R) end
+    local state = {
+        me = {
+            x = me.x, y = me.y, fx = me.fx or 1, fy = me.fy or 0, busy = opts.busy or 0, guard = opts.busy or 0,
+            moving = opts.moving or false, walk = opts.walk or 1.9, run = opts.run or 3.7, sprint = opts.sprint or 4.6,
+        },
+        zeds = zeds,
+        prof = {
+            range = prof.range, minRange = prof.minRange or 0, swing = swing, damage = perHit, hits = prof.hits or 1,
+            angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance,
+        },
+        shoveKnock = Rules.shoveKnock(c and c or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad }),
+    }
+    return state, refs
+end
+
+-- Distance at which an ambush swing starts on zombie z (an entry or a Sim zombie): the blow
+-- lands once the engine answers (latency) and part way into the swing, by when z has closed
+-- in at its speed (lunging within lunge range), and it should land a little inside reach.
+function Brain.ambushRange(prof, z, R)
+    R = R or Rules.doom
+    local v = z.speed or 0.6
+    if not z.crawling and (z.dist or 9) <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
+    if z.staggered or z.down then v = 0 end
+    return prof.range - R.rangeMargin - 0.1 + v * (R.latency + prof.swing * R.swingHit)
+end
+
+-- The reflex's strike on zombie n among `zeds` (Sim zombies or entries), or nil when no
+-- strike can help: a shove only connects within its short reach (Rules.shovePress), so out
+-- of it an armed survivor swings (the guard voids a bite from the front) and a bare-handed
+-- one does not strike at all. Too close for a blow to land (Rules.swingMinReach), a shove
+-- makes room where a swing would only guard, unless n's bite (landing in `biteIn` s) is too
+-- near for a shove to stop it: then only the swing's guard answers it.
+function Brain.reflexKind(prof, zeds, n, x, y, onlyShove, R, biteIn)
+    R = R or Rules.doom
+    local d = dist(n.x, n.y, x, y)
+    local shoveOk = d >= R.shoveTooClose and d <= R.shovePress
+    if prof.unarmed or onlyShove then return shoveOk and "shove" or nil end
+    if shoveOk and biteIn and R.latency + R.shoveHit >= biteIn - R.timing then return "swing" end
+    if shoveOk and d < R.swingMinReach + Brain.REFLEX_INSIDE then return "shove" end
+    if shoveOk then
+        for _, z in ipairs(zeds) do
+            local downed = (type(z.down) == "number" and z.down > 0) or z.down == true
+            local climbing = (z.climb or 0) > 0 or z.climbing == true
+            if z ~= n and not z.dead and not downed and not z.crawling and not climbing
+                and dist(z.x, z.y, x, y) <= Brain.REFLEX_CROWD then
+                return "shove"
+            end
+        end
+    end
+    return "swing"
+end
+
+-- Continuation for Sim.play: the reflex every step, the plan's next move at think steps.
+local function control(w, planned, onTick)
+    local n = (not w.me.moving) and Sim.nearestStanding(w, Brain.REFLEX_REACH) or nil
+    if n and n.stagger <= 0 and not (planned and planned.target == n.i) then
+        local biteIn = (n.biteT0 and n.outcome ~= "fail" and not n.landed) and (n.biteT0 + w.R.biteLand - w.t) or nil
+        local kind = Brain.reflexKind(w.prof, w.zs, n, w.me.x, w.me.y, false, w.R, biteIn)
+        if kind then return { kind = kind, target = n.i } end
+    end
+    if onTick then return planned end
+    return nil
+end
+Brain.control = control
+
+-- Candidate first moves. opts: { goal = { x, y, speed }, canMove(x0, y0, x1, y1, speed),
+-- allow(kind, distance) -> false to rule a strike out (the user's fighting level) }
+function Brain.candidates(state, opts)
+    opts = opts or {}
+    local me, prof = state.me, state.prof
+    local R = opts.rules or Rules.doom
+    local out = {}
+    local allow = opts.allow or function() return true end
+    local walk = me.walk or 1.9
+    for i, z in ipairs(state.zeds) do
+        local d = dist(z.x, z.y, me.x, me.y)
+        local floor = (z.downLeft or 0) > 0 or z.crawling
+        if (z.climbLeft or 0) <= 0 then
+            if floor then
+                if not prof.unarmed and d <= prof.range - R.rangeMargin + 0.1 and allow("swing", d) then out[#out + 1] = { { kind = "swing", target = i } } end
+                if prof.unarmed and d <= R.stompReach and allow("stomp", d) then out[#out + 1] = { { kind = "stomp", target = i } } end
+                -- Close in on a crawler or a downed zombie and strike it on the floor the
+                -- moment it is in reach (a crawler bites from 1.3 tiles: met, not waited for).
+                local reach = prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1
+                if d > reach and d <= 4.5 and allow(prof.unarmed and "stomp" or "swing", reach)
+                    and (not opts.canMove or opts.canMove(me.x, me.y, z.x, z.y, walk)) then
+                    out[#out + 1] = { { kind = "engage", target = i, speed = walk } }
+                end
+            else
+                if not prof.unarmed and d <= prof.range + 0.8 and allow("swing", d) then
+                    out[#out + 1] = { { kind = "swing", target = i } }
+                    -- Two blows in a row: a reeling zombie is hit again before it recovers.
+                    out[#out + 1] = { { kind = "swing", target = i }, { kind = "swing", target = i } }
+                end
+                if d <= R.shovePress + 0.5 and allow("shove", d) then out[#out + 1] = { { kind = "shove", target = i } } end
+                if not prof.unarmed and d <= 5 and (z.noticeIn or 0) <= 0 and (z.staggerLeft or 0) < 1.5
+                    and allow("ambush", d) then
+                    out[#out + 1] = { { kind = "ambush", target = i, dur = 1.5 } }
+                end
+                -- Close in and strike: a zombie that stands still (or comes slowly) is met
+                -- rather than waited for. Bare hands shove it, to stomp it once it is down.
+                local reach = prof.unarmed and R.shovePress or prof.range
+                if d > reach + 0.3 and d <= 4.5 and allow(prof.unarmed and "shove" or "swing", reach)
+                    and (not opts.canMove or opts.canMove(me.x, me.y, z.x, z.y, walk)) then
+                    out[#out + 1] = { { kind = "engage", target = i, speed = walk } }
+                end
+            end
+        end
+    end
+    out[#out + 1] = { { kind = "wait", dur = 0.3 } }
+    -- Steps of 0.6 s at a walk and at a jog, in the directions that keep clearest of the
+    -- zombies: by how near the step passes each upright one, less how far it closes in
+    -- meanwhile (a step straight into one is not worth playing out).
+    for g, speed in ipairs({ walk, me.run or 3.7 }) do
+        local steps = {}
+        for k = 0, 7 do
+            local a = k * math.pi / 4
+            local len = speed * 0.6
+            local x, y = me.x + math.cos(a) * len, me.y + math.sin(a) * len
+            if not opts.canMove or opts.canMove(me.x, me.y, x, y, speed) then
+                local clear = 1e9
+                for _, z in ipairs(state.zeds) do
+                    if (z.downLeft or 0) <= 0 then
+                        local c = segmentDist(z.x, z.y, me.x, me.y, x, y) - (z.speed or 0.6) * 0.6
+                        if c < clear then clear = c end
+                    end
+                end
+                steps[#steps + 1] = { x = x, y = y, clear = clear, k = k }
+            end
+        end
+        table.sort(steps, function(p, q) return p.clear > q.clear or (p.clear == q.clear and p.k < q.k) end)
+        for k = 1, math.min(#steps, Brain.STEP_DIRECTIONS[g]) do
+            out[#out + 1] = { { kind = "move", x = steps[k].x, y = steps[k].y, speed = speed, dur = 0.6 } }
+        end
+    end
+    if opts.goal then
+        out[#out + 1] = { { kind = "move", x = opts.goal.x, y = opts.goal.y, speed = opts.goal.speed or me.run or 3.7, route = true } }
+    end
+    return out
+end
+
+function Brain.score(out, W, H)
+    local s = 0
+    if out.bites > 0 then
+        s = s - W.bite * out.bites - W.bite * 0.5 * (1 - (out.firstBite or 0) / (H or Sim.HORIZON))
+    end
+    if out.dead then s = s - W.bite * 5 end
+    if out.lunge then s = s - W.lunge end
+    s = s - (W.bump or 0) * out.bumps
+    if out.crowd >= 3 then s = s - W.drag * (out.crowd - 2) end
+    s = s + W.kill * out.killValue + W.damage * out.value + W.stun * (out.stun + out.knock)
+    s = s - W.danger * out.danger - (W.overload or 0) * (out.overload or 0) + W.progress * out.progress - W.effort * out.effort * 100
+    -- Moving for nothing loses to standing still (and keeps the survivor from dithering).
+    s = s - (W.move or 0) * out.moved
+    return s
+end
+
+-- The best plan from `state`. opts: { mode, rules, goal, canMove, allow, horizon, weights }.
+-- Returns plan, score, outcome (with .runnerUp), and the escape route's own score.
+function Brain.choose(state, opts)
+    opts = opts or {}
+    local W = opts.weights or Brain.WEIGHTS[opts.mode or "fight"] or Brain.WEIGHTS.fight
+    local H = opts.horizon or Sim.HORIZON
+    local playOpts = { rules = opts.rules, horizon = H, goal = opts.goal, control = control, stopOnBite = true }
+    local scored = {}
+    local routeScore
+    for _, plan in ipairs(Brain.candidates(state, opts)) do
+        local out = Sim.play(state, plan, playOpts)
+        local sc = Brain.score(out, W, H)
+        scored[#scored + 1] = { plan = plan, out = out, score = sc }
+        if plan[1].route then routeScore = sc end
+    end
+    table.sort(scored, function(a, b) return a.score > b.score end)
+    local best = scored[1]
+    -- Second moves for the leading candidates: strike the same zombie again, shove the
+    -- nearest, step back from the nearest.
+    local allow = opts.allow or function() return true end
+    for k = 1, math.min(Brain.REFINE, #scored) do
+        local first = scored[k].plan[1]
+        if not scored[k].plan[2] then
+            local seconds = {}
+            if first.target and allow(state.prof.unarmed and "shove" or "swing", 0) then
+                seconds[#seconds + 1] = { kind = state.prof.unarmed and "shove" or "swing", target = first.target }
+            end
+            local n, nd
+            for i, z in ipairs(state.zeds) do
+                local d = dist(z.x, z.y, state.me.x, state.me.y)
+                if not nd or d < nd then n, nd = i, d end
+            end
+            if n and allow("shove", nd) then
+                seconds[#seconds + 1] = { kind = "shove", target = n }
+                local z = state.zeds[n]
+                local dx, dy = state.me.x - z.x, state.me.y - z.y
+                local l = math.sqrt(dx * dx + dy * dy)
+                if l > 1e-6 then
+                    local speed = state.me.walk or 1.9
+                    local x, y = state.me.x + dx / l * speed * 0.6, state.me.y + dy / l * speed * 0.6
+                    if not opts.canMove or opts.canMove(state.me.x, state.me.y, x, y, speed) then
+                        seconds[#seconds + 1] = { kind = "move", x = x, y = y, speed = speed, dur = 0.6 }
+                    end
+                end
+            end
+            for _, second in ipairs(seconds) do
+                local plan = { first, second }
+                local out = Sim.play(state, plan, playOpts)
+                local sc = Brain.score(out, W, H)
+                if sc > best.score then best = { plan = plan, out = out, score = sc } end
+            end
+        end
+    end
+    best.out.runnerUp = scored[2] and (scored[2].plan[1].kind .. string.format(" %.0f", scored[2].score)) or nil
+    if opts.explain then
+        -- The leading candidates and what their scores are made of (traces only).
+        local lines = {}
+        local shown = { best }
+        for k = 1, math.min(6, #scored) do if scored[k] ~= best then shown[#shown + 1] = scored[k] end end
+        for _, c in ipairs(shown) do
+            local parts = {}
+            for _, a in ipairs(c.plan) do
+                parts[#parts + 1] = a.kind .. (a.target and ("@" .. a.target) or "")
+                    .. (a.kind == "move" and string.format("(%.1f,%.1f v%.1f%s)", a.x - state.me.x, a.y - state.me.y, a.speed, a.route and " route" or "") or "")
+            end
+            local o = c.out
+            lines[#lines + 1] = string.format("%7.0f %-34s bites=%d kills=%d dmg=%.2f stun=%d danger=%.2f eta=%.2f crowd=%d prog=%.1f moved=%.1f",
+                c.score, table.concat(parts, "+"), o.bites, o.kills, o.damage, o.stun, o.danger, o.nearestEta or 0, o.crowd, o.progress, o.moved)
+        end
+        best.out.explain = lines
+    end
+    return best.plan, best.score, best.out, routeScore
+end
+
+-- The frame-rate reflex: standing and free, a zombie at hand that is upright and not reeling
+-- is struck at once. `entries` carry live positions; opts: { onlyShove, rules }. Returns the
+-- action kind and the entry to strike, or nil.
+function Brain.reflex(me, entries, prof, opts)
+    opts = opts or {}
+    local R = opts.rules or Rules.doom
+    local best, bestD
+    local upright = {}
+    for _, z in ipairs(entries) do
+        local reeling = z.staggered or z.climbing
+        if not z.down and not z.crawling and not reeling and not z.dead then
+            local d = dist(z.x, z.y, me.x, me.y)
+            if d <= Brain.REFLEX_CROWD then upright[#upright + 1] = z end
+            if d <= Brain.REFLEX_REACH and (not bestD or d < bestD) then best, bestD = z, d end
+        end
+    end
+    if not best then return nil end
+    local biteIn = (best.biting and best.outcome ~= "fail" and best.outcome ~= "interrupted"
+        and (best.stateFor or 0) < R.biteLand) and (R.biteLand - (best.stateFor or 0)) or nil
+    local kind = Brain.reflexKind(prof, upright, best, me.x, me.y, opts.onlyShove, R, biteIn)
+    if not kind then return nil end
+    return kind, best, bestD
+end
+
+-- Think steps ------------------------------------------------------------------------
+-- A view of the moment, built by Fight from Sense (or by the arena from the Sim world):
+--   { me = { x, y, fx, fy, endurance, strength, heavyLoad, canStomp }, summary = Threat
+--     summary (s.all are the entries), prof, perKill, character, level (Combat level),
+--     cornered, fighting (in a fight now), free (can strike now), busy, moving, walk, run,
+--     sprint, routeGoal = { x, y, speed } or nil, canMove(x0, y0, x1, y1, speed), rules }
+
+local SIM_WHY = { swing = "strike", shove = "shove", stomp = "stomp", ambush = "ambush", engage = "close in", move = "step", wait = "hold" }
+
+-- Strikes the fighting level allows while escaping: at "never" only a shove at bite range
+-- (self-defence), "only when cornered" anything at arm's length.
+function Brain.escapeAllow(level)
+    return function(kind, d)
+        if level == Combat.NEVER then return kind == "shove" and d <= Combat.GRAB end
+        if level < Combat.WINNABLE then return d <= Model.REACH + 0.25 end
+        return true
+    end
+end
+
+-- The best close-combat move for the view: an action (with .entry), or one with .route
+-- when running the escape route wins. Returns the action, a reason, the state and outcome.
+function Brain.close(v, mode, goal, allow)
+    local state, refs = Brain.state(v.me, v.summary.all, v.prof, {
+        rules = v.rules, busy = v.busy, moving = v.moving, perKill = v.perKill, character = v.character,
+        walk = v.walk, run = v.run, sprint = v.sprint, near = v.near, goal = goal,
+    })
+    local plan, score, out, routeScore = Brain.choose(state, { mode = mode, goal = goal, canMove = v.canMove,
+        allow = allow, rules = v.rules, explain = v.explain })
+    local a = plan[1]
+    -- The escape route is the long-term plan: keep it unless another move is clearly better.
+    if goal and routeScore and not a.route and routeScore >= score - Brain.ROUTE_SLACK then
+        a, score = { kind = "move", route = true }, routeScore
+    end
+    local act = {}
+    for k, val in pairs(a) do act[k] = val end
+    if a.target then act.entry = refs[a.target] end
+    local why = string.format("%s (sim %.0f, bites %d, kills %d, next %s%s)", SIM_WHY[a.kind] or a.kind, score, out.bites,
+        out.kills, tostring(out.runnerUp), (routeScore and not a.route) and string.format(", route %.0f", routeScore) or "")
+    return act, why, state, out
+end
+
+-- Zombies that matter for positioning.
+local function nearby(s, near)
+    local out = {}
+    for _, z in ipairs(s.all) do
+        if z.dist <= (near or 20) then out[#out + 1] = z end
+    end
+    return out
+end
+
+-- A positioning decision (Combat.position) as an action.
+function Brain.positionAction(d, v)
+    local me = v.me
+    if d.kind == "advance" then
+        return { kind = "move", x = d.to.x, y = d.to.y, speed = v.walk or 1.9, entry = d.target, trigger = true }
+    elseif d.kind == "approach" then
+        return { kind = "engage", entry = d.target, speed = v.walk or 1.9 }
+    elseif d.kind == "wait" then
+        return { kind = "ambush", entry = d.target, dur = 0.6 }
+    elseif d.kind == "retreat" then
+        local z = d.target
+        local dx, dy = me.x - z.x, me.y - z.y
+        local l = math.sqrt(dx * dx + dy * dy)
+        if l < 1e-6 then dx, dy, l = 1, 0, 1 end
+        local fast = false
+        for _, o in ipairs(v.summary.all) do
+            if not o.down and ((o.class == Model.FAST and o.dist < 5) or (o.class == Model.SPRINTER and o.dist < 12)) then fast = true end
+        end
+        return { kind = "move", x = me.x + dx / l * 1.6, y = me.y + dy / l * 1.6, speed = fast and (v.run or 3.7) or (v.walk or 1.9),
+            dur = 0.8, retreat = true }
+    end
+    return { kind = "wait", dur = 0.2 }
+end
+
+-- One think step of a fight. Returns { own (the fight owns the turn), action, why,
+-- fightWhy (why we fight), mode, over (a fight just ended) }.
+function Brain.fightStep(v, memory)
+    local ok, why = Combat.viable(v.summary, v.me, v.prof, v.level or Combat.WINNABLE, v.cornered, v.perKill)
+    ok, why = Brain.verdict(memory, ok, why, v.fighting)
+    if not ok then return { own = false, why = why, over = v.fighting } end
+    -- Cornered by a crowd the fight cannot win: strike or step when that beats running, and
+    -- otherwise leave moving to the escape planner and its gait.
+    if why == "cornered" then
+        if not v.free then return { own = v.fighting, why = why, fightWhy = why } end
+        if not Brain.closeQuarters(v.summary.all) then return { own = false, why = why } end
+        local a, sw, st, out = Brain.close(v, "survive", v.routeGoal)
+        if a.route then return { own = false, why = why, state = st, out = out } end
+        return { own = true, action = a, why = sw, fightWhy = why, mode = "survive", state = st, out = out }
+    end
+    if not v.free then return { own = true, why = why, fightWhy = why } end
+    if Brain.closeQuarters(v.summary.all) then
+        local a, sw, st, out = Brain.close(v, "fight")
+        return { own = true, action = a, why = sw, fightWhy = why, mode = "fight", state = st, out = out }
+    end
+    -- Farther out: where to be while they come.
+    local level = v.level or Combat.WINNABLE
+    local d = Combat.position(v.me, nearby(v.summary, v.near), v.prof, {
+        kill = level >= Combat.WINNABLE and Combat.killSeconds(v.prof, v.perKill, v.me.endurance, v.me) or nil,
+        walk = v.walk,
+    })
+    return { own = true, action = Brain.positionAction(d, v), why = d.kind .. ": " .. d.why, fightWhy = why, mode = "position" }
+end
+
+-- One think step while escaping: an action when a strike, shove or step at close quarters
+-- clearly beats running the route, otherwise nil (keep running).
+function Brain.escapeStep(v)
+    if not v.free or not Brain.closeQuarters(v.summary.all) then return nil end
+    local a, why, st, out = Brain.close(v, "escape", v.routeGoal, Brain.escapeAllow(v.level or Combat.WINNABLE))
+    if a.route then return nil, why, st, out end
+    return a, why, st, out
+end
+
+-- Hysteresis between fighting and leaving: the verdict wavers as zombies move, and flapping
+-- between the two is worse than either. Leaving takes EXIT_THINKS verdicts in a row and
+-- starting a fight ENTER_THINKS (close combat is simulated either way); several sprinters
+-- mean leave now. `memory` keeps the counts. Returns the settled verdict.
+function Brain.verdict(memory, ok, why, fighting)
+    if fighting then
+        memory.wantIn = 0
+        if ok then
+            memory.notViable = 0
+        elseif why ~= "several sprinters" and (memory.notViable or 0) < Brain.EXIT_THINKS - 1 then
+            memory.notViable = (memory.notViable or 0) + 1
+            ok = true
+        end
+    elseif ok and why ~= "cornered" and why ~= "finish the downed" then
+        memory.notViable = 0
+        memory.wantIn = (memory.wantIn or 0) + 1
+        if memory.wantIn < Brain.ENTER_THINKS then ok, why = false, "settling" end
+    else
+        memory.wantIn = 0
+    end
+    return ok, why
+end
+
+return Brain
