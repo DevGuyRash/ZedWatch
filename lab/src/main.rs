@@ -1,5 +1,6 @@
 //! `zw-lab`: build, test, and exercise ZedWatch against a real headless multiplayer game.
 
+mod facts;
 mod game;
 mod kahlua;
 mod package;
@@ -55,6 +56,13 @@ enum Cmd {
         /// Start from this round (to replay one round: `--round K` alone).
         #[arg(long, default_value_t = 0)]
         round: u32,
+    },
+    /// Read the facts the decision code takes from the game (melee animation timings per
+    /// weapon type, every melee weapon's script values) into GameFacts.lua and the arena's
+    /// weapons.lua; with --check, fail when the committed files no longer match the game.
+    Facts {
+        #[arg(long)]
+        check: bool,
     },
     /// Start a disposable server + headless client session and keep it running.
     Session {
@@ -138,6 +146,7 @@ fn main() -> Result<()> {
             let mode = if explain { "explain" } else if steps { "steps" } else if trace { "trace" } else { "" };
             kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds.max(1), round)?
         }
+        Cmd::Facts { check } => facts::run(&game::game_dir(cli.game.as_deref())?, check)?,
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
             let ready = session.wait_ready(Duration::from_secs(900))?;
