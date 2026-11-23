@@ -20,6 +20,15 @@ Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area 
 Threat.RELEVANT_RADIUS = 40    -- zombies beyond this are ignored entirely
 Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (big hordes)
 Threat.STAIRS_DETOUR = 6       -- extra tiles for a pursuer one floor away (find the stairs)
+Threat.SECTORS = 16            -- bearings the horde count is split into (matches the planner)
+
+-- Sector (1..n) of the bearing (dx, dy): sector k is centred on angle (k - 1) * 2pi / n.
+function Threat.sector(dx, dy, n)
+    n = n or Threat.SECTORS
+    local a = math.atan2(dy, dx)
+    if a < 0 then a = a + 2 * math.pi end
+    return math.floor(a / (2 * math.pi) * n + 0.5) % n + 1
+end
 
 function Threat.newMemory()
     return { engagedUntil = {}, lastSeen = nil, lastSeenT = -1e9 }
@@ -68,7 +77,11 @@ function Threat.assess(snap, model, memory)
         nearest = 1e9, nearestEngaged = 1e9, minTtc = 1e9,
         fastestClass = nil, pursuitSpeed = 0, seen = false, adjacent = 0,
         level = Threat.CALM, coverage = 0,
+        -- Every standing zombie within the relevant radius by bearing, counted before the
+        -- planning list is cut to the nearest few dozen: a horde behind its front rank.
+        horde = 0, sectors = {},
     }
+    for k = 1, Threat.SECTORS do s.sectors[k] = 0 end
     -- Forget pursuers whose memory expired (keeps the table from growing all session).
     for id, untilT in pairs(memory.engagedUntil) do
         if untilT <= now then memory.engagedUntil[id] = nil end
@@ -96,6 +109,11 @@ function Threat.assess(snap, model, memory)
             z.engaged = (memory.engagedUntil[z.id] or -1) > now and not z.down
             if z.dist < s.nearest then s.nearest = z.dist end
             if z.dist <= Model.REACH + 0.5 and not z.down then s.adjacent = s.adjacent + 1 end
+            if not z.down then
+                s.horde = s.horde + 1
+                local k = Threat.sector(z.x - me.x, z.y - me.y)
+                s.sectors[k] = s.sectors[k] + 1
+            end
             if z.engaged then
                 s.engaged[#s.engaged + 1] = z
                 z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05)

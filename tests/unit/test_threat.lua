@@ -88,3 +88,28 @@ T.case("expired pursuit memory is pruned", function()
     assess({}, memory, Threat.ENGAGE_MEMORY + 1)
     T.eq(memory.engagedUntil["a"], nil, "forgotten")
 end)
+
+T.case("bearings fall into sixteen sectors centred on east, north, west and south", function()
+    -- Sector k is centred on (k - 1) * 22.5 degrees and spans +-11.25 degrees.
+    T.eq(Threat.sector(1, 0), 1, "east")
+    T.eq(Threat.sector(0, 1), 5, "90 degrees")
+    T.eq(Threat.sector(-1, 0), 9, "180 degrees")
+    T.eq(Threat.sector(0, -1), 13, "270 degrees")
+    T.eq(Threat.sector(math.cos(math.rad(11)), math.sin(math.rad(11))), 1, "11 degrees")
+    T.eq(Threat.sector(math.cos(math.rad(11.5)), math.sin(math.rad(11.5))), 2, "11.5 degrees")
+    T.eq(Threat.sector(math.cos(math.rad(-5)), math.sin(math.rad(-5))), 1, "-5 degrees wraps to east")
+end)
+
+T.case("the horde count keeps every zombie the planning list leaves out", function()
+    -- 80 standing zombies 20-30 tiles east and 2 knocked down: planning keeps the nearest 60,
+    -- the horde count all 80 standing ones, all in the east sector.
+    local zeds = {}
+    for i = 1, 80 do zeds[i] = T.zed(i, 20 + i / 8, 0, Model.SHAMBLER, { targetsMe = true }) end
+    zeds[81] = T.zed(81, 5, 0, Model.SHAMBLER, { down = true })
+    zeds[82] = T.zed(82, 0, 6, Model.SHAMBLER, { down = true })
+    local s = assess(zeds)
+    T.eq(#s.all, Threat.MAX_CONSIDERED, "planning list")
+    T.eq(s.horde, 80, "horde")
+    T.eq(s.sectors[1], 80, "east")
+    T.eq(s.sectors[5], 0, "north")
+end)

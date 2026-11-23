@@ -23,6 +23,11 @@ Planner.SAFETY = 1.6          -- seconds a zombie must arrive after us at any ro
 Planner.LOS_CANDIDATES = 12   -- line-of-sight checks only for the best preliminary candidates
 Planner.IDLE_NOTICE_DELAY = 1.2
 Planner.IDLE_WEIGHT = 0.6
+-- A horde (this many standing zombies within the relevant radius) closes into a ring that
+-- no nearby destination escapes: look past it, and weigh every bearing by the whole horde
+-- behind it, not only the nearest few dozen the route checks see.
+Planner.HORDE = 30
+Planner.BREAKOUT_RADII = { 30, 38 }
 
 Planner.W = {
     progress = 3.0,     -- moving away from pursuers
@@ -36,6 +41,7 @@ Planner.W = {
     detour = 1.0,       -- straight line blocked: the real path is longer and less certain
     entry = 2.5,        -- a door or window that can be put between us and pursuers
     enclosure = 5.0,    -- share of directions around the destination blocked by zombies
+    mass = 1.0,         -- per ten zombies of a horde on the destination's bearing
 }
 
 Planner.ENCLOSURE_RADIUS = 9
@@ -48,9 +54,16 @@ end
 Planner.dist = dist
 
 -- Candidate destinations: rings around the player, points of interest, and the current goal.
-function Planner.candidates(me, world, pois, current)
+-- `far` adds the breakout rings beyond a horde.
+function Planner.candidates(me, world, pois, current, far)
     local out = {}
-    for _, r in ipairs(Planner.RADII) do
+    local radii = Planner.RADII
+    if far then
+        radii = {}
+        for _, r in ipairs(Planner.RADII) do radii[#radii + 1] = r end
+        for _, r in ipairs(Planner.BREAKOUT_RADII) do radii[#radii + 1] = r end
+    end
+    for _, r in ipairs(radii) do
         for i = 0, Planner.DIRECTIONS - 1 do
             local a = (i + (r % 2) * 0.5) * (2 * math.pi / Planner.DIRECTIONS)
             local x = math.floor(me.x + math.cos(a) * r) + 0.5
@@ -72,16 +85,28 @@ function Planner.candidates(me, world, pois, current)
     return out
 end
 
+-- Distance from (px, py) to the segment (ax, ay)-(bx, by).
+local function segmentDist(px, py, ax, ay, bx, by)
+    local dx, dy = bx - ax, by - ay
+    local l2 = dx * dx + dy * dy
+    local f = l2 > 0 and math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) or 0
+    return dist(px, py, ax + dx * f, ay + dy * f)
+end
+
 -- Route risk: for each route sample, could a zombie get there before we do (plus safety)?
 -- Pursuers react at once; idle zombies need a moment to notice and count for less.
 function Planner.interception(me, c, zeds, mySpeed)
     local length = dist(me.x, me.y, c.x, c.y)
     local steps = math.max(1, math.ceil(length / Planner.SAMPLE_STEP))
     local total = 0
+    local whole = length / mySpeed + Planner.SAFETY
     for _, z in ipairs(zeds) do
-        if not z.down then
+        -- A zombie that cannot reach even the nearest point of the route before the whole
+        -- route is done cannot cut any part of it off: skip the per-sample check.
+        local delay = z.engaged and 0 or Planner.IDLE_NOTICE_DELAY
+        local soonest = delay + math.max(0, segmentDist(z.x, z.y, me.x, me.y, c.x, c.y) - Model.REACH) / math.max(z.speed, 0.05)
+        if not z.down and soonest < whole then
             local worst = 0
-            local delay = z.engaged and 0 or Planner.IDLE_NOTICE_DELAY
             for k = 1, steps do
                 local f = k / steps
                 local px, py = me.x + (c.x - me.x) * f, me.y + (c.y - me.y) * f
@@ -147,13 +172,24 @@ function Planner.enclosure(x, y, zeds, radius)
             if dx * dx + dy * dy <= radius * radius then
                 local centre = math.floor((math.atan2(dy, dx) + math.pi) / (2 * math.pi) * 36)
                 for k = centre - 3, centre + 3 do
-                    local b = k % 36
+                    local b = (k + 36) % 36   -- Kahlua's % keeps a negative dividend's sign
                     if not bins[b] then bins[b] = true; blocked = blocked + 1 end
                 end
             end
         end
     end
     return blocked / 36
+end
+
+-- Zombies of a horde on the bearing of `c` (its sector counts fully, the two beside it by
+-- half), in tens.
+function Planner.mass(me, c, sectors)
+    local n = #sectors
+    if n == 0 then return 0 end
+    local k = Threat.sector(c.x - me.x, c.y - me.y, n)
+    -- Kahlua's % keeps the sign of the dividend (Java semantics): wrap by hand.
+    local left, right = k == 1 and n or k - 1, k == n and 1 or k + 1
+    return (sectors[k] + 0.5 * (sectors[left] + sectors[right])) / 10
 end
 
 function Planner.openness(c, world)
@@ -170,7 +206,8 @@ end
 function Planner.plan(ctx)
     local me, summary, world = ctx.me, ctx.summary, ctx.world
     local W = Planner.W
-    local list = Planner.candidates(me, world, ctx.pois, ctx.current)
+    local horde = (summary.horde or 0) >= Planner.HORDE and #summary.engaged > 0
+    local list = Planner.candidates(me, world, ctx.pois, ctx.current, horde)
     local mySpeed = math.max(ctx.mySpeed or Model.playerPrior.walk, 0.3)
     -- How much concealment is worth: high when we cannot simply outpace the pursuers.
     local outpaced = summary.pursuitSpeed >= mySpeed * 0.9
@@ -188,6 +225,7 @@ function Planner.plan(ctx)
             detour = blocked and 1 or 0,
             stick = (ctx.current and dist(c.x, c.y, ctx.current.x, ctx.current.y) < 2.5) and 1 or 0,
             entry = (c.poi and c.poi.entry) and (c.poi.safehouse and 2 or 1) or 0,
+            mass = horde and Planner.mass(me, c, summary.sectors or {}) or 0,
         }
         local t = c.terms
         -- Trees cost less when they are the way to break sight of slow pursuers, but never
@@ -195,7 +233,7 @@ function Planner.plan(ctx)
         local treeWeight = W.tree * ((summary.seen and not outpaced) and 0.7 or 1)
         c.score = W.progress * t.progress - W.intercept * t.intercept - W.crowd * t.crowd
             - treeWeight * t.tree + W.open * t.open - W.travel * t.travel - W.detour * t.detour
-            + W.stick * t.stick + W.entry * t.entry * hideValue
+            + W.stick * t.stick + W.entry * t.entry * hideValue - W.mass * t.mass
         if t.open < 0.4 and not (c.poi and c.poi.entry) then c.score = c.score - 2 end
         for _, bad in ipairs(ctx.avoid or {}) do
             if dist(c.x, c.y, bad.x, bad.y) < 3.5 then c.score = c.score - 6 end
@@ -240,8 +278,8 @@ function Planner.plan(ctx)
     local best = list[1]
     if best then
         local t = best.terms
-        best.why = string.format("to=%.0f,%.0f prog=%.2f int=%.2f crowd=%.2f encl=%.2f tree=%.2f hid=%s open=%.2f",
-            best.x, best.y, t.progress, t.intercept, t.crowd, t.enclosure or 0, t.tree, tostring(t.hidden), t.open)
+        best.why = string.format("to=%.0f,%.0f prog=%.2f int=%.2f crowd=%.2f encl=%.2f tree=%.2f hid=%s open=%.2f mass=%.1f",
+            best.x, best.y, t.progress, t.intercept, t.crowd, t.enclosure or 0, t.tree, tostring(t.hidden), t.open, t.mass)
     end
     return best, list
 end

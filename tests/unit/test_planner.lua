@@ -107,3 +107,67 @@ T.case("inside, rooms of the building stay available", function()
     for _, c in ipairs(list) do if c.x >= 0 then inside = inside + 1 end end
     T.truthy(inside > 0, "interior candidates kept")
 end)
+
+T.case("horde mass on a bearing counts its sector and half of each neighbour", function()
+    local sectors = {}
+    for k = 1, 16 do sectors[k] = 0 end
+    sectors[1], sectors[2], sectors[16], sectors[9] = 10, 4, 6, 30
+    -- Due east: (10 + 0.5 * (4 + 6)) / 10 = 1.5; due west: (30 + 0) / 10 = 3.
+    T.near(Planner.mass(me, { x = me.x + 20, y = me.y }, sectors), 1.5, 1e-9, "east")
+    T.near(Planner.mass(me, { x = me.x - 20, y = me.y }, sectors), 3.0, 1e-9, "west")
+    T.near(Planner.mass(me, { x = me.x, y = me.y + 20 }, sectors), 0, 1e-9, "north")
+end)
+
+-- The interception term as first written: every zombie checked at every route sample.
+local function bruteInterception(c, zeds, mySpeed)
+    local length = Planner.dist(me.x, me.y, c.x, c.y)
+    local steps = math.max(1, math.ceil(length / Planner.SAMPLE_STEP))
+    local total = 0
+    for _, z in ipairs(zeds) do
+        if not z.down then
+            local worst = 0
+            local delay = z.engaged and 0 or Planner.IDLE_NOTICE_DELAY
+            for k = 1, steps do
+                local f = k / steps
+                local px, py = me.x + (c.x - me.x) * f, me.y + (c.y - me.y) * f
+                local tZ = delay + math.max(0, Planner.dist(z.x, z.y, px, py) - Model.REACH) / math.max(z.speed, 0.05)
+                local excess = (length * f / mySpeed + Planner.SAFETY - tZ) / Planner.SAFETY
+                if excess > worst then worst = excess end
+            end
+            if worst > 0 then total = total + math.min(worst, 2) * (z.engaged and 1 or Planner.IDLE_WEIGHT) end
+        end
+    end
+    return total
+end
+
+T.case("skipping zombies that cannot reach a route changes no interception value", function()
+    -- A fixed pseudo-random crowd, every candidate of a horde plan: same totals as checking
+    -- every zombie at every sample.
+    local seed = 7
+    local function rnd() seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 end
+    local zeds = {}
+    for i = 1, 40 do
+        local class = (i % 3 == 0) and Model.FAST or Model.SHAMBLER
+        zeds[i] = T.zed(i, (rnd() - 0.5) * 60, (rnd() - 0.5) * 60, class, { targetsMe = i % 4 ~= 0 })
+    end
+    local s = summaryFor(zeds)
+    for _, c in ipairs(Planner.candidates(me, T.world(), nil, nil, true)) do
+        T.near(Planner.interception(me, c, s.all, 3.7), bruteInterception(c, s.all, 3.7), 1e-9,
+            string.format("candidate %.1f,%.1f", c.x, c.y))
+    end
+end)
+
+T.case("inside a closing horde the way out leads through the gap, past the ring", function()
+    -- Forty shamblers on a ring of 24 tiles, all after us, leave a gap from 60 to 120
+    -- degrees (north). Every destination inside the ring is one the ring closes on; the
+    -- way out is north and beyond 24 tiles.
+    local zeds = {}
+    for i = 1, 40 do
+        local a = math.rad(120 + (i - 0.5) * 300 / 40)
+        zeds[i] = T.zed(i, me.x + 24 * math.cos(a), me.y + 24 * math.sin(a), Model.SHAMBLER, { targetsMe = true })
+    end
+    local best = plan(T.world(), zeds, { mySpeed = 3.7 })
+    local bearing = math.deg(math.atan2(best.y - me.y, best.x - me.x))
+    T.truthy(bearing > 60 and bearing < 120, "bearing " .. bearing)
+    T.truthy(Planner.dist(me.x, me.y, best.x, best.y) > 24, "past the ring, best=(" .. best.x .. "," .. best.y .. ")")
+end)
