@@ -79,7 +79,8 @@ function Climb.judge(c, opt, walk, arrive, landing, emergency)
     -- zombies on the ground may be waiting.
     local exposed = up and Climb.exposedSeconds(c) or 0
     local margin = arrive - (walk + exposed) - 0.8
-    if not up then margin = math.min(margin, landing - (walk + climb) - 1.0) end
+    -- The far end must be clear when we get there, whichever way we climb.
+    margin = math.min(margin, landing - (walk + climb) - 1.0)
     if margin < 0 then return false, margin, "they would reach us first" end
     return true, margin - risk * 10, up and "climb out of reach" or "climb down and away"
 end

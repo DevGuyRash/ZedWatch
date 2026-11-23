@@ -52,3 +52,10 @@ T.case("climbing down needs the ground below clear for the whole climb", functio
     T.eq((Climb.judge(fit, down, 1, 10, 5)), false, "met at the bottom")
     T.truthy((Climb.judge(fit, down, 1, 10, 12)), "clear below")
 end)
+
+T.case("never climb up into zombies waiting at the top", function()
+    local rope = { kind = "rope", down = false, floors = 1 }
+    -- Up at 0.08: 4.17 s. A zombie at the top reaches the landing in 3 s: 3 - (1 + 4.17) - 1 < 0.
+    T.eq((Climb.judge(fit, rope, 1, 10, 3)), false, "zombie upstairs")
+    T.truthy((Climb.judge(fit, rope, 1, 10, 1e9)), "nobody upstairs")
+end)

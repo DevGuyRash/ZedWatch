@@ -263,7 +263,8 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
         local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and s.nearest > 6
         if (ctl.badClimbs[key] or -1) < t and not leavesRefuge then
             local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
-            local landing = opt.down and arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ) or 1e9
+            -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
+            local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
             local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
             if ok and walk < 6 and (not bestMargin or margin > bestMargin) then
                 best, bestMargin, bestWhy = opt, margin, why
@@ -324,7 +325,7 @@ function Tactics.climbStep(ctl, player, snap, s, t)
                 Motor.goTo(ctl.motor, player, c.opt.x, c.opt.y, c.opt.z, t, 0.3)
             end
             ctl.moving = true
-        elseif target and (onIt or gap < 2.5 or (ctl.motor.status == "failed" and gap < 4.5)) then
+        elseif target and (onIt or gap < 4.5) then
             Motor.stop(ctl.motor, player)
             ctl.moving = false
             ctl.fight.waitFor = nil
@@ -427,7 +428,7 @@ function Tactics.tieRope(ctl, player, snap, s, t)
     ctl.gait = "run"
     Motor.goTo(ctl.motor, player, best.x, best.y, me.z, t, 0.6)
     ctl.moving = true
-    log(string.format("tying an escape rope (margin %.1fs)", bestMargin))
+    log(string.format("tying an escape rope (margin %.1fs)", math.min(bestMargin, 999)))
     return true
 end
 
