@@ -48,6 +48,41 @@ impl Score {
     }
 }
 
+/// Scores already played, kept in the evidence directory's `scores.tsv` as each finishes, so
+/// an interrupted search resumes where it stopped (`--resume`).
+struct Cache {
+    path: std::path::PathBuf,
+    scores: Mutex<BTreeMap<String, Score>>,
+}
+
+impl Cache {
+    fn open(evidence: &Path) -> Result<Cache> {
+        let path = evidence.join("scores.tsv");
+        let mut scores = BTreeMap::new();
+        for line in std::fs::read_to_string(&path).unwrap_or_default().lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() == 8 {
+                let n = |i: usize| f[i].parse::<i64>().unwrap_or(0);
+                scores.insert(f[..4].join("\t"), Score { survived: n(4), rounds: n(5), bites: n(6), kills: n(7) });
+            }
+        }
+        Ok(Cache { path, scores: Mutex::new(scores) })
+    }
+
+    fn get(&self, key: &str) -> Option<Score> {
+        self.scores.lock().unwrap().get(key).copied()
+    }
+
+    fn put(&self, key: String, s: Score) -> Result<()> {
+        use std::io::Write as _;
+        let mut scores = self.scores.lock().unwrap();
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        writeln!(file, "{key}\t{}\t{}\t{}\t{}", s.survived, s.rounds, s.bites, s.kills)?;
+        scores.insert(key, s);
+        Ok(())
+    }
+}
+
 /// Values as the arena takes them: "path=value;...".
 fn spec(values: &BTreeMap<String, f64>) -> String {
     values.iter().map(|(p, v)| format!("{p}={v}")).collect::<Vec<_>>().join(";")
@@ -104,14 +139,21 @@ fn score(text: &str) -> Score {
     s
 }
 
-/// Play `rounds` rounds from `first` of every scenario (or those matching `filter`) with `values`.
-fn evaluate(game_dir: &Path, classpath: &str, values: &BTreeMap<String, f64>, filter: &str, first: u32, rounds: u32) -> Result<Score> {
+/// Play `rounds` rounds from `first` of every scenario (or those matching `filter`) with
+/// `values`, or take the score from the cache when it was played before.
+fn evaluate(game_dir: &Path, classpath: &str, cache: &Cache, values: &BTreeMap<String, f64>, filter: &str, first: u32, rounds: u32) -> Result<Score> {
+    let key = format!("{filter}\t{first}\t{rounds}\t{}", spec(values));
+    if let Some(s) = cache.get(&key) {
+        return Ok(s);
+    }
     let args = [filter.to_string(), String::new(), rounds.to_string(), first.to_string(), String::new(), "0".to_string(), spec(values)];
-    Ok(score(&arena(game_dir, classpath, &args)?))
+    let s = score(&arena(game_dir, classpath, &args)?);
+    cache.put(key, s)?;
+    Ok(s)
 }
 
 /// Evaluate every candidate, `workers` at a time.
-fn evaluate_all(game_dir: &Path, classpath: &str, candidates: &[BTreeMap<String, f64>], first: u32, rounds: u32, workers: usize) -> Result<Vec<Score>> {
+fn evaluate_all(game_dir: &Path, classpath: &str, cache: &Cache, candidates: &[BTreeMap<String, f64>], first: u32, rounds: u32, workers: usize) -> Result<Vec<Score>> {
     let results: Mutex<Vec<Option<Result<Score>>>> = Mutex::new((0..candidates.len()).map(|_| None).collect());
     let next = Mutex::new(0usize);
     std::thread::scope(|scope| {
@@ -127,7 +169,7 @@ fn evaluate_all(game_dir: &Path, classpath: &str, candidates: &[BTreeMap<String,
                     if i >= candidates.len() {
                         break;
                     }
-                    let r = evaluate(game_dir, classpath, &candidates[i], "", first, rounds);
+                    let r = evaluate(game_dir, classpath, cache, &candidates[i], "", first, rounds);
                     results.lock().unwrap()[i] = Some(r);
                 }
             });
@@ -197,14 +239,17 @@ pub struct Options {
     pub passes: u32,
     pub workers: usize,
     pub margin: i64,
+    /// Continue a search in an existing evidence directory, reusing its saved scores.
+    pub resume: bool,
 }
 
 pub fn run(game_dir: &Path, evidence: &Path, o: &Options) -> Result<()> {
-    if evidence.exists() {
-        bail!("evidence directory already exists: {}", evidence.display());
+    if evidence.exists() && !o.resume {
+        bail!("evidence directory already exists: {} (--resume continues it)", evidence.display());
     }
     std::fs::create_dir_all(evidence)?;
     lowest_priority();
+    let cache = Cache::open(evidence)?;
     let classpath = kahlua::classpath(game_dir)?;
     let list = tunables(game_dir, &classpath)?;
     let start: BTreeMap<String, f64> = BTreeMap::new();
@@ -220,7 +265,7 @@ pub fn run(game_dir: &Path, evidence: &Path, o: &Options) -> Result<()> {
         o.valid_first,
         o.valid_first + o.valid_rounds - 1
     )?;
-    let mut best = evaluate(game_dir, &classpath, &values, "", o.train_first, o.train_rounds)?;
+    let mut best = evaluate(game_dir, &classpath, &cache, &values, "", o.train_first, o.train_rounds)?;
     println!("TUNE start: {}/{} survived, bites {}, kills {}", best.survived, best.rounds, best.bites, best.kills);
     writeln!(report, "Start: {} of {} survived, {} bites, {} kills.\n", best.survived, best.rounds, best.bites, best.kills)?;
     for pass in 1..=o.passes {
@@ -233,7 +278,7 @@ pub fn run(game_dir: &Path, evidence: &Path, o: &Options) -> Result<()> {
                 c
             })
             .collect();
-        let scores = evaluate_all(game_dir, &classpath, &candidates, o.train_first, o.train_rounds, o.workers)?;
+        let scores = evaluate_all(game_dir, &classpath, &cache, &candidates, o.train_first, o.train_rounds, o.workers)?;
         writeln!(report, "## Pass {pass}\n\n| Change | Survived | Bites | Kills |\n|---|---|---|---|")?;
         let mut order: Vec<usize> = (0..tries.len()).collect();
         order.sort_by(|a, b| scores[*b].key().cmp(&scores[*a].key()));
@@ -247,12 +292,16 @@ pub fn run(game_dir: &Path, evidence: &Path, o: &Options) -> Result<()> {
             "TUNE pass {pass}: best {} = {} survives {} (incumbent {})",
             tries[top].0, tries[top].1, scores[top].survived, best.survived
         );
-        if scores[top].survived >= best.survived + o.margin {
+        let stop = scores[top].survived < best.survived + o.margin;
+        if !stop {
             values = candidates[top].clone();
             best = scores[top];
             writeln!(report, "\nKept `{}` = {}: {} of {} survived.\n", tries[top].0, tries[top].1, best.survived, best.rounds)?;
         } else {
             writeln!(report, "\nNo change survives {} more rounds than the incumbent ({}): the search stops.\n", o.margin, best.survived)?;
+        }
+        std::fs::write(evidence.join("report.md"), &report)?;
+        if stop {
             break;
         }
     }
@@ -271,13 +320,13 @@ pub fn run(game_dir: &Path, evidence: &Path, o: &Options) -> Result<()> {
     writeln!(report, "| Rounds | Start | Found |\n|---|---|---|")?;
     let mut lines = Vec::new();
     for (label, first, rounds) in [("recorded 0-9", 0u32, 10u32), ("further block", o.valid_first, o.valid_rounds)] {
-        let both = evaluate_all(game_dir, &classpath, &[start.clone(), values.clone()], first, rounds, 2)?;
+        let both = evaluate_all(game_dir, &classpath, &cache, &[start.clone(), values.clone()], first, rounds, 2)?;
         lines.push((label.to_string(), both[0], both[1]));
     }
     let (mut hs, mut hv) = (Score::default(), Score::default());
     for (sc, round) in &open {
-        let a = evaluate(game_dir, &classpath, &start, sc, *round, 1)?;
-        let b = evaluate(game_dir, &classpath, &values, sc, *round, 1)?;
+        let a = evaluate(game_dir, &classpath, &cache, &start, sc, *round, 1)?;
+        let b = evaluate(game_dir, &classpath, &cache, &values, sc, *round, 1)?;
         for (acc, s) in [(&mut hs, a), (&mut hv, b)] {
             acc.survived += s.survived;
             acc.rounds += s.rounds;
@@ -317,6 +366,17 @@ mod tests {
         // only 0.8.
         let m = moves(&list, &BTreeMap::new());
         assert_eq!(m, vec![("Brain.WEIGHTS.fight.kill".to_string(), 19.5), ("Brain.WEIGHTS.fight.kill".to_string(), 11.54), ("Brain.REFLEX_SHOVE".to_string(), 0.8)]);
+    }
+
+    #[test]
+    fn saved_scores_are_read_back_when_a_search_resumes() {
+        let dir = std::env::temp_dir().join(format!("zw-tune-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Score { survived: 255, rounds: 260, bites: 31, kills: 140 };
+        Cache::open(&dir).unwrap().put("\t10\t20\tBrain.CLOSE=5".to_string(), s).unwrap();
+        assert_eq!(Cache::open(&dir).unwrap().get("\t10\t20\tBrain.CLOSE=5"), Some(s));
+        assert_eq!(Cache::open(&dir).unwrap().get("\t10\t20\t"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -116,6 +116,9 @@ enum Cmd {
         /// Rounds a move must survive beyond the incumbent's to be kept.
         #[arg(long, default_value_t = 3)]
         margin: i64,
+        /// Continue an interrupted search in its evidence directory, reusing its saved scores.
+        #[arg(long)]
+        resume: bool,
     },
     /// Start a disposable server + headless client session and keep it running.
     Session {
@@ -203,10 +206,10 @@ fn main() -> Result<()> {
         }
         Cmd::Facts { check, accept_engine } => facts::run(&game::game_dir(cli.game.as_deref())?, check, accept_engine)?,
         Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
-        Cmd::Tune { evidence, train_rounds, train_first, valid_rounds, valid_first, passes, workers, margin } => tune::run(
+        Cmd::Tune { evidence, train_rounds, train_first, valid_rounds, valid_first, passes, workers, margin, resume } => tune::run(
             &game::game_dir(cli.game.as_deref())?,
             &evidence,
-            &tune::Options { train_first, train_rounds, valid_first, valid_rounds, passes, workers, margin },
+            &tune::Options { train_first, train_rounds, valid_first, valid_rounds, passes, workers, margin, resume },
         )?,
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
