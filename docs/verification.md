@@ -216,6 +216,33 @@ Results of the runs on this code:
   - `fight-all-four` took no zombie damage and killed three of four.
   - Three died: `waves-house` (run before the shelter fix), `road-open` (about 117 zombies on open ground), and `horde-all-four-xl`. In the 250-zombie run the ring was closed on every side by the time all were alerted, and no direction gave the planner real progress.
 
+## Fight entry, cornered fights and horde breakout (fifth round)
+
+Every hit and death in the fourth round's full run was traced in the decision log. Most followed one pattern: a fight started while fast zombies chased in a line, waited for the leader, and was given up only once the second one was a tile or two away, too late to outrun a lunge. The fixes:
+
+| Finding | Fix |
+|---|---|
+| The fight queue test counted the second arrival from now, not from the first kill's start: two fast shamblers 0.8 s apart passed as winnable whenever the first was close. | Fast zombies (1.2 tiles/s or more) are counted from the first arrival. Slow ones keep the kiting allowance, because walking backwards spaces them out. |
+| Cornered, the fight drove its own short step back at a walk or jog, and with nowhere to step it stood still while a crowd closed in. | A cornered fight only strikes what is at arm's length; movement stays with the escape planner and its gait. A step back with nowhere to go also hands movement to the planner. |
+| In big hordes, planning saw only the nearest 60 zombies and destinations up to 22 tiles out, all inside the closing ring. | The whole horde within 40 tiles is counted by bearing. Against 30 or more, the planner adds destinations 30 and 38 tiles out, charges each bearing for the horde behind it, and judges routes at a jog. Zombies that cannot reach any part of a route are skipped in the interception check, which leaves its value unchanged. |
+| Kahlua's `%` keeps a negative dividend's sign (Java semantics), so the enclosure term counted bins −3..−1 apart from 33..35. | Wrap indices explicitly. |
+| The new queue rule indexed an empty list when every pursuer was beyond 25 tiles; the error repeated every think step and hung the client in run i2. | Handle the empty queue; a unit case covers it. |
+
+Results on this code:
+- `road-fenced`, `road-open`, `road-forest` and `road-cornfield` all survived untouched (run i3). In the fourth round, `road-open` died and `road-fenced` and `road-forest` took one hit each.
+- The field, house and forest five-minute waves took no zombie hits, but killed fewer than the three required. The town waves took one hit (run i2).
+- `horde-all-four` (150) survived untouched. `horde-all-four-xl` (250, bare hands) still died: all 250 noticed the survivor within a second, with the nearest 3.8 tiles away, and no bearing was open by then.
+- `fight-fast-pair` survived untouched in both rounds but killed neither zombie. The stricter queue test declines two fast shamblers arriving close together, so the survivor escapes instead of fighting (run i4).
+- `fight-shambler-trio` survived untouched with all three kills in the canonical layout. In the rotated round-2 layout it took three hits, after a sprint past a tree knocked the survivor down with the nearest zombie two tiles off (run i4).
+- `fight-all-four` killed one of four with no zombie damage. `rope-down-escape` took four hits: the rope was rejected because the walk plus 2.2 s at the sill came 1.2 s too late against the fast zombies, and the survivor was knocked down repeatedly in the small room.
+
+### Still open
+
+- Fast pairs and mixed fights: the safe queue test escapes rather than fighting. Splitting a pair, by shoving the leader down and finishing it before the second arrives, would win those fights.
+- Sprint falls near trees during fights: the gait downgrade near trees applies to the escape route, not to a fight's stop from a sprint.
+- A 250-zombie ring that closes all at once around a bare-handed survivor.
+- The upstairs rope escape against fast zombies when the climb's timing is marginal.
+
 ## Limits of this evidence
 
-One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
+One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping, even though ZedWatch shoves a zombie at bite range. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
