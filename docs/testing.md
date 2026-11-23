@@ -1,6 +1,6 @@
 # Testing ZedWatch
 
-ZedWatch is tested the way it is used: inside a real Project Zomboid multiplayer game. The Rust lab (`lab/`, binary `zw-lab`) starts a loopback dedicated server and a headless game client, then stages scenarios and scores them. Pure-module unit tests run in the game's own Kahlua interpreter and cover decision boundaries that live runs cannot enumerate.
+ZedWatch is tested the way it is used: inside a real Project Zomboid multiplayer game. The Rust lab (`lab/`, binary `zw-lab`) starts a loopback dedicated server and a headless game client, then stages scenarios and scores them. Between the game and the unit tests, the arena plays whole fights in a hermetic model of the engine's combat under worst-case rules, many rounds in a minute. Pure-module unit tests run in the game's own Kahlua interpreter and cover decision boundaries that live runs cannot enumerate.
 
 ## Requirements
 
@@ -19,6 +19,10 @@ cargo run -p zedwatch-lab --bin zw-lab -- build
 # Unit tests in the game's Kahlua interpreter
 cargo run -p zedwatch-lab --bin zw-lab -- unit
 
+# The doomsday arena: whole fights in the hermetic Sim world, no game needed beyond its interpreter
+cargo run -p zedwatch-lab --bin zw-lab -- arena
+cargo run -p zedwatch-lab --bin zw-lab -- arena fast-ring --round 3 --rounds 1 --explain
+
 # The scenario suite (one round), or a subset, or several randomised rounds
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-1
 cargo run -p zedwatch-lab --bin zw-lab -- scenario --evidence .lab/run-2 --only horde --only sprinter
@@ -34,6 +38,14 @@ cargo run -p zedwatch-lab --bin zw-lab -- stop --evidence .lab/explore
 ```
 
 A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
+
+## The arena
+
+The arena (`tests/arena`, never shipped) runs whole fights in the Sim world with ZedWatch's own decision code in the loop, exactly as the controller drives it: Threat assesses what Sim shows every 0.2 s think step, Brain decides whether and how to fight, the escape planner and gait run otherwise, and the frame reflex acts in between. Brain plans with the doom rules, and the world runs under them too, with seeded dice and every action answered up to 0.05 s late beyond the engine's own latency. What is tested is whether worst-case plans survive a world that is no kinder.
+
+The doomsday scenarios come first: a sprinter behind the survivor's back, a fast pincer against a weak and tired survivor with a bat, a tight file of shamblers, a crawler underfoot, a ring of six fast shamblers, bare hands against a fast shambler, an exhausted survivor against three, a sprinter pair from opposite sides, shamblers climbing in through a window every three seconds, a minute of zombies from every side, and fighting switched off. One normal-luck and one good-luck case close the list, to check that what survives the worst case also does well when luck is fair or kind.
+
+Each scenario is played ten times by default (`--rounds N` for another count, `--round K` to start from round K). Round 0 is the scenario as written; later rounds reseed the dice, turn the whole scene by up to 20 degrees, and move each zombie up to a tenth nearer or farther and 0.3 tiles aside (zombies climbing in through a window stay at the window). A decision path is chaotic enough that one arrangement can be survived by luck of timing, so changes are judged by survival over many rounds, not one. Each scenario's line reports rounds survived, bites (and the first), kills, falls, bumps, decision time (mean, 95th percentile and worst, in milliseconds), the rounds lost, and a fingerprint of the survivor's paths. The fingerprint is the same whether a scenario runs alone or with the others; a difference means the arena is no longer hermetic. `--trace` prints every decision and bite, `--steps` also every step with a zombie within two tiles, and `--explain` every decision's leading candidates and what their scores are made of. Some doomsday rounds are not survived yet, so ten rounds from round 0 act as a ratchet: the command fails when a scenario survives fewer of them than `tests/arena/baseline.lua` records, and names any that survives more, so the record can be raised with the change that earned it. Any other selection, such as replaying one lost round, fails on any round not survived.
 
 ## How a session works
 

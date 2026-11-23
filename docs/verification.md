@@ -257,6 +257,37 @@ Against the baselines, the fast pair and the four-kind fight are now won without
 - A 250-zombie ring that closes all at once around a bare-handed survivor.
 - The upstairs rope escape against fast zombies when the climb's timing is marginal.
 
+## The doomsday arena (sixth round)
+
+Close combat moved into three pure modules: Rules (the engine's combat facts and the doom, normal and happy profiles), Sim (a hermetic model of the engine, deciding nothing) and Brain (decisions, played forward in Sim under doom). The arena plays whole fights in Sim with the real decision stack, so a change can be judged over many rounds in a minute instead of one game run. One arena round per scenario said 13 of 13 survived; ten rounds each, reseeded and rearranged, said 118 of 130. Decision paths are chaotic: one arrangement can be survived by luck of timing, so every step below was judged over the same 130 rounds.
+
+| Change | Rounds survived |
+|---|---|
+| Ten rounds of the code that survived one round of each | 118 of 130 |
+| A closing ring of pursuers makes the planner look past it and weigh enclosure three times; a zombie too close for a blow to land is shoved | 125 |
+| Blows are checked where zombies are at the blow's exact moment, not at the 0.1 s step's start; a bite too near for a shove to stop is answered with a guarding swing | 128 |
+| The engine's answer delay is honoured inside a step (it was rounded away, so the doom latency never applied) | 114 |
+| The ambush trigger and the game's ambush range count that delay; the reflex counts only bites not yet landed | 119 |
+| The planner's interception follows zombies along their pursuit curves; the gait judges flight in the best direction | 128 |
+
+Tried and rejected on the same rounds:
+- Looking 2.5 or 3 seconds ahead instead of 2: 113 and 112 (the closing ring was the planner's trap, not short sight).
+- Doubling or tripling the weight of end-of-horizon danger: 116 both times.
+- Penalising zombies that arrive faster than they can be answered one at a time (weights 100 to 400): no change, so it stays off.
+- Counting lunges in the planner's interception, on top of its 1.6 s safety margin: 117. Nearly every way out looked cut off; close combat plays lunges out already.
+- Thinking with the whole simulation at the moment the survivor is free again, instead of the frame reflex: 116. A fast, certain strike at the zombie at hand beat a planned move at that moment.
+
+The two rounds still lost: a tight file of three shamblers walked into two at once (`shambler-file`, round 1), and the endless minute (round 0). Close-quarters decisions take 1-6 ms on average and 4-30 ms at the 95th percentile in the arena's fresh interpreter, down from 2-10 and up to 30 before Sim's inner loop, the candidate set and the planner's route checks were reworked (the reworks left every arena fingerprint unchanged).
+
+### In the game (run m1)
+
+Run m1 put this code through fifteen scenarios in the real game: 9 passed.
+- Every escape passed untouched: `field-sprinter-pack`, `horde-surround`, `close-emergency`, `sprinter-close`, `low-endurance-sprinters` and `road-open`, with the chase-based interception and the best-direction gait.
+- `fight-lone-shambler` (1 kill), `fight-fast-pair` (both kills) and `fight-crawlers` (both kills) passed untouched; in run k3 the first two took one and three hits.
+- On the eight fight and wave scenarios run k3 also ran, zombie hits fell from 30 (and a death in `fight-all-four`) to 7, and passes rose from two to three. `fight-shambler-trio` took two hits (k3: ten), `fight-all-four` one with one kill (k3: died), `waves-field` three with four kills (k3: two with four), and `fight-mixed-types` none but killed only one of the three required (k3: one hit, three kills).
+- `fight-unarmed-shambler` took a hit (k3: untouched), and so did a bare-handed fight with a lone fast shambler at the end of `field-fast-ring`. In both, the combat trace shows the zombie starting its bite 0.62-0.66 tiles away, beyond the 0.6 tiles inside which the doom rules let a shove connect, so the reflex waited until the zombie had crept closer and pressed the shove 80-170 ms into the bite: too late. In run k3 the same fight shoved the zombie while it was still 1.11-1.18 tiles away, and the shoves connected at 0.77-0.84 tiles. The engine works out a shove's hit list again when the blow lands (`CombatManager.attackCollisionCheck`), within BareHands' 1.1-tile reach (0.2 more on a zombie lunging at the survivor), so Rules' "within 0.6 tiles when pressed" was measured at the wrong moment.
+- In `fight-shambler-trio` and `waves-field`, swings started at zombies still 0.9-1.2 tiles away, timed to land as they arrived, did not connect, and the zombies bit from 0.60-0.64 tiles, at the weapons' 0.61-tile MinRange.
+
 ## Limits of this evidence
 
 One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping, even though ZedWatch shoves a zombie at bite range. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
