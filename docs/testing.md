@@ -56,6 +56,14 @@ Fight scenarios give the survivor a weapon (or none) and require kills as well a
 
 Wave scenarios last five minutes, in a field, at a house, in the woods and in town. Ten reinforcement waves of three zombies arrive from a new side every 25 seconds, alternating shamblers and fast shamblers. Climb scenarios use a two-storey house in town and a railroad car with a ladder. The lab hangs a sheet rope from the house's upstairs window on the server, which first opens the window, since a rope goes only on an open window. The four scenarios are a rope up from the ground, the ladder onto the car's roof, a rope down from upstairs, and tying a rope. The last starts with sheet ropes, a hammer and nails, because that window has nothing to tie to. Crawlers are mixed into the horde, town, forest, indoor and wave scenarios, and into a three-type fight.
 
+**All four kinds at once.** These scenarios mix shamblers, fast shamblers, sprinters and crawlers:
+- `fight-all-four`: one of each kind with an axe, all four kills required;
+- `mix-all-field`, `mix-all-town`, `mix-all-forest` and `mix-all-house`: escapes with bare hands, a crowbar, a bat and an axe;
+- `horde-all-four` (150 zombies) and `horde-all-four-xl` (250);
+- the wave runs, where every third wave adds a crawler and every fourth a sprinter.
+
+**Road hordes** (`road-fenced`, `road-open`, `road-forest`, `road-cornfield`) put the survivor on a real straight road found by a terrain survey of the map: fenced on both sides, open fields on both sides, woods on both sides, or a corn field on one side. Groups start up-road, down-road and in the fields. Then eleven ever larger waves arrive from up-road, down-road and both sides over four minutes, about 117 zombies of all four kinds, with an axe and three bandages.
+
 `rest-recovers` starts exhausted with nothing near and requires the survivor to sit down and recover. `encumbered-no-bag` requires holding the heaviest loose item in a free hand.
 
 A fight only requires kills of zombies that actually reached the client. Several zombies created in the same server tick do not always replicate, so the lab spawns one zombie per command.

@@ -194,6 +194,28 @@ With crawlers mixed in, the following passed untouched: the 120-zombie horde, to
 - **Clear the area, bandaging, resting and no-bag encumbrance:** passed.
 - **Five-minute waves:** the forest survived untouched; the house survived with 2 hits; the field and town died. The waves remain the unsolved case described above.
 
+## All four kinds, road hordes and bigger hordes (fourth round)
+
+None of the earlier scenarios mixed all four kinds, and sprinters never met crawlers. Every failure in the previous full run was traced in the decision log. The fixes:
+
+| Finding | Fix |
+|---|---|
+| Swings from the very edge of weapon reach missed; the zombie closed in during the recovery and bit. | Strike from 0.1 tiles inside reach, earlier for a zombie closing in (it walks into the blow during the 0.35 s windup). |
+| A fight judged "10 manageable" because the ten were strung out in time. | Winnable fights take on at most five nearby zombies (seven when clearing). |
+| Waiting for a leader while a second fast shambler closed. | Pursuers within three tiles are expected to lunge. |
+| Cornered by nineteen, the fight chose to wait for the next zombie. | A fight is judged winnable first; a cornered fight only strikes at arm's length and otherwise breaks away. |
+| A house wave run sheltered while the crowd outside passed a dozen, then was pinned when they broke in. | Beyond six pursuers, leave while an escape route nobody can cut off exists. |
+| A ladder approach stalled while the path request waited behind the zombies' own path finding. | Path latency counts in a climb's walk time; a climb not yet started is dropped when a zombie reaches arm's length. |
+| The options menu threw while building ZedWatch's sliders: the game's translator treats `%` in a label as a format placeholder, so every option after "endurance before sprinting (%)" was missing from the menu, ever since the first release. | Relabelled "(percent)"; verified in game that all 19 options get their rows. |
+
+Results of the runs on this code:
+- `mix-all-field`, `mix-all-town`, `mix-all-forest`, `mix-all-house` and `horde-all-four` (150 zombies, all four kinds) survived untouched, and the bat trio, fast pair and mixed-type fights passed untouched with every kill (run g1).
+- On the final code (run g2):
+  - The mixed-type fight, `horde-all-four`, `road-cornfield` and `ladder-escape` survived untouched.
+  - The field, forest and town waves, `road-fenced`, `road-forest` and `rope-down-escape` survived with one hit each.
+  - `fight-all-four` took no zombie damage and killed three of four.
+  - Three died: `waves-house` (run before the shelter fix), `road-open` (about 117 zombies on open ground), and `horde-all-four-xl`. In the 250-zombie run the ring was closed on every side by the time all were alerted, and no direction gave the planner real progress.
+
 ## Limits of this evidence
 
 One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping; ZedWatch does not shove zombies away. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
