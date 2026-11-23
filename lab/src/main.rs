@@ -1,5 +1,6 @@
 //! `zw-lab`: build, test, and exercise ZedWatch against a real headless multiplayer game.
 
+mod calibrate;
 mod facts;
 mod game;
 mod kahlua;
@@ -72,6 +73,16 @@ enum Cmd {
     /// weapon type, every melee weapon's script values) into GameFacts.lua and the arena's
     /// weapons.lua; with --check, fail when the committed files no longer match the game.
     Facts {
+        #[arg(long)]
+        check: bool,
+    },
+    /// Measure what no game file holds (how long zombies reel from blows and shoves, how long
+    /// a bite leaves the survivor reeling) from the lab's combat traces into Measured.lua; with
+    /// --check, fail when the committed file no longer matches the traces at hand.
+    Calibrate {
+        /// Evidence directories to read (default: every one under .lab/ with a client log).
+        #[arg(long)]
+        evidence: Vec<PathBuf>,
         #[arg(long)]
         check: bool,
     },
@@ -160,6 +171,7 @@ fn main() -> Result<()> {
             kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds, round, &weapon, hunt)?
         }
         Cmd::Facts { check } => facts::run(&game::game_dir(cli.game.as_deref())?, check)?,
+        Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
             let ready = session.wait_ready(Duration::from_secs(900))?;

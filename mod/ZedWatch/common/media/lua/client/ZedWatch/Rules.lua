@@ -21,6 +21,7 @@
 -- type's facts and its own script values.
 
 local Facts = require "ZedWatch/GameFacts"
+local Measured = require "ZedWatch/Measured"
 
 local Rules = {}
 Rules.facts = Facts
@@ -83,8 +84,8 @@ Rules.engine = {
 Rules.profiles = {
     doom = {
         lungeSpeed = 2.7,        -- tiles/s: measured 2.5-2.6
-        hitReaction = 1.6,       -- s a hit zombie cannot bite: measured 1.67-3.3 (median 2.8)
-        shoveStagger = 0.62,     -- s a shoved zombie is out: measured 0.65-0.87 (median 0.72)
+        hitReaction = 1.6,       -- s a hit zombie cannot bite (measured: Rules.MEASURED)
+        shoveStagger = 0.62,     -- s a shoved zombie is out (measured: Rules.MEASURED)
         shovePush = 0.8,         -- tiles it reels back: measured 0.5-1.2
         hitPush = 0.2,           -- tiles a hit pushes it back
         -- Swings and shoves follow their animations (GameFacts): the blow is checked part way
@@ -107,7 +108,7 @@ Rules.profiles = {
         bumpReach = 0.65,        -- tiles: moving this close into a standing zombie bumps us
         fallTime = 1.6,          -- s down after a fall (measured getting up 1.1 s)
         bumpTime = 0.5,          -- s halted by a bump (measured 0.46)
-        recoil = 2.0,            -- s the survivor cannot act after a bite: measured 1.47-2.94 (median 1.5)
+        recoil = 2.0,            -- s the survivor cannot act after a bite (measured: Rules.MEASURED)
         combatRoll = 1.1,        -- the engine's per-swing speed roll, 1.1-1.2 (IsoGameCharacter.calculateCombatSpeed)
         minRangeMargin = 0.05,   -- a blow inside MinRange plus this misses
         rangeMargin = 0.05,      -- ... and one beyond MaxRange minus this
@@ -133,6 +134,26 @@ Rules.profiles = {
         shoveReach = 1.1, swingMinReach = 0.3,
     },
 }
+
+-- Measured in game (Measured.lua, written from the lab's combat traces by `zw-lab calibrate`):
+-- doom takes the worst reading the game has shown, normal the median, happy the best; which
+-- end is worse for the survivor is given here. With fewer than MIN_MEASURED readings, a
+-- profile keeps its own value above.
+Rules.MIN_MEASURED = 20
+Rules.MEASURED = {
+    hitReaction = "shorter",   -- a zombie reeling from a blow comes on again sooner
+    shoveStagger = "shorter",  -- a shoved zombie comes on again sooner
+    recoil = "longer",         -- the survivor reels longer after a bite
+}
+for name, worse in pairs(Rules.MEASURED) do
+    local m = Measured[name]
+    if m and (m.n or 0) >= Rules.MIN_MEASURED then
+        local worst, best = m.min, m.max
+        if worse == "longer" then worst, best = m.max, m.min end
+        Rules.profiles.doom[name], Rules.profiles.normal[name], Rules.profiles.happy[name] = worst, m.median, best
+    end
+end
+Rules.measured = Measured
 
 local merged = {}
 

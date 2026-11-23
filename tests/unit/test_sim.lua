@@ -135,7 +135,7 @@ T.case("a shambler walking in is met by an ambush swing", function()
     -- From 2.5 tiles it lunges at 2.5 tiles/s. The ambush swings the moment the soonest blow
     -- (0.29 s after the press) would find it 1.15 tiles off, the latest (0.36 s) not inside
     -- 0.45: at 0.246 s. The blow lands at 0.603 s with the zombie 0.99 tiles away (1.15 at
-    -- the soonest, 0.54 s): inside 0.4-1.2 both times, 0.35 damage; it then reels 2.5 s.
+    -- the soonest, 0.54 s): inside 0.4-1.2 both times, 0.35 damage; it then reels (the median measured reaction).
     local out = play(state({ zed(2.5, 0) }), { { kind = "ambush", target = 1, dur = 1.5 } })
     T.near(out.damage, 0.35, 1e-6, "damage")
     T.eq(out.bites, 0, "bites")
@@ -148,11 +148,12 @@ T.case("two fast zombies from opposite sides: a swing leaves the back open, shov
     -- started at 1.04 s and turning about, it guards from 1.14 s, after the bite lands.
     -- Shoving the first instead frees us at 0.72 s (0.04 latency, 0.82 of the 0.83 s shove);
     -- at the next step, 0.8 s, the reflex shoves the second, landing at 0.99 s, before its
-    -- bite; the first, back by 1.3 s, is shoved again before its next bite lands.
+    -- bite. Played for 1.5 s: the first, reeling until about 0.88 s (the measured median
+    -- stagger) and pushed a tile back, cannot land its next bite before about 1.7 s.
     local fast = { speed = 1.3 }
-    local swung = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "swing", target = 1 } })
+    local swung = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "swing", target = 1 } }, N, { horizon = 1.5 })
     T.truthy(swung.bites >= 1, "swing leaves the back open")
-    local shoved = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "shove", target = 1 } })
+    local shoved = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "shove", target = 1 } }, N, { horizon = 1.5 })
     T.eq(shoved.bites, 0, "shove then shove")
 end)
 
@@ -223,12 +224,14 @@ T.case("doom: blows reach less far", function()
 end)
 
 T.case("doom: a bite leaves the survivor recoiling longest", function()
-    -- After a bite the survivor cannot act: doom 2.0 s, normal 1.5 s (measured 1.47-2.94 s).
-    -- A bite at 0.5128 s keeps a doom survivor busy until 2.5128 s.
+    -- After a bite the survivor cannot act for the recoil measured in game (Measured.lua):
+    -- doom the longest 5 %, normal the median. A bite at 0.5128 s keeps a doom survivor busy
+    -- until 0.5128 s plus that.
+    T.truthy(D.recoil > N.recoil, "doom recoils longer")
     local w = Sim.world(state({ zed(0.7, 0) }), D)
     while w.t < 0.6 do Sim.step(w) end
     T.eq(w.out.bites, 1, "bitten")
-    T.near(w.me.free, LAND + 2.0, 1e-6, "busy until")
+    T.near(w.me.free, LAND + D.recoil, 1e-6, "busy until")
 end)
 
 T.case("the world is reproducible: the same seed gives the same fight", function()

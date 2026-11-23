@@ -91,8 +91,9 @@ T.case("the state reads pursuit, reeling, biting and the floor from the engine's
     -- Nearest first: the biter (1.41), the shoved one (1.5), the lunger (2), the idle (4), the downed (4.24).
     T.eq(refs[1], entries[4], "order")
     T.near(st.zeds[1].biteAt, 0.2, 1e-9, "bite under way")
-    -- A shove stagger lasts 0.62 s in doom: 0.32 s left.
-    T.near(st.zeds[2].staggerLeft, 0.32, 1e-9, "shove stagger left")
+    -- A shove stagger lasts D.shoveStagger in doom (the soonest 5 % measured): 0.3 s in, the
+    -- rest is left.
+    T.near(st.zeds[2].staggerLeft, D.shoveStagger - 0.3, 1e-9, "shove stagger left")
     T.eq(st.zeds[2].staggerKind, "shove", "kind")
     T.eq(st.zeds[3].noticeIn, 0, "the lunger comes at once")
     T.eq(st.zeds[4].noticeIn, 1.0, "the idle one needs a moment")
@@ -245,7 +246,7 @@ T.case("a reeling zombie is hit again before it recovers (replayed from the lab)
     -- From run k2 (fight-mixed-types), normal rules: health 0.77, 1.18 tiles ahead, 0.7 s left
     -- of a hit reaction; an axe doing 0.42 a blow with a learned 1.08 s swing. In game it was
     -- shoved again and again. Swinging now lands at 0.40 s (0.04 s latency, then a quarter of
-    -- the clip its 1.08 s swing implies), inside reach: 0.42 damage, and it reels another 2.5 s.
+    -- the clip its 1.08 s swing implies), inside reach: 0.42 damage, and it reels again (normal: the median measured reaction).
     local axe2 = { range = 1.2, minRange = 0.61, swing = 1.08, damage = 0.42, hits = 2, angle = 0.72, endurance = 0.01 }
     local st = state({ zed(1.18, -0.17, { speed = 0.62, seen = 2.5, staggerLeft = 0.7, health = 0.77 }) },
         { fx = 0.99, fy = -0.13 }, axe2)
