@@ -266,12 +266,16 @@ end
 -- Melee: face the zombie and attack the way the attack button does (vanilla calls
 -- DoAttack from its attack handler). The engine picks the move itself: a swing with a
 -- weapon, a shove with bare hands or at point-blank range, a stomp on a zombie on the floor.
-function Motor.strike(m, player, zombie)
+-- `shove` asks for a shove even with a weapon in hand, the way vanilla's own shove input
+-- does (IsoPlayer.setDoShove before the attack); otherwise the engine swings the weapon,
+-- whatever the distance (a zombie inside the weapon's minimum range gets a missed swing).
+function Motor.strike(m, player, zombie, shove)
     Motor.stop(m, player)
     Motor.standUp(player)
     player:faceThisObject(zombie)
     m.ownSwingT = getTimestampMs() / 1000
-    player:DoAttack(0)
+    player:setDoShove(shove == true)
+    return player:DoAttack(0)
 end
 
 -- Turn to watch a zombie without moving.
