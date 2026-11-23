@@ -56,7 +56,15 @@ function Hud.parts(ctl, player)
     local opts = ctl.opts or {}
     local pursuing = #s.engaged
     if ctl.mode == "engaged" then
-        local parts = { "ZedWatch: " .. (TACTIC_WORD[ctl.tactic] or tostring(ctl.tactic or "in control")) }
+        local word = TACTIC_WORD[ctl.tactic] or tostring(ctl.tactic or "in control")
+        -- The climb tactic has phases: getting to the rope or ladder, tying one, climbing.
+        if ctl.tactic == "climb" then
+            if ctl.tie then word = "tying an escape rope"
+            elseif ctl.climb and ctl.climb.stage == "approach" then
+                word = "heading for a " .. (ctl.climb.opt and ctl.climb.opt.kind or "rope")
+            end
+        end
+        local parts = { "ZedWatch: " .. word }
         if ctl.moving and ctl.gait then parts[#parts + 1] = GAIT_WORD[ctl.gait] or ctl.gait end
         if pursuing > 0 then
             parts[#parts + 1] = string.format("%d pursuing, nearest %.1f tiles", pursuing, s.nearestEngaged or 0)

@@ -71,3 +71,19 @@ T.case("when even headline and hint overflow, the headline is cut, not the hint"
     -- 47-wide hint + "... | " leaves 7 characters of the headline at width 60.
     T.eq(string.sub(text, 1, 10), "ZedWatc...", "headline start kept")
 end)
+
+T.case("every tactic has a word; the climb label follows its phase", function()
+    local function headline(tactic, extra)
+        local ctl = fighting(0, 0)
+        ctl.tactic = tactic
+        for k, v in pairs(extra or {}) do ctl[k] = v end
+        return Hud.parts(ctl, player)[1]
+    end
+    for _, tactic in ipairs({ "evade", "hide", "lurk", "standby", "window", "organize", "shelter", "fight",
+        "rest", "recover", "arm", "treat", "climb" }) do
+        T.truthy(headline(tactic) ~= "ZedWatch: " .. tactic, "raw tactic name for " .. tactic)
+    end
+    T.eq(headline("climb"), "ZedWatch: climbing", "on the rope")
+    T.eq(headline("climb", { tie = {} }), "ZedWatch: tying an escape rope", "tying")
+    T.eq(headline("climb", { climb = { stage = "approach", opt = { kind = "ladder" } } }), "ZedWatch: heading for a ladder", "approach")
+end)

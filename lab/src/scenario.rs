@@ -80,6 +80,7 @@ pub mod place {
     /// the open ground at (10746, 10592), where the lab hangs a sheet rope.
     pub const ROPE_GROUND: (f32, f32) = (10744.5, 10592.5);
     pub const ROPE_UPSTAIRS: (f32, f32) = (10749.5, 10592.5);
+    pub const ROPE_UPSTAIRS_BY_WINDOW: (f32, f32) = (10748.5, 10592.5);
     /// Beside a railroad car with a ladder at (10718, 10544): its roof is out of reach.
     pub const LADDER: (f32, f32) = (10716.5, 10546.5);
 }
@@ -294,7 +295,7 @@ fn fights() -> Vec<Scenario> {
     list.push(rope_down);
     // That window has nothing to tie to, so the rope is nailed: hammer and nails as well.
     let mut tie = base("tie-rope-escape", "Upstairs with shamblers on the floor, sheet ropes, a hammer and nails: nail a rope to the window and climb down",
-        ROPE_UPSTAIRS, vec![s(4.0, 0.0, 3, "shambler", 0.5)]);
+        ROPE_UPSTAIRS_BY_WINDOW, vec![s(5.0, 0.0, 3, "shambler", 0.3)]);
     tie.floor = 1;
     tie.setup = vec!["server:unrope 10747 10592 1"];
     tie.items = vec![("Base.SheetRope", 2, "carry"), ("Base.Hammer", 1, "carry"), ("Base.Nails", 4, "carry")];

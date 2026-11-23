@@ -259,7 +259,9 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
     local best, bestMargin, bestWhy
     for _, opt in ipairs(Tactics.climbs(ctl, player, t)) do
         local key = opt.x .. "," .. opt.y .. "," .. opt.z
-        if (ctl.badClimbs[key] or -1) < t then
+        -- Never climb back down out of a refuge while nothing is up here with us.
+        local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and s.nearest > 6
+        if (ctl.badClimbs[key] or -1) < t and not leavesRefuge then
             local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
             local landing = opt.down and arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ) or 1e9
             local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
@@ -294,7 +296,7 @@ function Tactics.climbStep(ctl, player, snap, s, t)
         ctl.climb = nil
         ctl.climbsT, ctl.entriesT = -1e9, -1e9
         -- Up a rope or ladder is a refuge: zombies below cannot follow that way.
-        if me.z > c.z then ctl.refuge = { z = me.z } else ctl.refuge = nil end
+        if me.z > c.z then ctl.refuge, ctl.climbedUpT = { z = me.z }, t else ctl.refuge = nil end
         log("climbed to floor " .. me.z)
         return false
     end
@@ -392,6 +394,7 @@ function Tactics.tieRope(ctl, player, snap, s, t)
     if not best then return false end
     ctl.tie = { entry = best, started = t }
     ctl.tactic = "climb"
+    ctl.gait = "run"
     Motor.goTo(ctl.motor, player, best.x, best.y, me.z, t, 0.6)
     ctl.moving = true
     log(string.format("tying an escape rope (margin %.1fs)", bestMargin))
@@ -783,8 +786,15 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- Fight when the fight can be won, or when there is no way out.
     -- Sheltering behind closed doors beats fighting in the open; once a zombie is inside or
     -- at the window, it is fought where it comes in.
-    -- A climb out of reach beats any fight against a crowd.
-    if s.level >= Threat.THREAT and #s.engaged >= 3 and ctl.opts.climb
+    -- A climb out of reach beats any fight against a crowd. Zombies close by that have not
+    -- noticed us yet will in a moment, so they count toward the crowd.
+    local crowd = #s.engaged
+    if crowd > 0 then
+        for _, z in ipairs(s.idle) do
+            if not z.down and z.dist < 8 then crowd = crowd + 1 end
+        end
+    end
+    if s.level >= Threat.THREAT and crowd >= 3 and ctl.opts.climb
         and (Tactics.climbEscape(ctl, player, snap, s, t, false) or Tactics.tieRope(ctl, player, snap, s, t)) then
         return
     end
