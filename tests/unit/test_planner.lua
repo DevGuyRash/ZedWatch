@@ -118,7 +118,8 @@ T.case("horde mass on a bearing counts its sector and half of each neighbour", f
     T.near(Planner.mass(me, { x = me.x, y = me.y + 20 }, sectors), 0, 1e-9, "north")
 end)
 
--- The interception term as first written: every zombie checked at every route sample.
+-- The interception term written out plainly: every zombie checked at every route sample,
+-- each chasing where we are.
 local function bruteInterception(c, zeds, mySpeed)
     local length = Planner.dist(me.x, me.y, c.x, c.y)
     local steps = math.max(1, math.ceil(length / Planner.SAMPLE_STEP))
@@ -127,12 +128,25 @@ local function bruteInterception(c, zeds, mySpeed)
         if not z.down then
             local worst = 0
             local delay = z.engaged and 0 or Planner.IDLE_NOTICE_DELAY
+            local speed = math.max(z.speed, 0.05)
+            local zx, zy = z.x, z.y
+            local ux, uy, tPrev = me.x, me.y, 0
             for k = 1, steps do
                 local f = k / steps
                 local px, py = me.x + (c.x - me.x) * f, me.y + (c.y - me.y) * f
-                local tZ = delay + math.max(0, Planner.dist(z.x, z.y, px, py) - Model.REACH) / math.max(z.speed, 0.05)
-                local excess = (length * f / mySpeed + Planner.SAFETY - tZ) / Planner.SAFETY
-                if excess > worst then worst = excess end
+                local tk = length * f / mySpeed
+                local moving = tk - math.max(tPrev, delay)
+                if moving > 0 then
+                    local d = Planner.dist(zx, zy, ux, uy)
+                    if d > 1e-6 then
+                        local len = math.min(d, speed * moving)
+                        zx, zy = zx + (ux - zx) / d * len, zy + (uy - zy) / d * len
+                    end
+                end
+                local r = math.max(0, Planner.dist(zx, zy, px, py) - Model.REACH)
+                local after = math.max(0, delay - tk) + r / speed
+                worst = math.max(worst, (Planner.SAFETY - after) / Planner.SAFETY)
+                ux, uy, tPrev = px, py, tk
             end
             if worst > 0 then total = total + math.min(worst, 2) * (z.engaged and 1 or Planner.IDLE_WEIGHT) end
         end
@@ -170,4 +184,37 @@ T.case("inside a closing horde the way out leads through the gap, past the ring"
     local bearing = math.deg(math.atan2(best.y - me.y, best.x - me.x))
     T.truthy(bearing > 60 and bearing < 120, "bearing " .. bearing)
     T.truthy(Planner.dist(me.x, me.y, best.x, best.y) > 24, "past the ring, best=(" .. best.x .. "," .. best.y .. ")")
+end)
+
+T.case("a closing ring is told from pursuers on a few sides", function()
+    -- Each pursuer blocks +-35 degrees: six around us block all 360, four 280 (0.78), three
+    -- only 210 (0.58), and three is too few for a ring anyway.
+    local function around(n)
+        local zeds = {}
+        for i = 1, n do
+            local a = (i - 1) * 2 * math.pi / n
+            zeds[i] = T.zed(i, me.x + 7 * math.cos(a), me.y + 7 * math.sin(a), Model.FAST, { targetsMe = true })
+        end
+        return summaryFor(zeds)
+    end
+    T.truthy(Planner.closingRing(me, around(6)), "six")
+    T.truthy(Planner.closingRing(me, around(4)), "four")
+    T.eq(Planner.closingRing(me, around(3)), false, "three")
+end)
+
+T.case("in a closing ring of six fast zombies the way out runs between two, past the ring", function()
+    -- Six fast pursuers 7 tiles out, 60 degrees apart, judged at a jog. Every destination
+    -- inside the ring is one it closes on within seconds; the widest ways out run midway
+    -- between neighbours (30 + k x 60 degrees), and lead beyond 7 tiles.
+    local zeds = {}
+    for i = 1, 6 do
+        local a = (i - 1) * math.pi / 3
+        zeds[i] = T.zed(i, me.x + 7 * math.cos(a), me.y + 7 * math.sin(a), Model.FAST, { targetsMe = true })
+    end
+    local best = plan(T.world(), zeds, { mySpeed = 3.7 })
+    local bearing = math.deg(math.atan2(best.y - me.y, best.x - me.x))
+    local off = math.abs(((bearing - 30) % 60 + 60) % 60)
+    if off > 30 then off = 60 - off end
+    T.truthy(off <= 15, "between two zombies, bearing " .. bearing)
+    T.truthy(Planner.dist(me.x, me.y, best.x, best.y) > 7, "past the ring, best=(" .. best.x .. "," .. best.y .. ")")
 end)

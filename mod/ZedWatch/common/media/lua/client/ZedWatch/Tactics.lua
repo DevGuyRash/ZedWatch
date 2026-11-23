@@ -49,12 +49,9 @@ local function avoidList(ctl, t)
 end
 
 function Tactics.plan(ctl, player, snap, s, t, wantHide)
-    -- Getting out past a horde is judged at a jog: the route gait rises to what the chosen
-    -- way out needs, and at a walk every way past the ring looks cut off.
-    local speed = ctl.model:playerSpeed(ctl.gait)
-    if (s.horde or 0) >= Planner.HORDE and #s.engaged > 0 and snap.me.canRun ~= false then
-        speed = math.max(speed, ctl.model:playerSpeed("run"))
-    end
+    -- Getting out past a horde or a closing ring is judged at a jog: the route gait rises to
+    -- what the chosen way out needs.
+    local speed = Planner.judgeSpeed(snap.me, s, ctl.model, ctl.gait)
     local best, list = Planner.plan({
         me = snap.me, summary = s, world = Sense.world(), pois = Tactics.entries(ctl, player, t),
         current = ctl.goal, mySpeed = speed, wantHide = wantHide,

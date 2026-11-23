@@ -81,11 +81,11 @@ T.case("route with only a chaser behind is walkable", function()
     T.eq(routeFor(T.zed(1, -3.5, 0.5, Model.FAST, { targetsMe = true })), "walk", "gait")
 end)
 
-T.case("route crossing in front of a fast shambler needs a sprint", function()
-    -- Zombie at (6.5, 5.5), 5 tiles off the route: at (6.5, 0.5) it needs (5-1.05)/1.3 = 3.04 s.
-    -- walk 6/1.9 = 3.16 s and jog 6/3.7 = 1.62 s leave less than the 1.6 s safety margin;
-    -- sprint 6/4.6 = 1.30 s and every later point stay within it.
-    T.eq(routeFor(T.zed(1, 6.5, 5.5, Model.FAST, { targetsMe = true })), "sprint", "gait")
+T.case("route crossing in front of a fast shambler needs a jog", function()
+    -- Zombie at (6.5, 5.5), 5 tiles off the route, chasing where we are (lunges are close
+    -- combat's). Worked out finely: at a walk, 3.3 s in, it is 0.68 s from being on us,
+    -- inside the 1.6 s safety margin; at a jog it never comes within 1.72 s.
+    T.eq(routeFor(T.zed(1, 6.5, 5.5, Model.FAST, { targetsMe = true })), "run", "gait")
 end)
 
 T.case("a tired survivor keeps the reserve when the route is only mildly contested", function()
