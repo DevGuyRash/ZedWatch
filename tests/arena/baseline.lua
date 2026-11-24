@@ -6,13 +6,14 @@
 -- judged where they land, strikes timed from the game's own animations, the guard taken
 -- from where the survivor looks, a shove's guard and a bite's late landing, the look's own
 -- pace standing idle and in floor strikes, blows judged where a zombie stops to bite and
--- reeling timed from the blow, and every blow's cone taken from where the survivor looks).
+-- reeling timed from the blow, every blow's cone taken from where the survivor looks, and a
+-- body turning about carrying on its turn first).
 return {
     rounds = 10,
     survived = {
-        ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
+        ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 8, ["crawler-underfoot"] = 10,
         ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10, ["sprinter-pair"] = 10,
-        ["window-breach"] = 9, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["window-breach"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
         ["normal-lone-shambler"] = 10, ["happy-veteran-pair"] = 10,
     },

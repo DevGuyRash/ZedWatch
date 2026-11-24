@@ -58,12 +58,23 @@ local function liveRange(e, zombie, d, prof)
     return Brain.ambushRange(prof, live)
 end
 
+-- Is the survivor's look turning away from zombie z this frame (f.lookTurn, from Fight.frame)?
+-- A body carrying on an earlier turn does, for a while, after its facing jumps to the other
+-- side of its look (Sim's setFacing): a blow pressed then may land far off.
+local function turningAway(f, player, z)
+    local lx, ly = Sense.look(player)
+    local dx, dy = z:getX() - player:getX(), z:getY() - player:getY()
+    return (f.lookTurn or 0) * (lx * dy - ly * dx) < -1e-6
+end
+
 -- Can a strike of `kind` (nil: the weapon's swing) pressed now at zombie z, d tiles off, land
 -- in its cone around where the survivor looks (Sim.inCone, under doom)? The facing turns to
--- it at the press and the look after it; a blow at a zombie on the floor (the engine's
--- isProne) must find it there at once. Bare hands stomp on one on the floor, else shove.
-local function lookAllows(player, z, d, prof, kind)
+-- it at the press and the look after it, unless it is turning away from it; a blow at a
+-- zombie on the floor (the engine's isProne) must find it there at once. Bare hands stomp on
+-- one on the floor, else shove.
+local function lookAllows(f, player, z, d, prof, kind)
     if d < 1e-6 then return true end
+    if turningAway(f, player, z) then return false end
     local lx, ly = Sense.look(player)
     local c = ((z:getX() - player:getX()) * lx + (z:getY() - player:getY()) * ly) / d
     local gap = math.acos(c > 1 and 1 or (c < -1 and -1 or c))
@@ -109,6 +120,12 @@ function Fight.frame(ctl, player, t)
     local f = ctl.fight
     local m = ctl.motor
     Sense.idleFor(player, t)
+    -- Which way the look turned since the last frame (the cross of then and now), for the
+    -- reflex and the trigger (turningAway).
+    local lx, ly = Sense.look(player)
+    local prev = f.lookPrev
+    f.lookTurn = (prev and t - prev.t <= Rules.engine.think) and (prev.x * ly - prev.y * lx) or 0
+    f.lookPrev = { x = lx, y = ly, t = t }
     -- Any attack cancels the action queue; never strike during a climb, tie or window escape.
     if ctl.climb or ctl.tie or ctl.window then f.waitFor = nil end
     if f.swingStart then
@@ -154,7 +171,7 @@ function Fight.frame(ctl, player, t)
     -- Inside the weapon's minimum range a swing misses: shove it off instead. Until the look
     -- has come round far enough for the strike to land in its cone, keep facing it.
     local inside = w.minRange and d < w.minRange
-    if d <= range and Sense.canStrike(player) and lookAllows(player, z, d, w.prof, inside and "shove" or w.kind) then
+    if d <= range and Sense.canStrike(player) and lookAllows(f, player, z, d, w.prof, inside and "shove" or w.kind) then
         f.waitFor = nil
         if w.kind then f.last = { kind = w.kind, why = "in reach" } end
         if inside then f.last = { kind = "shove", why = "inside minimum range" } end
@@ -204,6 +221,8 @@ function Fight.reflex(ctl, player, t)
     local lx, ly = Sense.look(player)
     local me = { x = px, y = py, fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(), lx = lx, ly = ly }
     local kind, target, d = Brain.reflex(me, live, prof, { onlyShove = level == Combat.NEVER })
+    -- The look turning away from it (carrying on an earlier turn): the moment is the planner's.
+    if kind and turningAway(ctl.fight, player, target.id) then kind, target = nil, "plan" end
     if not kind then
         -- Another zombie could bite before a strike is over: the planner weighs the moment,
         -- and the controller thinks again within half a think step instead of a whole one.

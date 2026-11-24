@@ -216,6 +216,36 @@ T.case("a strike stops the survivor and turns it to its zombie as it is pressed"
     T.near(Sim.lookGap(about, about.zs[1], 0.1), a150 - 2.19 * 0.03, 1e-6, "still until the answer, then a strike's pace")
 end)
 
+T.case("a body still turning whose facing jumps across its look carries on its turn first", function()
+    -- Pinned: a carry-on of 0.4 s, the look up to 40 degrees farther off meanwhile, turning at
+    -- 2.0 radians a second. Facing 0 degrees with its look at 90 (still turning to it), the
+    -- survivor turns to a zombie at 150 degrees, on the other side of its look: 60 degrees off,
+    -- counted 100 off until 0.4 s, then closing at 2.0: 60 degrees less 0.2 radians at 0.5 s.
+    -- One at 30 degrees, on the side the body turns to, starts none: 60 degrees less 0.4
+    -- radians at 0.2 s. Nor does a body that has stopped turning (its look on its facing).
+    local R = Rules.with("doom", { turnRate = 2.0, turnIdleRate = 2.0, idleWait = 0, idleWaitAbout = 0,
+        turnCarry = 0.4, turnCarryAngle = math.rad(40) })
+    local prof = { range = 1.2, angle = 0.72, swing = 0.95, hitAt = 0.4, hitEarly = 0.3, floorSwing = 1.0, floorHitAt = 0.5,
+        shove = 0.5, shoveHitAt = 0.2, damage = 0.35, hits = 1 }
+    local function at(deg, look)
+        local a = math.rad(deg)
+        local me = { lx = math.cos(math.rad(look)), ly = math.sin(math.rad(look)) }
+        return Sim.world(state({ zed(math.cos(a), math.sin(a), { noticeIn = 10 }) }, me, prof), R, { latency = 0 })
+    end
+    local across = at(150, 90)
+    T.truthy(not Sim.strikeLands(across, across.zs[1], "swing", false), "a blow pressed across cannot land")
+    Sim.act(across, { kind = "swing", target = 1 })
+    T.near(Sim.lookGap(across, across.zs[1], 0.2), math.rad(100), 1e-6, "carrying on")
+    T.near(Sim.lookGap(across, across.zs[1], 0.5), math.rad(60) - 0.2, 1e-6, "then closing")
+    local same = at(30, 90)
+    T.truthy(Sim.strikeLands(same, same.zs[1], "swing", false), "a blow pressed the way it turns lands")
+    Sim.act(same, { kind = "swing", target = 1 })
+    T.near(Sim.lookGap(same, same.zs[1], 0.2), math.rad(60) - 0.4, 1e-6, "no carry-on")
+    local settled = at(150, 0)
+    Sim.act(settled, { kind = "swing", target = 1 })
+    T.near(Sim.lookGap(settled, settled.zs[1], 0.2), math.rad(150) - 0.4, 1e-6, "settled: none")
+end)
+
 T.case("a turned strike guards a bite only once the look has come round", function()
     -- The look closes on a new facing at 3.4 radians a second (pinned here), and the guard
     -- covers a zombie once it is within acos(0.7) = 0.7954 radians of it. A swing at a zombie

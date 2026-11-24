@@ -13,6 +13,8 @@ return {
     idleWait = { n = 52, aside = 0, min = 0, median = 0, max = 0.088 }, -- s from becoming idle, the look off the facing, until the body starts to turn
     idleWaitAbout = { n = 183, aside = 0, min = 0, median = 0, max = 0.119 }, -- the same when it is off by more than a turn-around's twist (the engine turns about then)
     biteLand = { n = 71, aside = 0, min = 0.482, median = 0.598, max = 0.688 }, -- s from a standing zombie's bite starting until the survivor is seen hurt by it
+    turnCarry = { n = 48, aside = 0, min = 0.026, median = 0.041, max = 0.432 }, -- s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)
+    turnCarryAngle = { n = 48, aside = 0, min = 0, median = 0, max = 0.796 }, -- radians the look got farther off its facing meanwhile
     guard = { swing = { landed = 5, hurt = 0 }, shove = { landed = 5, hurt = 0 }, turned = { landed = 2, hurt = 1 }, side = { landed = 1, hurt = 0 }, open = { landed = 24, hurt = 18 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
     build = "42.22.2 3d39148846",
     runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m2", "m3", "m4", "m5", "m6", "m8", "m9", "r10", "r9" },

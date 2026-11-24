@@ -68,6 +68,8 @@ function Sim.world(state, R, opts)
             -- Where it looks (lx, ly) as of lookT: from there it turns after the facing, not at
             -- all until a strike aimed at the floor is over (floorUntil).
             lx = m0.lx or m0.fx or 1, ly = m0.ly or m0.fy or 0, lookT = 0, floorUntil = m0.floorUntil or 0,
+            -- Carrying on an earlier turn until carryUntil, up to carryAngle farther off (setFacing).
+            carryUntil = 0, carryAngle = 0,
             -- When it comes (came) to stand idle: once free, or as given, or long ago.
             idleFrom = ((m0.busy or 0) > 0 and m0.busy) or m0.idleFrom or -math.huge,
             moving = m0.moving or false, vx = 0, vy = 0, go = 0, stopAt = 0,
@@ -147,7 +149,8 @@ end
 -- not at all during a strike aimed at the floor, the profile's turnRate during any other
 -- strike, a recoil or a move, and standing idle, after the wait of a body just come to
 -- stand (idleWait, or idleWaitAbout when it is more than turnAround off: it turns about),
--- turnIdleRate (all measured: Rules.MEASURED). `gap`: how far off the look is at a.
+-- turnIdleRate (all measured: Rules.MEASURED); and not at all while carrying on an earlier
+-- turn (setFacing). `gap`: how far off the look is at a.
 local function turned(w, a, b, gap)
     local me, R = w.me, w.R
     local total, t = 0, a
@@ -158,6 +161,7 @@ local function turned(w, a, b, gap)
             t = e
         end
     end
+    span(me.carryUntil, 0)
     span(me.floorUntil, 0)
     span(me.free, R.turnRate)
     local idleFrom = me.idleFrom
@@ -172,14 +176,17 @@ local function turned(w, a, b, gap)
 end
 
 -- Where the survivor looks at time t: its animated body and twist (the engine's look, which
--- decides the guard and the side a bite comes from) close on the facing (`turned`) from where
--- they were at lookT.
-local function lookAt(w, t)
+-- decides the guard, a blow's cone and the side a bite comes from) close on the facing
+-- (`turned`) from where they were at lookT. Carrying on an earlier turn (setFacing), it may be
+-- as much as carryAngle farther off until carryUntil, the worst the game has shown; `base`:
+-- without that.
+local function lookAt(w, t, base)
     local me = w.me
     local fx, fy, lx, ly = me.fx, me.fy, me.lx, me.ly
     local c = lx * fx + ly * fy
     local gap = math.acos(c > 1 and 1 or (c < -1 and -1 or c))
     local left = gap - turned(w, me.lookT, t, gap)
+    if not base and t < me.carryUntil then left = math.min(math.pi, math.max(0, left) + me.carryAngle) end
     if left <= 0 then return fx, fy end
     -- The facing turned back by what is left, toward the side the look is on.
     local s = (fx * ly - fy * lx) >= 0 and 1 or -1
@@ -198,15 +205,33 @@ end
 local function rebase(w, t)
     local me = w.me
     if t > me.lookT then
-        me.lx, me.ly = lookAt(w, t)
+        me.lx, me.ly = lookAt(w, t, true)
         me.lookT = t
     end
 end
 
--- Turn to face (nx, ny) at time t: the look goes on from where it has got to.
+-- Would turning to face (nx, ny), the survivor looking (lx, ly), make its body carry on an
+-- earlier turn first? The engine keeps a turn animation's own rotation for a while
+-- (AnimationPlayer.interpolateBodyAngle's deferred rotation): a body still turning about (its
+-- look over turnAboutGoesOn off the facing it turns to) whose facing jumps to the other side
+-- of its look turns on away from it first.
+local function startsCarry(w, lx, ly, nx, ny)
+    local me, R = w.me, w.R
+    if (R.turnCarry or 0) <= 0 then return false end
+    local c = lx * me.fx + ly * me.fy
+    local off = math.acos(c > 1 and 1 or (c < -1 and -1 or c))
+    return off > R.turnAboutGoesOn and (lx * me.fy - ly * me.fx) * (lx * ny - ly * nx) < 0
+end
+
+-- Turn to face (nx, ny) at time t: the look goes on from where it has got to, gaining
+-- nothing on the new facing for the profile's turnCarry when its body carries on an earlier
+-- turn first, and up to turnCarryAngle farther off meanwhile (both measured: Rules.MEASURED).
 local function setFacing(w, nx, ny, t)
-    local me = w.me
+    local me, R = w.me, w.R
     rebase(w, t)
+    if startsCarry(w, me.lx, me.ly, nx, ny) then
+        me.carryUntil, me.carryAngle = t + R.turnCarry, R.turnCarryAngle or 0
+    end
     me.fx, me.fy = nx, ny
 end
 
@@ -309,13 +334,14 @@ end
 
 -- Would a strike of `kind` pressed now find its zombie, `gap` radians off where the survivor
 -- looks, inside its cone (Sim.cone)? Turned to it at the press, the look closes on it at the
--- profile's turnRate until the blow lands, at its soonest (hitEarly); a blow aimed at the
--- floor must find it there as it is pressed, and the body does not turn during it.
-function Sim.inCone(R, prof, kind, prone, gap)
+-- profile's turnRate until the blow lands, at its soonest (hitEarly), once `carry` seconds of
+-- an earlier turn carried on (setFacing) are over; a blow aimed at the floor must find it
+-- there as it is pressed, and the body does not turn during it.
+function Sim.inCone(R, prof, kind, prone, gap, carry)
     local turn = 0
     if not prone then
         local tm = Sim.timed(prof, R)
-        turn = R.turnRate * (kind == "swing" and tm.hitEarly or tm.shoveHitAt)
+        turn = R.turnRate * math.max(0, (kind == "swing" and tm.hitEarly or tm.shoveHitAt) - (carry or 0))
     end
     return math.cos(math.max(0, gap - turn)) >= Sim.cone(R, prof, kind, prone) - 1e-9
 end
@@ -329,6 +355,26 @@ function Sim.lookGap(w, z, t)
     local lx, ly = lookAt(w, t or w.t)
     local c = (dx * lx + dy * ly) / d
     return math.acos(c > 1 and 1 or (c < -1 and -1 or c))
+end
+
+-- Would a strike of `kind` pressed at zombie z at time t (default: now) land in its cone
+-- (Sim.inCone)? Counting an earlier turn carried on then (setFacing), or the one turning to z
+-- would start: the look gains nothing meanwhile, up to turnCarryAngle farther off.
+function Sim.strikeLands(w, z, kind, prone, t)
+    local me, R = w.me, w.R
+    t = t or w.t
+    local gap = Sim.lookGap(w, z, t)
+    local carry = math.max(0, me.carryUntil - t)
+    local dx, dy = z.x - me.x, z.y - me.y
+    local d = sqrt(dx * dx + dy * dy)
+    if carry <= 0 and d > 1e-6 then
+        local lx, ly = lookAt(w, t, true)
+        if startsCarry(w, lx, ly, dx / d, dy / d) then
+            carry = R.turnCarry
+            gap = math.min(math.pi, gap + (R.turnCarryAngle or 0))
+        end
+    end
+    return Sim.inCone(R, w.prof, kind, prone, gap, carry)
 end
 
 -- Does a strike pressed at time t find zombie z where the engine looks for a target as it
@@ -740,7 +786,7 @@ function Sim.step(w)
             if amb.crawling and amb.stagger <= 0 and amb.notice <= 0 and amb.pause <= 0 and not amb.biteT0 then closing = closing + amb.speed end
             local tau
             if d <= reach then tau = 0 elseif closing > 0 then tau = (d - reach) / closing end
-            if tau and tau < dt and Sim.inCone(R, prof, kind, true, Sim.lookGap(w, amb, t + tau)) then
+            if tau and tau < dt and Sim.strikeLands(w, amb, kind, true, t + tau) then
                 Sim.act(w, { kind = kind, target = amb.i }, t + tau)
             end
         elseif prof.unarmed then
@@ -754,7 +800,7 @@ function Sim.step(w)
             if closing > 0 then tau = math.max(0, (d - closing * lead - hi) / closing)
             elseif d <= hi then tau = 0 end
             if tau and tau < dt and d - closing * tau >= R.shoveTooClose
-                and Sim.inCone(R, prof, "shove", false, Sim.lookGap(w, amb, t + tau)) then
+                and Sim.strikeLands(w, amb, "shove", false, t + tau) then
                 Sim.act(w, { kind = "shove", target = amb.i, triggered = true }, t + tau)
             end
         else
@@ -774,7 +820,7 @@ function Sim.step(w)
                 local at = d - closing * tau
                 -- ... and the look come round far enough that the blow lands in its cone.
                 if at - closing * tp.hitEarly <= hi + 1e-9 and at - closing * latest >= lo
-                    and Sim.inCone(R, prof, "swing", false, Sim.lookGap(w, amb, t + tau)) then
+                    and Sim.strikeLands(w, amb, "swing", false, t + tau) then
                     Sim.act(w, { kind = "swing", target = amb.i, triggered = true }, t + tau)
                 end
             end

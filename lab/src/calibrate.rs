@@ -44,6 +44,8 @@ const QUANTITIES: &[(&str, &str)] = &[
     ("idleWait", "s from becoming idle, the look off the facing, until the body starts to turn"),
     ("idleWaitAbout", "the same when it is off by more than a turn-around's twist (the engine turns about then)"),
     ("biteLand", "s from a standing zombie's bite starting until the survivor is seen hurt by it"),
+    ("turnCarry", "s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)"),
+    ("turnCarryAngle", "radians the look got farther off its facing meanwhile"),
 ];
 
 /// A turn counts once the look was left this many degrees outside the guard's cone, so that
@@ -55,8 +57,13 @@ const TURN_JUMP: f64 = 10.0;
 /// steps a few degrees a frame before it does).
 const TURN_STARTED: f64 = 120.0;
 /// Quantities whose long readings are the point, not another event cutting in: every reading
-/// is kept (a wait is mostly none, now and then far longer, and doom takes the longest).
-const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout"];
+/// is kept (a wait or a carry-on is mostly none, now and then far longer, and doom takes the
+/// longest).
+const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout", "turnCarry", "turnCarryAngle"];
+/// A rise of this many degrees between two looks during a strike is a new facing (a hit
+/// reaction turning the survivor, say), not its body carrying on its turn: the fastest
+/// carry-on traced rose 18 degrees a frame, a new facing 80.
+const FACING_JUMP: f64 = 45.0;
 
 /// The constants of an engine formula in `GameFacts.lua` (its `formulas`, from the game's code).
 fn formula(facts: &str, name: &str) -> Result<Vec<f64>> {
@@ -109,6 +116,8 @@ struct Events {
     bites: Vec<(u64, String, f64, Option<f64>)>,
     /// The angle between where the survivor looks and its facing, in degrees.
     looks: Vec<(u64, f64)>,
+    /// When the survivor pressed a strike (a swing or a shove).
+    swings: Vec<u64>,
     /// When the survivor was seen hurt by a zombie.
     damage: Vec<u64>,
 }
@@ -160,6 +169,7 @@ fn events(text: &str) -> Events {
                     ev.looks.push((t, g));
                 }
             }
+            (["SWING", ..], Some(t)) => ev.swings.push(t),
             (["DAMAGE", ..], _) => {
                 if let (Some(o), Some(st)) = (offset, st) {
                     ev.damage.push((st + o) as u64);
@@ -221,6 +231,42 @@ fn turns(ev: &Events, cone: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
             }
         }
         prev = Some((t, gap));
+    }
+}
+
+/// Add one trace's carry-ons to `out`: for each strike pressed while the body was still
+/// turning about (its look, traced the frame before the press's, over `goes_on` degrees off
+/// the facing it turned to: shouldBeTurningAround's first constant, while over which a turn
+/// about goes on), how long from the press until the look was closer to its new facing than
+/// at the press ("turnCarry", seconds), and how much farther off it got meanwhile
+/// ("turnCarryAngle", radians). A frame is the longest a run kept at MIN_FPS has. The engine
+/// keeps a turn animation's own rotation for a while (AnimationPlayer.interpolateBodyAngle's
+/// deferred rotation), so a body turning one way when its facing jumps to the other side of
+/// its look carries on away from it first. During the strike the facing holds: a reading
+/// ends with the survivor's next state that is not the strike, or a new facing
+/// (FACING_JUMP), and one cut short is not kept.
+fn carries(ev: &Events, goes_on: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let frame = (1000.0 / MIN_FPS).ceil() as u64;
+    for &t in &ev.swings {
+        let Some(k) = ev.looks.iter().rposition(|l| l.0 <= t) else { continue };
+        let (tp, g0) = ev.looks[k];
+        if t - tp > frame || k == 0 || tp - ev.looks[k - 1].0 > frame || ev.looks[k - 1].1 <= goes_on {
+            continue;
+        }
+        let end = ev.survivor.iter().find(|s| s.0 > t && s.1 != "SwipeStatePlayer").map_or(u64::MAX, |s| s.0);
+        let (mut peak, mut prev) = (g0, g0);
+        for &(tl, g) in &ev.looks[k + 1..] {
+            if tl >= end || g >= prev + FACING_JUMP {
+                break;
+            }
+            peak = peak.max(g);
+            if g < g0 {
+                out.entry("turnCarry").or_default().push((tl - t) as f64 / 1000.0);
+                out.entry("turnCarryAngle").or_default().push((peak - g0).to_radians());
+                break;
+            }
+            prev = g;
+        }
     }
 }
 
@@ -508,7 +554,10 @@ fn build(text: &str) -> Option<String> {
 fn measured(dirs: &[PathBuf], facts: &str) -> Result<String> {
     let sides = Sides::read(facts)?;
     // A turn-around starts over this many degrees of twist (shouldBeTurningAround's second).
-    let about = *formula(facts, "IsoGameCharacter.shouldBeTurningAround")?.get(1).context("shouldBeTurningAround in GameFacts.lua has no threshold")?;
+    let turn_about = formula(facts, "IsoGameCharacter.shouldBeTurningAround")?;
+    let about = *turn_about.get(1).context("shouldBeTurningAround in GameFacts.lua has no threshold")?;
+    // ... and goes on while the twist is over the first.
+    let goes_on = *turn_about.first().context("shouldBeTurningAround in GameFacts.lua has no threshold")?;
     let mut logs = Vec::new();
     for dir in dirs {
         let path = dir.join("client.log");
@@ -534,6 +583,7 @@ fn measured(dirs: &[PathBuf], facts: &str) -> Result<String> {
             let ev = events(text);
             turns(&ev, sides.cone(), &mut values);
             idle_waits(&ev, sides.cone(), about, &mut values);
+            carries(&ev, goes_on, &mut values);
             bite_lands(&ev, &mut values);
             traced.push(ev);
             runs.push(name.clone());
@@ -802,6 +852,50 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         let ms = |q: &str| out.get(q).map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>());
         assert_eq!(ms("idleWaitAbout"), Some(vec![80.0, 0.0]));
         assert_eq!(ms("idleWait"), Some(vec![40.0]));
+    }
+
+    #[test]
+    fn a_strike_pressed_mid_turn_is_timed_until_its_look_carries_back() {
+        // Turning (looks traced at 960 and 1000), a strike is pressed at 1010 with the look 30
+        // degrees off its new facing: the look carries on to 64 by 1130, then comes back, under
+        // 30 at 1290: a 0.28 s carry-on, 34 degrees farther off. One pressed at 3010 the same
+        // way closes at once (25 at 3050): one frame, 0.04 s, none farther. One pressed settled
+        // (no look traced in the frame before its own) is not counted, nor one whose look
+        // jumps to a new facing (60 degrees in a frame) before it comes back, nor one pressed
+        // turning but not about (30 degrees off the frame before, under the 45 a turn about
+        // goes on over).
+        let mut trace = line(960, "LOOK @ 110.0");
+        trace += &line(1000, "LOOK @ 30.0");
+        trace += &line(1010, "SWING @ Axe false");
+        trace += &line(1040, "PSTATE @ SwipeStatePlayer miss face=1,0 look=1,0 shove=false floor=false");
+        for (k, g) in [40.0, 55.0, 64.0, 60.0, 50.0, 40.0, 29.0].iter().enumerate() {
+            trace += &line(1050 + 40 * k as u64, &format!("LOOK @ {g}"));
+        }
+        trace += &line(2000, "PSTATE @ IdleState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(2960, "LOOK @ 50.0");
+        trace += &line(3000, "LOOK @ 30.0");
+        trace += &line(3010, "SWING @ Axe false");
+        trace += &line(3050, "LOOK @ 25.0");
+        trace += &line(4000, "LOOK @ 1.0");
+        trace += &line(5000, "LOOK @ 40.0");
+        trace += &line(5005, "SWING @ Axe false");
+        trace += &line(5040, "LOOK @ 30.0");
+        trace += &line(6960, "LOOK @ 80.0");
+        trace += &line(7000, "LOOK @ 30.0");
+        trace += &line(7010, "SWING @ BareHands true");
+        trace += &line(7050, "LOOK @ 35.0");
+        trace += &line(7090, "LOOK @ 95.0");
+        trace += &line(7130, "LOOK @ 20.0");
+        trace += &line(8960, "LOOK @ 30.0");
+        trace += &line(9000, "LOOK @ 20.0");
+        trace += &line(9010, "SWING @ Axe false");
+        trace += &line(9050, "LOOK @ 15.0");
+        let mut out = BTreeMap::new();
+        carries(&events(&trace), 45.0, &mut out);
+        let ms = |q: &str| out.get(q).map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>());
+        assert_eq!(ms("turnCarry"), Some(vec![280.0, 40.0]));
+        let angle = out.get("turnCarryAngle").unwrap();
+        assert!((angle[0] - 34f64.to_radians()).abs() < 1e-9 && angle[1] == 0.0, "{angle:?}");
     }
 
     #[test]

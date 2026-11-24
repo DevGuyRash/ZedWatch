@@ -98,6 +98,10 @@ Rules.engine = {
     landReach = landing[1],        -- a standing zombie's bite misses from farther than this as it lands
     crawlerLandReach = landing[2], -- a crawler's
     turnAround = math.rad(turnAround[2]), -- radians off past which a body come to stand turns about
+    -- A body turning about goes on turning about while its twist is over the first constant
+    -- shouldBeTurningAround loads (45 degrees): a turn animation, whose own rotation the body
+    -- keeps for a while (the carry-on readings, Measured.turnCarry, are of strikes pressed then).
+    turnAboutGoesOn = math.rad(turnAround[1]),
     -- Lunges (IsoZombie: within 3.5 tiles, same floor, a clear line). Measured about 2.5-2.6 tiles/s.
     lungeRange = 3.5,
     -- A zombie climbing in through a window can lunge through it and knock the survivor
@@ -157,6 +161,10 @@ Rules.profiles = {
                                  -- at all
         idleWait = 0.24,         -- s a body just come to stand idle waits before it turns (measured) ...
         idleWaitAbout = 0.57,    -- ... and before it turns about (measured)
+        turnCarry = 0,           -- s a body still turning whose facing jumps to the other side of its
+                                 -- look carries on its turn first, gaining nothing on the new facing
+                                 -- (measured: Rules.MEASURED) ...
+        turnCarryAngle = 0,      -- ... and how much farther off the facing its look gets meanwhile
         biteLate = 0.18,         -- s a bite lands after its clips say (measured: Rules.MEASURED);
                                  -- a guard must last this much longer to cover it
         shoveSideShare = 0,      -- share of the engine's chance that a shove voids a side bite
@@ -185,7 +193,7 @@ Rules.profiles = {
     },
     normal = {
         lungeSpeed = 2.5, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 1.0, hitPush = 0.2,
-        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0.04, biteLate = 0.08, shoveSideShare = 1,
+        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0.04, turnCarry = 0, turnCarryAngle = 0, biteLate = 0.08, shoveSideShare = 1,
         latency = 0.02, jitter = 0.02,
         knockdown = 1, multiHit = true, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
         recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
@@ -193,7 +201,7 @@ Rules.profiles = {
     },
     happy = {
         lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
-        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turnRate = 4.4, turnIdleRate = 5.4, idleWait = 0, idleWaitAbout = 0, biteLate = 0, shoveSideShare = 1,
+        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turnRate = 4.4, turnIdleRate = 5.4, idleWait = 0, idleWaitAbout = 0, turnCarry = 0, turnCarryAngle = 0, biteLate = 0, shoveSideShare = 1,
         latency = 0, jitter = 0,
         knockdown = 1, multiHit = true, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
         recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
@@ -217,6 +225,8 @@ Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse,
     turnIdleRate = { "turnIdle", "slower" },      -- ... and standing idle
     idleWait = { "idleWait", "longer" },          -- a body come to stand idle waits longer before it turns
     idleWaitAbout = { "idleWaitAbout", "longer" }, -- ... or turns about
+    turnCarry = { "turnCarry", "longer" },         -- a body still turning carries on its turn longer
+    turnCarryAngle = { "turnCarryAngle", "longer" }, -- ... and farther
     biteLate = { "biteLand", "longer", Rules.engine.biteLand }, -- a bite lands later than its clips say
 }
 for name, how in pairs(Rules.MEASURED) do

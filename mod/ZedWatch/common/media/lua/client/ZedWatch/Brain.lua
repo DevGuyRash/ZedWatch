@@ -299,14 +299,13 @@ end
 -- would only guard, if it is clear. With another zombie able to bite before a strike is over
 -- and answered, the reflex does not commit to it blindly: the planner weighs the moment. A
 -- strike lands only in its cone around where the survivor looks, which turns after the
--- facing (Sim.inCone): one the look cannot come round for in time is the planner's too (it
--- turns to the zombie first).
+-- facing and may first carry on an earlier turn (Sim.strikeLands): one the look cannot come
+-- round for in time is the planner's too (it turns to the zombie first).
 function Brain.reflexKind(w, n, onlyShove)
     local R, me, prof = w.R, w.me, w.prof
     local d = dist(n.x, n.y, me.x, me.y)
-    local gap = Sim.lookGap(w, n)
     local shoveReach = d >= R.shoveTooClose and d <= R.shoveReach
-    local shoveOk = shoveReach and Sim.inCone(R, prof, "shove", false, gap)
+    local shoveOk = shoveReach and Sim.strikeLands(w, n, "shove", false)
     if prof.unarmed or onlyShove then
         if shoveOk then return "shove" end
         return nil, shoveReach and "plan" or nil
@@ -317,7 +316,7 @@ function Brain.reflexKind(w, n, onlyShove)
         if Brain.clearFor(w, n, "shove") then return "shove" end
         return nil, "plan"
     end
-    if Sim.inCone(R, prof, "swing", false, gap) and Brain.clearFor(w, n, "swing") then return "swing" end
+    if Sim.strikeLands(w, n, "swing", false) and Brain.clearFor(w, n, "swing") then return "swing" end
     -- Another could bite before a swing is over and answered: a shove frees us sooner.
     if shoveOk and (d <= Brain.REFLEX_SHOVE or Brain.clearFor(w, n, "shove")) then return "shove" end
     return nil, "plan"
