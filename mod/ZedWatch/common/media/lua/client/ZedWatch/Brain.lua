@@ -179,6 +179,10 @@ function Brain.state(me, entries, prof, opts)
             seen = coming and math.max(z.seen or 0, z.targetsMe and 0 or R.seenToBite) or 0,
             health = z.health or R.zombieHealth,
             biteAt = z.biting and held or nil, outcome = outcome,
+            -- The slow end of how it comes on, for a blow timed for its arrival: the closing
+            -- speed measured (none for one reeling, biting, finding its way round or idling, which
+            -- may stay where it is), where the fast end is the Sim's lunge.
+            slowPace = z.lunging ~= nil and math.max(0, z.approach or 0) or nil,
         }
         -- A zombie that has watched us for under half a second waits in its attack state
         -- (the engine's grace period): its bite clip starts only once it has.

@@ -182,6 +182,24 @@ T.case("a zombie reels from the blow's moment, not from the step it falls in", f
     T.near(w.zs[1].stagger, 0.09, 1e-6, "still reeling")
 end)
 
+T.case("planning counts a blow timed for an arrival only if it lands at the slow end too", function()
+    -- Normal: a zombie 1.5 tiles off coming on at the lunge's 2.5 tiles/s is in the axe's
+    -- reach (1.2) when the blow lands (0.04 + 0.316 s: 1.5 - 2.5 x 0.356 = 0.61) and when it
+    -- lands soonest (0.294 s: 0.765). Measured coming on at 1.0 tiles/s at the slow end, it
+    -- would be 1.5 - 1.0 x 0.356 = 1.144 off: still in reach, counted. At 0.8: 1.2152, out of
+    -- reach: not counted. At none (reeling, idling, finding its way round): not counted. An
+    -- ambush strikes only once it comes into reach, and counts.
+    local function blow(slowPace, plan)
+        return Sim.play(state({ zed(1.5, 0, { speed = 1.3, slowPace = slowPace }) }), plan or { { kind = "swing", target = 1 } },
+            { rules = N, horizon = 1.0 }).damage
+    end
+    T.truthy(blow(nil) > 0, "coming on as the Sim moves it: counted")
+    T.truthy(blow(1.0) > 0, "in reach at the slow end too: counted")
+    T.eq(blow(0.8), 0, "out of reach at the slow end: not counted")
+    T.eq(blow(0), 0, "it may stay where it is: not counted")
+    T.truthy(blow(0, { { kind = "ambush", target = 1, dur = 1.0 } }) > 0, "an ambush strikes as it comes, and counts")
+end)
+
 T.case("a shove voids a bite from a side only when the engine's roll does", function()
     -- Shoving a zombie 0.6 tiles ahead (from 0.04 s) while another, 0.5 tiles off square to
     -- the side (a dot of 0: neither in front, over 0.7, nor behind, under -0.5), bites at once:

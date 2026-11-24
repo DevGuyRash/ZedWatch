@@ -22,6 +22,8 @@
 --            came to stand idle, so negative), moving, walk, run, sprint (tiles/s) }
 --   zeds = { { x, y, speed, crawling, downLeft, staggerLeft, staggerKind, climbLeft, noticeIn,
 --              seen, health, biteAt (s since its bite started), outcome, pauseAt, pauseFor } }
+--          slowPace: the slow end of how it comes on (tiles/s, measured; nil: as the Sim moves
+--          it): planning counts a blow timed for its arrival only if it lands at that end too
 --          pauseAt/pauseFor/pauseAround (tests): the first time it comes within pauseAt tiles
 --          it stops coming for pauseFor seconds, as a zombie finding its way round something
 --          does, meanwhile going pauseAround radians round the survivor, then comes on
@@ -30,7 +32,7 @@
 --            floorHitAt, shove, shoveHitAt (seconds from the engine starting the move) }
 --   shoveKnock = chance a shove knocks the zombie down (before the profile's knockdown share)
 -- Actions: { kind = "swing"|"shove"|"stomp"|"ambush"|"engage"|"move"|"wait", target = index,
---            x, y, speed, dur }.
+--            x, y, speed, dur, triggered (a strike fired as its zombie came into reach) }.
 
 local Rules = require "ZedWatch/Rules"
 
@@ -97,6 +99,7 @@ function Sim.add(w, z, i)
         climb = z.climbLeft or 0, notice = z.noticeIn or 0, seen = z.seen or 1, health = z.health or 1,
         biteT0 = biteT0, outcome = outcome, landed = landed or false, dead = false, i = i, stateT = w.t,
         pauseAt = z.pauseAt, pauseFor = z.pauseFor or 0, pauseAround = z.pauseAround or 0, pause = 0, paused = false,
+        slowPace = z.slowPace,
         -- Distance to the survivor, kept current at the end of every step (and between steps,
         -- when actions start, nothing has moved since).
         d = dist(z.x, z.y, w.me.x, w.me.y),
@@ -296,7 +299,8 @@ function Sim.act(w, a, at, pressed)
         -- `early`: the soonest the blow could have landed (pressed and answered at once, the
         -- fastest roll). Planning without dice, a blow counts only if it reaches then too.
         w.pending = { t = t + hitAt, kind = "swing", z = z, floor = floor,
-            early = (not w.rng and not floor) and math.min(t + hitAt, pressed + prof.hitEarly) or nil }
+            early = (not w.rng and not floor) and math.min(t + hitAt, pressed + prof.hitEarly) or nil,
+            slow = not a.triggered and Sim.slowAt(w) or nil }
         out.effort = out.effort + (prof.endurance or 0.01)
     elseif a.kind == "shove" then
         -- A shove guards as a swing does (by the shove flag), and voids a share of side bites
@@ -306,7 +310,7 @@ function Sim.act(w, a, at, pressed)
         me.free, me.floor, me.shoving = t + prof.shove, false, true
         me.guard, me.idleFrom = me.free, me.free
         me.till = me.free
-        w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z }
+        w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z, slow = not a.triggered and Sim.slowAt(w) or nil }
         out.effort = out.effort + (prof.endurance or 0.01) * 0.5
     elseif a.kind == "stomp" then
         halt(w, t); face(w, z, t)
@@ -407,6 +411,29 @@ local function distAt(w, z, d, at)
     return closer > R.bodyGap and closer or (d < R.bodyGap and d or R.bodyGap)
 end
 
+-- Planning (no dice), each zombie with a slow end to how it comes on (slowPace) as a strike
+-- starts: a blow counts on one only if it would be in reach coming that slowly too (at none,
+-- if it was in reach then), as a plan must work at both ends. Not kept for a strike an ambush
+-- or a close-in fires as a zombie comes into reach (it fires only once it is there), nor with
+-- dice (the arena), where the world knows how each zombie comes.
+function Sim.slowAt(w)
+    if w.rng then return nil end
+    local slow
+    for _, z in ipairs(w.zs) do
+        if z.slowPace and not z.dead then
+            slow = slow or { t = w.t }
+            slow[z] = { d = z.d, v = z.slowPace }
+        end
+    end
+    return slow
+end
+
+-- Coming on at the slow end, would z (`s`: as a strike started at `from`) be within `reach`
+-- at time `at`?
+local function slowReaches(s, from, at, reach)
+    return not s or s.d - s.v * math.max(0, at - from) <= reach
+end
+
 local function resolve(w, p)
     local R, me, prof, out = w.R, w.me, w.prof, w.out
     if p.kind == "swing" then
@@ -429,8 +456,9 @@ local function resolve(w, p)
                 local d0 = math.sqrt(dx * dx + dy * dy)
                 local d = distAt(w, z, d0, p.t)
                 local dEarly = p.early and distAt(w, z, d0, p.early) or d
+                local slow = p.slow and p.slow[z]
                 if d0 > 1e-6 and d >= R.swingMinReach and d <= reach and dEarly >= R.swingMinReach and dEarly <= reach
-                    and (dx * me.fx + dy * me.fy) / d0 >= (prof.angle or 0.7) then
+                    and slowReaches(slow, p.slow and p.slow.t, p.t, reach) and (dx * me.fx + dy * me.fy) / d0 >= (prof.angle or 0.7) then
                     list[#list + 1] = { z = z, d = d }
                 end
             end
@@ -448,7 +476,9 @@ local function resolve(w, p)
                 local dx, dy = o.x - me.x, o.y - me.y
                 local d0 = math.sqrt(dx * dx + dy * dy)
                 local d = distAt(w, o, d0, p.t)
-                if d >= R.shoveTooClose and d <= R.shoveReach and (d0 < 1e-6 or (dx * me.fx + dy * me.fy) / d0 >= R.shoveCone)
+                local slow = p.slow and p.slow[o]
+                if d >= R.shoveTooClose and d <= R.shoveReach and slowReaches(slow, p.slow and p.slow.t, p.t, R.shoveReach)
+                    and (d0 < 1e-6 or (dx * me.fx + dy * me.fy) / d0 >= R.shoveCone)
                     and (not bestD or d < bestD) then
                     best, bestD = o, d0
                 end
@@ -604,7 +634,7 @@ function Sim.step(w)
             if closing > 0 then tau = math.max(0, (d - closing * lead - hi) / closing)
             elseif d <= hi then tau = 0 end
             if tau and tau < dt and d - closing * tau >= R.shoveTooClose then
-                Sim.act(w, { kind = "shove", target = amb.i }, t + tau)
+                Sim.act(w, { kind = "shove", target = amb.i, triggered = true }, t + tau)
             end
         else
             local v = amb.speed
@@ -622,7 +652,7 @@ function Sim.step(w)
             if tau and tau < dt then
                 local at = d - closing * tau
                 if at - closing * tp.hitEarly <= hi + 1e-9 and at - closing * latest >= lo then
-                    Sim.act(w, { kind = "swing", target = amb.i }, t + tau)
+                    Sim.act(w, { kind = "swing", target = amb.i, triggered = true }, t + tau)
                 end
             end
         end
