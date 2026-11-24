@@ -94,5 +94,6 @@ return {
     bareHands = { range = 1.1, angle = 0.5, hits = 3 },
     formulas = {
         ["IsoGameCharacter.calculateCombatSpeed"] = { 0.8, 0.77, 0.07, 0.07, 0.03, 0.02, 0.95, 1.1, 1.2, 1.6, 0.8, 1.2 },
+        ["IsoZombie.getShouldAttack"] = { 0.2, 1.3, 1.3, 1.4, 0.72 },
     },
 }

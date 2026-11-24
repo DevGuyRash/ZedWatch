@@ -48,11 +48,17 @@ local SPEED = {
 }
 Rules.speed = SPEED
 
+-- The constants IsoZombie.getShouldAttack loads (GameFacts.formulas): a crawler attacks a
+-- target closer than the third (its own branch, by DistTo), a standing zombie one within the
+-- fifth (by the vector to its target, with no wall or fence edge between); the fourth is a
+-- crawler's value in a branch crawlers have already left.
+local attack = Facts.formulas["IsoZombie.getShouldAttack"]
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
-    biteReach = 0.72,        -- a standing zombie starts a bite within 0.72 tiles, no wall or fence edge between
-    crawlerReach = 1.3,      -- a crawler within 1.3
+    biteReach = attack[5],   -- a standing zombie starts a bite within 0.72 tiles, no wall or fence edge between
+    crawlerReach = attack[3], -- a crawler within 1.3
     biteDecide = played(bite.start),                                   -- the outcome is decided
     biteLand = played(bite.start) + bite.success.hit * played(bite.success), -- the bite lands
     biteDone = played(bite.start) + played(bite.success),              -- a bite that got through is over

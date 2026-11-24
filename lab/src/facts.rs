@@ -360,7 +360,7 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
 }
 
 /// The engine formulas Rules mirrors and how many float constants each loads.
-const FORMULA_SHAPES: &[(&str, usize)] = &[("IsoGameCharacter.calculateCombatSpeed", 12)];
+const FORMULA_SHAPES: &[(&str, usize)] = &[("IsoGameCharacter.calculateCombatSpeed", 12), ("IsoZombie.getShouldAttack", 5)];
 
 /// A melee weapon's script values the decision code reads from the item in game.
 #[derive(Default)]

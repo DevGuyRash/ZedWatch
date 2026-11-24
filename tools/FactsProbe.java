@@ -47,6 +47,7 @@ public final class FactsProbe {
     // Formulas Rules mirrors: class, method, parameter count.
     private static final String[][] FORMULAS = {
         { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "0" },
+        { "zombie.characters.IsoZombie", "getShouldAttack", "0" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
