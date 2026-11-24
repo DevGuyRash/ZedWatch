@@ -397,6 +397,49 @@ In the game, runs m9, m10 and m12 (quiet machine, five fight scenarios two round
 
 Run m10 lost `fight-crawlers` once to the crawler stun-lock first seen in m4 (two crawlers attacking in turn, each putting the survivor into a 1.7 s reaction); four more rounds of it on this code (m10 round 2, m11) passed.
 
+## The guard, from the engine and in game (eighth round)
+
+The guard had been read as "a bite from within 45.6 degrees of the facing does nothing during a weapon swing; a shove does not guard; turning, the guard covers a new direction 0.05-0.15 s later". In game it failed twice where that rule said it should hold (runs m6 and m12). Reading the engine code behind it, and tracing where the survivor looks, corrected four parts of it.
+
+### What the engine does
+
+- `AttackState`'s collision event (the moment a bite lands) voids the bite when the zombie is in front of where the survivor looks (`testDotSideEnum`: a dot over 0.7), the survivor is not aiming at the floor, and its attack type is set. `CombatManager.pressedAttack` sets the attack type at the press (a weighted pick of the weapon type's attacks, or "miss" with nothing in range), and `SwipeStatePlayer` clears it as the swing state ends: a swing guards from its press to its end.
+- Bare hands' only attack type is none (`WeaponType`), so a shove passes that test. `triggerPlayerReaction` then voids a bite from the front during a shove (the shove flag, set at the press and cleared with the swing state), and one from a side (neither in front nor behind, under -0.5) when `Rand.Next(100)` comes out over 75: 24 times in 100. A shove guards too, and the Rules note that it did not ("measured: bites landed during shoves") was wrong.
+- `triggerPlayerReaction` also lets a bite through only if a standing zombie is within 1.0 tiles of its target as it lands (a crawler or a fake-dead one within 1.3), on the same level and with a clear line. A bite decided in reach (0.72) can still be outrun before it lands.
+- `testDefense` rolls a defence for a frontal bite from a standing zombie with at most three attackers (3 per weapon level, 2 per Fitness and Strength level, less 5 per attacker and 2-3 per endurance, heavy-load, tired and drunk moodle level). Its "Defend" event sends the zombie into its own reaction. Doom never counts on it.
+- Where the survivor looks is `getLookAngleRadians`: its animated body angle and twist, not its facing. Each frame the body steps toward the facing by 0.15 times the frame's time multiplier (0.8 × 60 per second) times the turn rate (1.0, running 0.8, sprinting 0.75) times one less half the move delta (`AnimationPlayer.doAnglesInternal`, `IsoGameCharacter.applyDeltas`), and the twist adds up to 15 degrees. A blow's cone, by contrast, follows the facing (`calculateHitListWeapon`): a strike turned on a zombie hits it at once, but guards it only once the look has come round.
+
+`zw-lab facts` now reads the guard's front and behind dots (0.7 and -0.5) from `testDotSideEnum`, and the landing reaches (1.0 and 1.3) and the side roll (100 and 75) from `triggerPlayerReaction`, by running a probe over every numeric constant those two methods load. Six more engine methods are fingerprinted (the attack press, each weapon type's attack types, the look angle, the body's turn and its step, the turn rates), 29 in all.
+
+### Measured in game
+
+Run m13 played the seven fight scenarios three rounds each on the code before this round (14 of 21 passed), with a trace that now gives, every frame, the angle between where the survivor looks and its facing, each zombie's place against the look as well as against the facing, and every frame of a bite that got through. `zw-lab calibrate` reads three new things from it:
+- How fast the look closes on a new facing during a strike: 2.19-6.06 radians a second (27 turns of more than 30 degrees outside the cone in m13 and m14, median 3.41), timed from a frame before the turn shows. Idle or walking, frame steps of 300-550 degrees a second showed it turning about twice as fast. The profiles take the slowest (doom), the median and the fastest.
+- When a bite lands: the survivor is seen hurt 0.482-0.688 s after the bite starts (67 bites across the traced runs, median 0.598), or by the moment its zombie left the attack if that was sooner, where the clips say 0.5128. The outcome is decided on time (0.32-0.37 s). Doom asks the guard to last 0.175 s past the clips' landing, normal 0.085 s.
+- How the guard held, for every bite that got through, counted where it landed (`Measured.guard`). In m13, all 4 from the front of a swing's look and all 3 from the front of a shove's were voided. The 1 from the front of a strike's facing but not yet of its look hurt. The 1 from the side of a shove was voided. Of the 20 with no guard up, 14 hurt; the other 6 did no damage (the engine's damage roll or the survivor's defence).
+
+The two earlier failures fit. In m12 the survivor had turned about 180 degrees 0.28 s before the bite landed, during its swing, and its look had not come round. In m6 the swing state ended 28 ms after the clips' landing, and the survivor was seen hurt 94 ms after it, inside the lateness now measured.
+
+### In the model
+
+- The Sim keeps where the survivor looks apart from its facing. The look closes on the facing at the profile's turn rate, and the guard covers a bite only if it covers it from the clips' landing to the latest measured one. A shove guards as a swing does, and voids a side bite on the engine's roll (the profile's share of it: doom none). A bite misses a survivor out of its landing reach. A shove too late to stop a bite lets it land first, as a blow does, before pushing the zombie back.
+- Brain's commitment test answers another zombie only once the look has turned to it (`Sim.turnTime`, by the angle between the target and that zombie), not after a flat 0.15 s. The reflex no longer swings "to guard" a bite too near for a shove to stop (a shove guards too). A zombie too close for a blow is shoved only when the shove is clear; otherwise the planner weighs it, since a swing that only guards guards longer.
+- In game, Sense reads where the survivor looks (`getLookAngleRadians`) and whether a strike's guard is up (the attack type, the shove flag, the floor aim), and Brain plans from them. The recoil and bump times Sense counts down are now the measured medians.
+
+### The arena
+
+The model changed, so the arena's record was measured again. Before the last calibration (the turn rate still a typed prior), the corrected model survived 146 of 150 recorded rounds and 8 of the 10 hunted ones, against 149 and 4 under the old model. Setting doom's bite lateness to none brought `shambler-file` and `window-breach` back to 10 and 9, while instant turning did not help (7 and 8): the rounds were lost to the guard ending before a late bite, not to the look. The trace of one showed the reflex shoving a zombie too close for a blow while another's bite could still land after the shove was over; a swing's longer guard would have covered it. With such a zombie handed to the planner whenever a shove is not clear, the corrected model survived 148 of 150 and all 10 hunted rounds. That trade cost one `sprinter-pair` round and won two of `shambler-file`, one of `window-breach` and two hunted ones. Changing the reflex's shove distance (0.6, 0.45 or none) changed no round in the four scenarios tried.
+
+Calibrated from runs m13 and m14 (doom: the look turning at 2.19 radians a second, a bite up to 0.175 s late), the record is 148 of 150: `window-breach` loses rounds 4 and 6, every other scenario survives all ten, and of the hunted rounds `sprinter-pair` round 27 is lost again, the other nine survived.
+
+### In the game (run m14)
+
+Run m14 played the seven fight scenarios twice on this code: 11 of 14 passed. Both rounds of `fight-all-four` were lab errors (no zombie reached the survivor's area). `fight-crawlers` round 1 took five hits in the crawler stun-lock seen in m4 and m10, and its second round passed untouched. Every other fight passed untouched with all its kills, `fight-shambler-trio` with all three both times (m13, on the old code: died once, failed its kills once). The client log has no Lua errors from the new reads.
+
+The look is often not where the survivor faces: at 42 of the 234 changes of the survivor's state traced in m14 it was more than the guard's half-angle off the facing, and in the crawler fight it stayed about 90 degrees off for over a second while the survivor stood idle. Plans now start from the look Sense reads.
+
+Still typed rather than read: the lunge range (3.5, inside an animation-variable callback whose compiled name the probe cannot rely on), the window lunge, the floor bonus, the shove's too-close distance, the gap zombies close to, the stomp's values, the zombie strength's drag-down count and a fresh zombie's health, and the get-up, fall and knock-down times Sense counts down.
+
 ## Limits of this evidence
 
 One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping, even though ZedWatch shoves a zombie at bite range. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
