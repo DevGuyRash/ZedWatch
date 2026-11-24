@@ -80,6 +80,9 @@ S[#S + 1] = { name = "hesitant-shambler", about = "A shambler that stops two til
 S[#S + 1] = { name = "hesitant-pair", about = "A shambler finding its way round two tiles off while a fast one comes from behind; an axe",
     seed = 24, duration = 20, weapon = "axe", character = "average",
     zeds = { { x = 4.5, y = 0.5, kind = "shambler", pause = { at = 2.2, seconds = 1.2, around = -70 } }, { x = -7, y = -1, kind = "fast" } } }
+S[#S + 1] = { name = "unaware-shambler", about = "A shambler two tiles behind that never notices the survivor, which must kill it (run m18); an axe",
+    seed = 25, duration = 20, weapon = "axe", character = "average", kills = 1,
+    zeds = { { x = -2.1, y = 0.6, kind = "shambler", noticeIn = 1000 } } }
 
 -- Fair and kind luck, last.
 S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler and an axe", profile = "normal", jitter = 0.02,

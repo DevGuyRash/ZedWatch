@@ -160,6 +160,22 @@ T.case("the reflex swings at a lone zombie at hand and shoves when another is ne
     T.eq((Brain.reflex(me, { { x = 1.0, y = 0 } }, axe)), nil, "not at hand")
 end)
 
+T.case("a zombie just out of reach that will not come into it is closed in on", function()
+    -- Doom: a blow is pressed to land within the axe's 1.2 - 0.05 tiles, 0.05 inside that, so
+    -- at 1.1 tiles for a zombie that does not close in: one that has not noticed us closes at
+    -- nothing (Brain.closingSpeed), and 1.4 tiles off it will never be in reach unless we close
+    -- in. One coming at us from there lunges into reach by itself (pressed at 1.1 + 2.7 x the
+    -- blow's soonest landing, about 1.9 tiles): no close-in, as within the old 1.2 + 0.3.
+    local function engages(z)
+        for _, plan in ipairs(Brain.candidates(state({ z }), { rules = D })) do
+            if plan[1].kind == "engage" then return true end
+        end
+        return false
+    end
+    T.truthy(engages(zed(1.4, 0, { noticeIn = 1.0 })), "not noticed us: close in")
+    T.truthy(not engages(zed(1.4, 0)), "coming: let it come")
+end)
+
 T.case("the reflex strikes only a zombie the look can come round to in time", function()
     -- A blow or a shove lands only in its cone around where the survivor looks, which closes
     -- on the facing at 2.19 radians a second during a strike under doom: from straight behind
@@ -311,11 +327,15 @@ T.case("a reeling zombie is hit again before it recovers (replayed from the lab)
     -- of a hit reaction; an axe doing 0.42 a blow with a learned 1.08 s swing. In game it was
     -- shoved again and again. Swinging now lands at 0.40 s (0.04 s latency, then a quarter of
     -- the clip its 1.08 s swing implies), inside reach: 0.42 damage, and it reels again (normal: the median measured reaction).
+    -- Reeling, it closes at nothing, so 1.19 tiles off it is just beyond where a blow is
+    -- pressed (1.2 - 0.05): stepping the 0.04 tiles in first (done by about 0.15 s) lands the
+    -- blow by about 0.55 s, still inside the 0.7 s it has left. Either strike will do; a shove
+    -- will not.
     local axe2 = { range = 1.2, minRange = 0.61, swing = 1.08, damage = 0.42, hits = 2, angle = 0.72, endurance = 0.01 }
     local st = state({ zed(1.18, -0.17, { speed = 0.62, seen = 2.5, staggerLeft = 0.7, health = 0.77 }) },
         { fx = 0.99, fy = -0.13 }, axe2)
     local plan, _, best = Brain.choose(st, { mode = "fight", rules = N })
-    T.eq(plan[1].kind, "swing", "kind")
+    T.truthy(plan[1].kind == "swing" or plan[1].kind == "engage", "a strike (" .. plan[1].kind .. ")")
     T.truthy(best.damage >= 0.42 - 1e-9, "the blow lands")
     T.eq(best.bites, 0, "bites")
     -- Under doom the reach is 1.15: the same zombie is out of reach; whatever is chosen, no bite.

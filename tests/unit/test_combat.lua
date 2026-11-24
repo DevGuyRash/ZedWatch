@@ -142,6 +142,31 @@ T.case("no advance when another zombie would reach the meeting point mid-kill", 
     T.eq(Combat.position(me, { zed(8, 0), zed(9, 3) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "kind")
 end)
 
+T.case("a zombie that is not coming is closed in on and struck, not waited for", function()
+    -- One 1.9 tiles off that has not noticed us (Combat.coming: not lunging or biting, not
+    -- closing, not after us) will not walk into range. Closing in to the axe's 1.2 takes
+    -- (1.9 - 1.2) / 1.9 = 0.368 s; with nobody else about the kill is safe: approach it. The
+    -- same zombie coming at us (closing at 0.6 tiles/s) is let walk into range, as is this one
+    -- when the fighting level does not take winnable fights (no kill time given).
+    local idle = zed(1.9, 0, { approach = 0, engaged = false })
+    local d = Combat.position(me, { idle }, axe, { kill = 4.75, walk = 1.9 })
+    T.eq(d.kind, "approach", "not coming")
+    T.eq(d.target, idle, "its target")
+    T.eq(Combat.position(me, { zed(1.9, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "coming")
+    T.eq(Combat.position(me, { idle }, axe).kind, "wait", "not a winnable-fights level")
+end)
+
+T.case("a zombie that is not coming is closed in on only if nobody could arrive mid-kill", function()
+    -- The unaware one at 1.9 tiles reaches us at the soonest in 1.2 (to notice) + (1.9 -
+    -- 1.05) / 0.6 = 2.617 s, first of the two. The kill needs 0.368 + 4.75 + 0.35 = 5.468 s
+    -- clear. A pursuer 5 tiles behind arrives in (5 - 1.05) / 0.6 = 6.583 s (beyond lunge
+    -- range, it walks): approach. One 4 tiles behind arrives in 4.917 s: let the unaware one
+    -- be, facing it (4.917 > 2.617 + 0.95 + 0.35, so waiting is safe).
+    local idle = zed(1.9, 0, { approach = 0, engaged = false })
+    T.eq(Combat.position(me, { idle, zed(-5, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "approach", "the other far")
+    T.eq(Combat.position(me, { idle, zed(-4, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "the other near")
+end)
+
 T.case("advance ignores zombies far behind", function()
     -- (-6, 0) is 11.2 from the meeting point: 16.9 s > 7.8 s.
     T.eq(Combat.position(me, { zed(8, 0), zed(-6, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "kind")

@@ -62,12 +62,8 @@ Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
 
 local dist = Sim.dist
 
--- Is zombie z coming for us right now? The engine's own evidence: lunging or biting,
--- closing in, or targeting us with us in sight. A zombie that merely knows of us but stands
--- idle needs a moment to notice before it moves.
-function Brain.pursuing(z)
-    return z.lunging or z.biting or (z.approach or 0) > 0.25 or (z.targetsMe and (z.seen or 0) > 0) or false
-end
+-- Is zombie z coming for us right now (Combat.coming)?
+Brain.pursuing = Combat.coming
 
 -- Close combat: is any zombie close enough that the next two seconds decide it?
 function Brain.closeQuarters(entries)
@@ -246,12 +242,12 @@ function Brain.closingSpeed(z, R, d)
     return pace
 end
 
--- Distance at which an ambush swing starts on zombie z (an entry or a Sim zombie): z closes
--- in (Brain.closingSpeed) until the blow lands, and even the soonest the blow can land
--- (answered at once, the engine's fastest roll) must find it inside reach.
-function Brain.ambushRange(prof, z, R)
+-- Distance at which an ambush swing starts on zombie z (an entry, or a Sim zombie `d` tiles
+-- off): z closes in (Brain.closingSpeed) until the blow lands, and even the soonest the blow
+-- can land (answered at once, the engine's fastest roll) must find it inside reach.
+function Brain.ambushRange(prof, z, R, d)
     R = R or Rules.doom
-    return prof.range - R.rangeMargin - 0.05 + Brain.closingSpeed(z, R) * Sim.timed(prof, R).hitEarly
+    return prof.range - R.rangeMargin - 0.05 + Brain.closingSpeed(z, R, d) * Sim.timed(prof, R).hitEarly
 end
 
 -- Distance at which a shove at zombie z (an entry, or a state zombie `d` tiles off) should be
@@ -391,9 +387,12 @@ function Brain.candidates(state, opts)
                     out[#out + 1] = { { kind = "ambush", target = i, dur = 1.5 } }
                 end
                 -- Close in and strike: a zombie that stands still (or comes slowly) is met
-                -- rather than waited for. Bare hands shove it, to stomp it once it is down.
+                -- rather than waited for, also one just out of the strike's reach that will
+                -- not come into it by itself (one that has not noticed us closes at nothing).
+                -- Bare hands shove it, to stomp it once it is down.
                 local reach = prof.unarmed and R.shoveReach or prof.range
-                if d > reach + 0.3 and d <= 4.5 and allow(prof.unarmed and "shove" or "swing", reach)
+                local strikes = prof.unarmed and Brain.shoveRange(z, R, d, prof) or Brain.ambushRange(prof, z, R, d)
+                if (d > reach + 0.3 or d > strikes) and d <= 4.5 and allow(prof.unarmed and "shove" or "swing", reach)
                     and (not opts.canMove or opts.canMove(me.x, me.y, z.x, z.y, walk)) then
                     out[#out + 1] = { { kind = "engage", target = i, speed = walk } }
                 end

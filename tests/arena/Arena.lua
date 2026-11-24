@@ -15,7 +15,9 @@
 --   { name, about, profile ("doom"|"normal"|"happy"), rules (overrides), seed, jitter,
 --     duration (s), character (Arena.CHARACTERS or a table), weapon (a game weapon's script
 --     name, an alias in Arena.ALIASES, or "hands"),
---     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } } }
+--     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } },
+--     kills (a round counts as survived only with at least this many killed, as the lab's
+--     fight scenarios require) }
 -- A zombie spec: { x, y (relative to the survivor), kind = "shambler"|"fast"|"sprinter"|
 --   "crawler", noticeIn, health, climbLeft, pause = { at, seconds, around } (the first time it
 --   comes within `at` tiles it stops coming for that long, as one finding its way round
@@ -403,7 +405,8 @@ function Arena.run(sc)
     for _, z in ipairs(w.zs) do if not z.dead then alive = alive + 1 end end
     local out = w.out
     return {
-        name = sc.name, profile = R.name or sc.profile or "doom", survived = out.bites == 0 and not out.dead,
+        name = sc.name, profile = R.name or sc.profile or "doom",
+        survived = out.bites == 0 and not out.dead and out.kills >= (sc.kills or 0),
         bites = out.bites, firstBite = out.firstBite, dead = out.dead, kills = out.kills, spawned = spawned, alive = alive,
         time = w.t, decisions = stats.decisions, msMean = stats.decisions > 0 and stats.ms / stats.decisions or 0,
         msMax = stats.msMax, msP95 = p95, falls = out.falls, bumps = out.bumps, fingerprint = fp,

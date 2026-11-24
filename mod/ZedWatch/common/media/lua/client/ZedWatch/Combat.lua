@@ -5,8 +5,8 @@
 --                    in order of their reach time, and each must arrive after the kills
 --                    before it are done.
 --   Combat.position  while they are still on their way, where to be: walk out to meet a lone
---                    zombie, walk to a downed one to finish it, wait, or step back to space a
---                    pair out.
+--                    zombie, walk to a downed one to finish it or to one that is not coming
+--                    to strike it, wait, or step back to space a pair out.
 -- Engine facts come from Rules.lua (the doom profile); the choices made here are ZedWatch's.
 --
 -- Weapon profiles (`prof`) come from Sense.weaponProfile:
@@ -54,6 +54,13 @@ local function dist(ax, ay, bx, by)
     return math.sqrt(dx * dx + dy * dy)
 end
 Combat.dist = dist
+
+-- Is zombie z coming for us right now? The engine's own evidence: lunging or biting,
+-- closing in, or targeting us with us in sight. A zombie that merely knows of us but stands
+-- idle needs a moment to notice before it moves, and one that has not noticed us may never.
+function Combat.coming(z)
+    return z.lunging or z.biting or (z.approach or 0) > 0.25 or (z.targetsMe and (z.seen or 0) > 0) or false
+end
 
 -- Time until zombie z could touch us. Zombies that have not noticed us need a moment first;
 -- downed ones need to stand up (about two seconds) unless they crawl.
@@ -224,7 +231,8 @@ end
 -- Positioning before close combat (Brain decides every move once a pursuer is within
 -- Brain.CLOSE): where to be while zombies are still on their way. Returns
 --   { kind = "approach"|"advance"|"wait"|"retreat"|"none", target = z, to, reach, why }
---   approach  walk to a downed zombie to finish it, when nobody else arrives first
+--   approach  walk to a downed zombie to finish it, or close in on one that is not coming
+--             (Combat.coming) to strike it, when nobody else arrives first
 --   advance   walk out to meet a lone zombie, when nobody else could reach the meeting point
 --             before the kill is done (it splits a pair and shortens fights against waves)
 --   wait      let it come, facing it
@@ -267,6 +275,15 @@ function Combat.position(me, zeds, prof, opts)
     if kill and first.health and not prof.unarmed and (prof.damage or 0) > 0 then
         -- This zombie's own remaining health, when the game reports it.
         kill = math.max(1, math.ceil(first.health / (prof.damage * Combat.damageFactor(me.endurance)))) * swing
+    end
+    -- One that is not coming for us (Combat.coming) will not walk into range, however long we
+    -- wait: close in on it and strike it, when nobody else could arrive before the kill is
+    -- done. (One climbing in through a window is coming.)
+    if kill and not first.climbing and not Combat.coming(first) then
+        local walk = math.max(0, first.d - prof.range) / (opts.walk or 1.9)
+        if others > walk + kill + margin then
+            return { kind = "approach", target = first, why = "close in: it is not coming" }
+        end
     end
     local p, meet = Combat.meetPoint(me, first, prof.range, opts.walk)
     if kill and p and Combat.othersTime(p, zeds, first) > meet + kill + margin then
