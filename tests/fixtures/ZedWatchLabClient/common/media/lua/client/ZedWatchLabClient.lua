@@ -420,11 +420,24 @@ function Lab.traceStates(p)
     local now = getTimestampMs()
     local ps = p:getCurrentStateName() or ""
     local atk = p:getVariableString("AttackType") or ""
-    local key = ps .. "|" .. atk
+    local key = ps .. "|" .. atk .. "|" .. tostring(p:isDoShove()) .. "|" .. tostring(p:isAimAtFloor())
+    local fx, fy = p:getForwardDirectionX(), p:getForwardDirectionY()
+    -- Where the survivor looks: its animated body and twist (getLookAngleRadians), which turn
+    -- after the facing at their own pace. The engine's guard and bite sides are taken from
+    -- it (IsoGameCharacter.testDotSideEnum), not from the facing.
+    local la = p:getLookAngleRadians()
+    local lx, ly = math.cos(la), math.sin(la)
     if key ~= Lab.pstate then
         Lab.pstate = key
-        say("PSTATE", now, ps, atk ~= "" and atk or "-",
-            string.format("face=%.2f,%.2f", p:getForwardDirectionX(), p:getForwardDirectionY()))
+        say("PSTATE", now, ps, atk ~= "" and atk or "-", string.format("face=%.2f,%.2f", fx, fy),
+            string.format("look=%.2f,%.2f", lx, ly), "shove=" .. tostring(p:isDoShove()), "floor=" .. tostring(p:isAimAtFloor()))
+    end
+    -- The look catching up with a turn: the angle between look and facing (degrees) every
+    -- frame it is over 2, and once when it has settled.
+    local gap = math.deg(math.acos(math.max(-1, math.min(1, lx * fx + ly * fy))))
+    if gap > 2 or Lab.lookGap then
+        say("LOOK", now, string.format("%.1f", gap))
+        Lab.lookGap = gap > 2 or nil
     end
     local seen = {}
     local list = getCell():getZombieList()
@@ -440,12 +453,22 @@ function Lab.traceStates(p)
             if Lab.zstate[id] ~= k then
                 Lab.zstate[id] = k
                 -- dot: where it stands against the survivor's facing (1 dead ahead); a swing only
-                -- hits within its weapon's MinAngle, about 0.72-0.75.
-                local dot = d > 1e-3 and ((z:getX() - p:getX()) * p:getForwardDirectionX()
-                    + (z:getY() - p:getY()) * p:getForwardDirectionY()) / d or 1
+                -- hits within its weapon's MinAngle, about 0.72-0.75. look: against where the
+                -- survivor looks, which decides the guard and the side a bite comes from.
+                local dx, dy = z:getX() - p:getX(), z:getY() - p:getY()
+                local dot = d > 1e-3 and (dx * fx + dy * fy) / d or 1
+                local ldot = d > 1e-3 and (dx * lx + dy * ly) / d or 1
                 say("ZSTATE", now, id, st, oc ~= "" and oc or "-", string.format("d=%.2f", d),
                     string.format("hp=%.2f", z:getHealth()), string.format("seen=%.1f", z:getTargetSeenTime()),
-                    string.format("dot=%.2f", dot))
+                    string.format("dot=%.2f", dot), string.format("look=%.2f", ldot), "crawl=" .. tostring(z:isCrawling()))
+            elseif st == "AttackState" and oc == "success" then
+                -- A bite that got through, every frame until its clip ends: where it stands
+                -- against the look when it lands (the guard's test) and against the facing,
+                -- which no state change shows.
+                local dx, dy = z:getX() - p:getX(), z:getY() - p:getY()
+                say("ZBITE", now, id, string.format("d=%.2f", d),
+                    string.format("look=%.2f", d > 1e-3 and (dx * lx + dy * ly) / d or 1),
+                    string.format("dot=%.2f", d > 1e-3 and (dx * fx + dy * fy) / d or 1))
             end
         end
     end

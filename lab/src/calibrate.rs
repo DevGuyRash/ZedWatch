@@ -39,7 +39,247 @@ const QUANTITIES: &[(&str, &str)] = &[
     ("recoil", "s the survivor reels after a bite or a crawler's attack"),
     ("bump", "s a bump halts the survivor when it does not end in a fall (until it moves or idles again)"),
     ("fall", "s from a bump that ends in a fall until the survivor has got up (moves or idles again)"),
+    ("turn", "radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it"),
+    ("biteLand", "s from a standing zombie's bite starting until the survivor is seen hurt by it"),
 ];
+
+/// A turn counts once the look was left this many degrees outside the guard's cone, so that
+/// a frame more or less does not decide its rate.
+const TURN_MIN_OUTSIDE: f64 = 30.0;
+/// A rise of this many degrees between two looks is a new facing (a turn starting).
+const TURN_JUMP: f64 = 10.0;
+/// A standing zombie's bite is seen hurting the survivor this soon after it starts, and no
+/// later (a crawler's lands later: its attacks are left out).
+const BITE_SEEN: (f64, f64) = (0.4, 0.8);
+
+/// The sides of a bite from the game's code (`GameFacts.lua`, testDotSideEnum's constants): the
+/// dot against the survivor's look a zombie must be over to be in front (the guard's cone) and
+/// under to be behind.
+struct Sides {
+    front: f64,
+    behind: f64,
+}
+
+impl Sides {
+    fn read(facts: &str) -> Result<Sides> {
+        let key = "[\"IsoGameCharacter.testDotSideEnum\"] = {";
+        let at = facts.find(key).context("GameFacts.lua has no IsoGameCharacter.testDotSideEnum: run `zw-lab facts`")?;
+        let rest = &facts[at + key.len()..];
+        let values: Vec<f64> = rest[..rest.find('}').unwrap_or(0)].split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        match values.as_slice() {
+            [front, _, behind, _] => Ok(Sides { front: *front, behind: *behind }),
+            _ => bail!("testDotSideEnum in GameFacts.lua has an unexpected shape: {values:?}"),
+        }
+    }
+
+    /// The guard cone's half-angle in degrees.
+    fn cone(&self) -> f64 {
+        self.front.acos().to_degrees()
+    }
+}
+
+/// What a run's trace says happened, in order, stamped in game milliseconds.
+#[derive(Default)]
+struct Events {
+    /// The survivor's state changes: when, the state, its attack type ("-": none), whether it
+    /// is shoving, whether it aims at the floor.
+    survivor: Vec<(u64, String, String, bool, bool)>,
+    /// The zombies' state changes: when, which, the state, the attack outcome ("-": none),
+    /// where it stands against the survivor's facing (1: dead ahead).
+    zombies: Vec<(u64, String, String, String, Option<f64>)>,
+    /// A bite that got through, every frame until its clip ends: when, which, where it stands
+    /// against the survivor's look and (traced since run m14) its facing.
+    bites: Vec<(u64, String, f64, Option<f64>)>,
+    /// The angle between where the survivor looks and its facing, in degrees.
+    looks: Vec<(u64, f64)>,
+    /// When the survivor was seen hurt by a zombie.
+    damage: Vec<u64>,
+}
+
+/// The `key=value` field of a trace line.
+fn field<'a>(fields: &[&'a str], key: &str) -> Option<&'a str> {
+    fields.iter().find_map(|f| f.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+}
+
+fn events(text: &str) -> Events {
+    let mut ev = Events::default();
+    // DAMAGE lines carry no stamp of their own: the log's `st:` clock, set against a stamped line's.
+    let mut offset: Option<i64> = None;
+    for line in text.lines() {
+        let Some(at) = line.find("[ZWLAB] ") else { continue };
+        let st = line.find(" st:").and_then(|s| line[s + 4..].split('>').next()).and_then(|v| v.replace(',', "").parse::<i64>().ok());
+        let fields: Vec<&str> = line[at + 8..].split(' ').collect();
+        let stamp = fields.get(1).filter(|v| v.len() == 13).and_then(|v| v.parse::<u64>().ok());
+        if let (Some(s), Some(st)) = (stamp, st) {
+            offset = Some(s as i64 - st);
+        }
+        match (fields.as_slice(), stamp) {
+            (["PSTATE", _, state, atk, ..], Some(t)) => {
+                ev.survivor.push((t, state.to_string(), atk.to_string(), field(&fields, "shove") == Some("true"), field(&fields, "floor") == Some("true")));
+            }
+            (["ZSTATE", _, id, state, outcome, ..], Some(t)) => {
+                let dot = field(&fields, "dot").and_then(|v| v.parse().ok());
+                ev.zombies.push((t, id.to_string(), state.to_string(), outcome.to_string(), dot));
+            }
+            (["ZBITE", _, id, ..], Some(t)) => {
+                if let Some(look) = field(&fields, "look").and_then(|v| v.parse().ok()) {
+                    ev.bites.push((t, id.to_string(), look, field(&fields, "dot").and_then(|v| v.parse().ok())));
+                }
+            }
+            (["LOOK", _, gap], Some(t)) => {
+                if let Ok(g) = gap.parse() {
+                    ev.looks.push((t, g));
+                }
+            }
+            (["DAMAGE", ..], _) => {
+                if let (Some(o), Some(st)) = (offset, st) {
+                    ev.damage.push((st + o) as u64);
+                }
+            }
+            _ => {}
+        }
+    }
+    ev
+}
+
+/// The survivor's last traced state at or before `t`.
+fn survivor_at(ev: &Events, t: u64) -> Option<&(u64, String, String, bool, bool)> {
+    ev.survivor.iter().take_while(|s| s.0 <= t).last()
+}
+
+/// Add one trace's turns during strikes to `out`: for each new facing that left the look over
+/// TURN_MIN_OUTSIDE degrees outside the guard's cone (`cone`, its half-angle), how fast the
+/// look closed in (radians a second) until the cone covered the facing, when that was during
+/// a strike (the swing state, where the body turns at about half its free pace). The turn is
+/// timed from a frame before the first look that shows it, the earliest the facing can have
+/// changed: the slow end, which is the worse one.
+fn turns(ev: &Events, cone: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let mut prev: Option<(u64, f64)> = None;
+    // A turn under way: when its facing was first seen, how far out the look was, and the
+    // next look's stamp (a frame on).
+    let mut turn: Option<(u64, f64, Option<u64>)> = None;
+    for &(t, gap) in &ev.looks {
+        if prev.is_some_and(|(_, g)| gap >= g + TURN_JUMP) {
+            turn = (gap >= cone + TURN_MIN_OUTSIDE).then_some((t, gap, None));
+        } else if let Some((t0, g0, next)) = turn {
+            let next = next.unwrap_or(t);
+            if gap <= cone {
+                let secs = (t - t0 + next.saturating_sub(t0)) as f64 / 1000.0;
+                if secs > 0.0 && survivor_at(ev, t).is_some_and(|s| s.1 == "SwipeStatePlayer") {
+                    out.entry("turn").or_default().push((g0 - cone).to_radians() / secs);
+                }
+                turn = None;
+            } else {
+                turn = Some((t0, g0, Some(next)));
+            }
+        }
+        prev = Some((t, gap));
+    }
+}
+
+/// The zombies' attacks: who, when it started, when it ended (left its attack state or began
+/// another), when its outcome said it got through (None: it failed or was cut short), and
+/// where it stood against the survivor's facing then.
+type Attack = (String, u64, Option<u64>, Option<u64>, Option<f64>);
+fn attacks(ev: &Events) -> Vec<Attack> {
+    let mut out: Vec<Attack> = Vec::new();
+    let mut open: HashMap<String, usize> = HashMap::new();
+    for (t, id, state, outcome, dot) in &ev.zombies {
+        if let Some(&i) = open.get(id) {
+            let a = &mut out[i];
+            if state == "AttackState" && outcome == "success" && a.3.is_none() {
+                a.3 = Some(*t);
+                a.4 = *dot;
+                continue;
+            }
+            if state != "AttackState" || outcome == "start" {
+                a.2 = Some(*t);
+                open.remove(id);
+            }
+        }
+        if state == "AttackState" && outcome == "start" {
+            open.insert(id.clone(), out.len());
+            out.push((id.clone(), *t, None, None, None));
+        }
+    }
+    out
+}
+
+/// Add one trace's bite landings to `out`: for each time the survivor was seen hurt with just
+/// one bite that had got through started BITE_SEEN before, the seconds since that bite started
+/// until it was seen, or until its zombie left the attack if that was sooner (a bite lands only
+/// in its attack: one bumped out of it a frame after landing was seen to hurt after it ended).
+fn bite_lands(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let through: Vec<(u64, Option<u64>)> = attacks(ev).iter().filter(|a| a.3.is_some()).map(|a| (a.1, a.2)).collect();
+    for &d in &ev.damage {
+        let near: Vec<&(u64, Option<u64>)> = through
+            .iter()
+            .filter(|(start, _)| d >= *start && ((d - start) as f64 / 1000.0) >= BITE_SEEN.0 && ((d - start) as f64 / 1000.0) <= BITE_SEEN.1)
+            .collect();
+        if let [(start, end)] = near.as_slice() {
+            let landed = (end.map_or(d, |e| e.min(d)) - start) as f64 / 1000.0;
+            // Cut short before it could have landed, it was not what hurt.
+            if landed >= BITE_SEEN.0 {
+                out.entry("biteLand").or_default().push(landed);
+            }
+        }
+    }
+}
+
+/// How the guard held in game: bites that got through, counted where they landed. Each
+/// tally is [landed, hurt].
+#[derive(Default)]
+struct Guard {
+    /// From the front (where the survivor looks) during a strike not aimed at the floor:
+    /// the guard voids these.
+    swing: [u32; 2],
+    shove: [u32; 2],
+    /// During a strike from the front of its facing but not of the look, still turning: the
+    /// rule read from the facing alone counted these guarded.
+    turned: [u32; 2],
+    /// From the side during a shove: the engine voids a share of these.
+    side: [u32; 2],
+    /// With no guard up (no strike, aimed at the floor, or from outside the front).
+    open: [u32; 2],
+}
+
+/// Add one trace's landed bites to the guard's tally. A bite lands `land` s after it starts
+/// (the measured median) unless the survivor was seen hurt sooner; one whose zombie left its
+/// attack before then never landed. Where it stood is the zombie's last traced place before
+/// the landing against the survivor's look (ZBITE), and against its facing (ZBITE since run
+/// m14, before then as its bite got through); traces from before the look was traced are left
+/// out.
+fn guard(ev: &Events, sides: &Sides, land: f64, tally: &mut Guard) {
+    for (id, start, end, through, through_dot) in attacks(ev) {
+        if through.is_none() {
+            continue;
+        }
+        let window = |d: &u64| *d >= start + (BITE_SEEN.0 * 1000.0) as u64 && *d <= start + (BITE_SEEN.1 * 1000.0) as u64;
+        let hurt = ev.damage.iter().copied().find(window);
+        // Seen to hurt, it landed by then and before its zombie left the attack (bite_lands).
+        let at = hurt.map(|h| end.map_or(h, |e| e.min(h))).unwrap_or(start + (land * 1000.0) as u64);
+        if end.is_some_and(|e| e < at) {
+            continue;
+        }
+        let Some(&(_, _, look, dot)) = ev.bites.iter().filter(|b| b.1 == id && b.0 <= at).last() else { continue };
+        let facing = dot.or(through_dot);
+        let Some(s) = survivor_at(ev, at) else { continue };
+        let striking = (s.2 != "-" || s.3) && !s.4;
+        let row = if striking && look > sides.front {
+            if s.3 { &mut tally.shove } else { &mut tally.swing }
+        } else if striking && facing.is_some_and(|f| f > sides.front) {
+            &mut tally.turned
+        } else if s.3 && !s.4 && look >= sides.behind {
+            &mut tally.side
+        } else {
+            &mut tally.open
+        };
+        row[0] += 1;
+        if hurt.is_some() {
+            row[1] += 1;
+        }
+    }
+}
 
 /// Survivor states that mean it is on its feet and free again after a bump.
 const ON_FEET: &[&str] = &["PlayerMovementState", "IdleState"];
@@ -172,7 +412,9 @@ fn build(text: &str) -> Option<String> {
 
 /// `Measured.lua` from the client logs of the given evidence directories: only those written
 /// by the game build of the newest one, so a run in an updated game starts the record afresh.
-fn measured(dirs: &[PathBuf]) -> Result<String> {
+/// `facts` is GameFacts.lua (the sides of a bite).
+fn measured(dirs: &[PathBuf], facts: &str) -> Result<String> {
+    let sides = Sides::read(facts)?;
     let mut logs = Vec::new();
     for dir in dirs {
         let path = dir.join("client.log");
@@ -186,6 +428,7 @@ fn measured(dirs: &[PathBuf]) -> Result<String> {
     };
     let mut values: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
     let (mut runs, mut starved) = (Vec::new(), Vec::new());
+    let mut traced = Vec::new();
     for (_, b, name, text) in &logs {
         if b.as_deref() == Some(newest.as_str()) {
             // A run whose game was starved of the machine is left out (and named).
@@ -194,11 +437,25 @@ fn measured(dirs: &[PathBuf]) -> Result<String> {
                 continue;
             }
             durations(text, &mut values);
+            let ev = events(text);
+            turns(&ev, sides.cone(), &mut values);
+            bite_lands(&ev, &mut values);
+            traced.push(ev);
             runs.push(name.clone());
         }
     }
     runs.sort();
     starved.sort();
+    // The guard's record, with bites that left no mark taken to land at the measured median.
+    let mut tally = Guard::default();
+    if let Some(v) = values.get("biteLand").filter(|v| !v.is_empty()) {
+        let mut v = v.clone();
+        v.sort_by(f64::total_cmp);
+        let land = percentile(&cluster(&v).0, 0.5);
+        for ev in &traced {
+            guard(ev, &sides, land, &mut tally);
+        }
+    }
     let mut out = String::from(
         "-- Generated by `zw-lab calibrate` from the lab's combat traces: do not edit. For each\n\
          -- quantity measured in game: how many readings were kept (n) and set aside as another\n\
@@ -222,6 +479,17 @@ fn measured(dirs: &[PathBuf]) -> Result<String> {
             num(kept[kept.len() - 1])
         )?;
     }
+    // How the guard held: bites that got through, by where they landed, and how many hurt.
+    let row = |r: [u32; 2]| format!("{{ landed = {}, hurt = {} }}", r[0], r[1]);
+    writeln!(
+        out,
+        "    guard = {{ swing = {}, shove = {}, turned = {}, side = {}, open = {} }}, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up",
+        row(tally.swing),
+        row(tally.shove),
+        row(tally.turned),
+        row(tally.side),
+        row(tally.open)
+    )?;
     writeln!(out, "    build = \"{newest}\",")?;
     writeln!(out, "    runs = {{ {} }},", runs.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", "))?;
     // Runs left out because the game ran under MIN_FPS frames a second.
@@ -248,7 +516,8 @@ fn evidence(root: &Path, given: &[PathBuf]) -> Result<Vec<PathBuf>> {
 pub fn run(given: &[PathBuf], check: bool) -> Result<()> {
     let root = crate::package::repo_root();
     let path = root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/Measured.lua");
-    let text = measured(&evidence(&root, given)?)?;
+    let facts = std::fs::read_to_string(root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/GameFacts.lua")).context("read GameFacts.lua")?;
+    let text = measured(&evidence(&root, given)?, &facts)?;
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if check {
         if current != text {
@@ -338,6 +607,96 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         let (kept, aside) = cluster(&v);
         assert_eq!(kept, vec![1.64, 1.7, 1.8, 1.85, 3.3]);
         assert_eq!(aside, 2);
+    }
+
+    /// A trace line as the lab client writes it at `t` ms into a run: `rest` with `@` for the
+    /// stamp, which the `st:` clock trails by a minute.
+    fn line(t: u64, rest: &str) -> String {
+        let stamp = 1_795_000_000_000 + t;
+        format!("LOG  : Lua f:1 st:{}> [ZWLAB] {}\n", stamp - 60_000, rest.replace('@', &stamp.to_string()))
+    }
+
+    #[test]
+    fn the_sides_of_a_bite_come_from_the_game_facts() {
+        let facts = "        [\"IsoGameCharacter.testDotSideEnum\"] = { 0.7, 0, -0.5, 0 },\n";
+        let sides = Sides::read(facts).unwrap();
+        assert_eq!((sides.front, sides.behind), (0.7, -0.5));
+        // acos(0.7) = 45.573 degrees.
+        assert!((sides.cone() - 45.573).abs() < 1e-3);
+        assert!(Sides::read("return {}").is_err());
+    }
+
+    #[test]
+    fn a_turn_during_a_strike_is_timed_until_the_cone_covers_it() {
+        // The look settles at 1000; at 2000 the facing jumps 150 degrees away, the swing state
+        // under way, and the look closes in a frame (40 ms) at a time until it is 44 degrees
+        // off at 2240, inside the 45.573-degree cone. Timed from a frame before 2000: 0.28 s
+        // for 150 - 45.573 = 104.427 degrees (1.82259 radians), 6.5093 radians a second.
+        // A second turn of 70 degrees (under 30 outside the cone) and a third covered while
+        // idle (not during a strike) are not counted.
+        let mut trace = line(990, "PSTATE @ SwipeStatePlayer default face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(1000, "LOOK @ 1.0");
+        for (k, g) in [150.0, 140.0, 120.0, 100.0, 80.0, 60.0, 44.0, 20.0, 1.5].iter().enumerate() {
+            trace += &line(2000 + 40 * k as u64, &format!("LOOK @ {g}"));
+        }
+        trace += &line(3000, "LOOK @ 70.0");
+        trace += &line(3040, "LOOK @ 40.0");
+        trace += &line(3080, "LOOK @ 1.0");
+        trace += &line(3990, "PSTATE @ IdleState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(4000, "LOOK @ 160.0");
+        trace += &line(4040, "LOOK @ 40.0");
+        let mut out = BTreeMap::new();
+        turns(&events(&trace), 45.573, &mut out);
+        let rates = out.get("turn").unwrap();
+        assert_eq!(rates.len(), 1);
+        assert!((rates[0] - 104.427f64.to_radians() / 0.28).abs() < 1e-6, "{rates:?}");
+    }
+
+    #[test]
+    fn a_bite_lands_when_the_survivor_is_seen_hurt_and_the_guard_is_tallied() {
+        // Zombie 7 starts a bite at 1000 that gets through (1330); the survivor, swinging at it
+        // with it dead ahead, is not hurt: a guarded bite (taken to land at the 0.6 s median of
+        // the other). Zombie 8 starts one at 5000, from the side (look 0.1) during a shove, and
+        // the survivor is seen hurt at 5600 (by the `st:` clock alone): 0.6 s. Zombie 9's bite
+        // at 9000 is cut short at 9300 by a blow: it never landed.
+        let mut trace = line(900, "PSTATE @ SwipeStatePlayer default face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(1000, "ZSTATE @ 7 AttackState start d=0.5 hp=1 seen=1 dot=1 look=1");
+        trace += &line(1330, "ZSTATE @ 7 AttackState success d=0.5 hp=1 seen=1 dot=1 look=1");
+        trace += &line(1340, "ZBITE @ 7 d=0.5 look=0.98");
+        trace += &line(2300, "ZSTATE @ 7 ZombieIdleState - d=0.5 hp=1 seen=1 dot=1 look=1");
+        trace += &line(4900, "PSTATE @ SwipeStatePlayer - face=1,0 look=1,0 shove=true floor=false");
+        trace += &line(5000, "ZSTATE @ 8 AttackState start d=0.5 hp=1 seen=1 dot=0.1 look=0.1");
+        trace += &line(5330, "ZSTATE @ 8 AttackState success d=0.5 hp=1 seen=1 dot=0.1 look=0.1");
+        trace += &line(5340, "ZBITE @ 8 d=0.5 look=0.1");
+        trace += &line(5600, "DAMAGE hp=100.0->97.6 wounds=0->1");
+        trace += &line(6300, "ZSTATE @ 8 ZombieIdleState - d=0.5 hp=1 seen=1 dot=0.1 look=0.1");
+        trace += &line(9000, "ZSTATE @ 9 AttackState start d=0.5 hp=1 seen=1 dot=1 look=1");
+        trace += &line(9200, "ZSTATE @ 9 AttackState success d=0.5 hp=1 seen=1 dot=1 look=1");
+        trace += &line(9210, "ZBITE @ 9 d=0.5 look=1");
+        trace += &line(9300, "ZSTATE @ 9 ZombieHitReactionState - d=0.5 hp=1 seen=1 dot=1 look=1");
+        // Zombie 10's bite (12000, through at 12330), the survivor idle, is bumped out of its
+        // attack at 12620, and the hurt is seen at 12700: it landed by 12620, 0.62 s in.
+        trace += &line(11000, "PSTATE @ IdleState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(12000, "ZSTATE @ 10 AttackState start d=0.5 hp=1 seen=1 dot=0.1 look=0.1");
+        trace += &line(12330, "ZSTATE @ 10 AttackState success d=0.5 hp=1 seen=1 dot=0.1 look=0.1");
+        trace += &line(12340, "ZBITE @ 10 d=0.5 look=0.1");
+        trace += &line(12620, "ZSTATE @ 10 BumpedState - d=0.5 hp=1 seen=1 dot=0.1 look=0.1");
+        trace += &line(12700, "DAMAGE hp=90.0->88.0 wounds=1->2");
+        // Zombie 11 bites during a swing turned on it: in front of the facing (0.95 as it got
+        // through) but not yet of the look (0.2). It hurt: the facing alone does not guard.
+        trace += &line(14900, "PSTATE @ SwipeStatePlayer default face=1,0 look=0,1 shove=false floor=false");
+        trace += &line(15000, "ZSTATE @ 11 AttackState start d=0.5 hp=1 seen=1 dot=0.95 look=0.2");
+        trace += &line(15330, "ZSTATE @ 11 AttackState success d=0.5 hp=1 seen=1 dot=0.95 look=0.2");
+        trace += &line(15340, "ZBITE @ 11 d=0.5 look=0.2");
+        trace += &line(15600, "DAMAGE hp=88.0->86.0 wounds=2->3");
+        let ev = events(&trace);
+        let mut out = BTreeMap::new();
+        bite_lands(&ev, &mut out);
+        assert_eq!(out.get("biteLand").map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>()), Some(vec![600.0, 620.0, 600.0]));
+        let mut tally = Guard::default();
+        guard(&ev, &Sides { front: 0.7, behind: -0.5 }, 0.6, &mut tally);
+        // Zombie 10's bite, with the survivor idle, landed with no guard up and hurt.
+        assert_eq!((tally.swing, tally.shove, tally.turned, tally.side, tally.open), ([1, 0], [0, 0], [1, 1], [1, 1], [1, 1]));
     }
 
     #[test]
