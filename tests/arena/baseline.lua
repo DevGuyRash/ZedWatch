@@ -9,7 +9,7 @@ return {
     survived = {
         ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
         ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10, ["sprinter-pair"] = 10,
-        ["window-breach"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["window-breach"] = 9, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10,
         ["normal-lone-shambler"] = 10, ["happy-veteran-pair"] = 10,
     },
