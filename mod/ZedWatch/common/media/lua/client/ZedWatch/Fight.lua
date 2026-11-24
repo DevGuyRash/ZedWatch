@@ -42,6 +42,22 @@ end
 
 -- The held weapon's profile with what this session has learned about it: how long a swing
 -- really takes and how many hits a kill really needs.
+-- The distance at which a strike timed for zombie entry `e` is pressed (Brain.ambushRange, or
+-- for bare hands Brain.shoveRange), from what the game shows it doing this frame: lunging,
+-- coming on at the pace Sense measured, or not coming at all (finding its way round, idling,
+-- turning), when nothing is pressed ahead of it.
+local function liveRange(e, zombie, d, prof)
+    local st = zombie:getCurrentStateName() or ""
+    local live = {
+        speed = e.speed, approach = e.approach, dist = d, crawling = zombie:isCrawling(), down = e.down,
+        lunging = st:find("Lunge", 1, true) ~= nil,
+        staggered = st:find("Stagger", 1, true) ~= nil or st:find("HitReaction", 1, true) ~= nil,
+        biting = st:find("Attack", 1, true) ~= nil and st:find("Vehicle", 1, true) == nil,
+    }
+    if prof.unarmed then return Brain.shoveRange(live, Rules.doom, d, prof) end
+    return Brain.ambushRange(prof, live)
+end
+
 -- Compare the engine's combat speed with Rules' formula for the weapon in hand, sparingly.
 local function checkSpeed(f, player, item, prof)
     local t = Sense.now()
@@ -109,7 +125,18 @@ function Fight.frame(ctl, player, t)
     local z = w.target
     if z:isDead() then f.waitFor = nil; return end
     local d = Planner.dist(z:getX(), z:getY(), player:getX(), player:getY())
-    if d <= w.range and Sense.canStrike(player) then
+    -- A strike timed to land as the zombie arrives follows what it is doing now: its state
+    -- this frame, and its closing speed as the latest snapshot measured it (over a think step:
+    -- frame-to-frame positions in multiplayer arrive in bursts).
+    local range = w.range
+    if w.entry and w.prof then
+        local latest = w.entry
+        for _, e in ipairs(ctl.snap and ctl.snap.zeds or {}) do
+            if e.id == z then latest = e; break end
+        end
+        range = liveRange(latest, z, d, w.prof)
+    end
+    if d <= range and Sense.canStrike(player) then
         f.waitFor = nil
         if w.kind then f.last = { kind = w.kind, why = "in reach" } end
         -- Inside the weapon's minimum range a swing misses: shove it off instead.
@@ -341,7 +368,7 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
         if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
         ctl.goal = nil
         -- Bare hands meet it with a shove timed to land as it comes into reach.
-        f.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6,
+        f.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6, entry = e, prof = prof,
             range = prof.unarmed and Brain.shoveRange(e, Rules.doom, nil, prof) or Brain.ambushRange(prof, e),
             kind = prof.unarmed and "shove" or nil, minRange = (not prof.unarmed) and Rules.doom.swingMinReach or nil }
         Motor.face(player, e.id)
@@ -357,6 +384,7 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
         Motor.goTo(ctl.motor, player, e.x, e.y, me.z, t, math.max(0.3, reach - 0.15))
         ctl.moving = true
         f.waitFor = { target = e.id, range = reach, name = prof.name, untilT = t + 0.6,
+            entry = (not floor) and e or nil, prof = (not floor) and prof or nil,
             kind = (prof.unarmed and not floor) and "shove" or nil, minRange = (not floor) and R.swingMinReach or nil }
     elseif a.kind == "move" and f.stepUntil and t < f.stepUntil and ctl.moving and not a.trigger then
         -- A step under way is finished rather than replaced by another every think step.
@@ -377,7 +405,7 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
         if a.trigger and e then
             -- Walking out to meet it: strike the moment it is in reach.
             f.waitFor = { target = e.id, range = Brain.ambushRange(prof, e), minRange = Rules.doom.swingMinReach,
-                name = prof.name, untilT = t + 0.6 }
+                name = prof.name, untilT = t + 0.6, entry = e, prof = prof }
         end
     else
         f.last = { kind = "wait", why = why }

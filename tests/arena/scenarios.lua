@@ -74,6 +74,13 @@ S[#S + 1] = { name = "fighting-off-fast", about = "Fighting switched off: a fast
     seed = 21, duration = 20, weapon = "axe", character = "average", level = Combat.NEVER,
     zeds = { { x = 2.5, y = 0, kind = "fast" } } }
 
+S[#S + 1] = { name = "hesitant-shambler", about = "A shambler that stops two tiles off to find its way round and comes on from a new side (run m6); an axe",
+    seed = 23, duration = 20, weapon = "axe", character = "average",
+    zeds = { { x = 5, y = 0.5, kind = "shambler", pause = { at = 2.2, seconds = 1.5, around = 95 } } } }
+S[#S + 1] = { name = "hesitant-pair", about = "A shambler finding its way round two tiles off while a fast one comes from behind; an axe",
+    seed = 24, duration = 20, weapon = "axe", character = "average",
+    zeds = { { x = 4.5, y = 0.5, kind = "shambler", pause = { at = 2.2, seconds = 1.2, around = -70 } }, { x = -7, y = -1, kind = "fast" } } }
+
 -- Fair and kind luck, last.
 S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler and an axe", profile = "normal", jitter = 0.02,
     seed = 31, duration = 25, weapon = "axe", character = "average",

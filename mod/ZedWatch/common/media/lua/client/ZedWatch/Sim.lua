@@ -18,7 +18,10 @@
 --   me   = { x, y, fx, fy (facing), busy (s until free), guard (s of a guarding swing left),
 --            moving, walk, run, sprint (tiles/s) }
 --   zeds = { { x, y, speed, crawling, downLeft, staggerLeft, staggerKind, climbLeft, noticeIn,
---              seen, health, biteAt (s since its bite started), outcome } }
+--              seen, health, biteAt (s since its bite started), outcome, pauseAt, pauseFor } }
+--          pauseAt/pauseFor/pauseAround (tests): the first time it comes within pauseAt tiles
+--          it stops coming for pauseFor seconds, as a zombie finding its way round something
+--          does, meanwhile going pauseAround radians round the survivor, then comes on
 --   prof = { range, minRange, damage (per hit), hits, angle, unarmed, endurance, and the
 --            timing of its strikes (Rules.timing): swing, hitAt, hitEarly, floorSwing,
 --            floorHitAt, shove, shoveHitAt (seconds from the engine starting the move) }
@@ -85,6 +88,7 @@ function Sim.add(w, z, i)
         down = z.downLeft or 0, stagger = z.staggerLeft or 0, staggerKind = z.staggerKind or "hit",
         climb = z.climbLeft or 0, notice = z.noticeIn or 0, seen = z.seen or 1, health = z.health or 1,
         biteT0 = biteT0, outcome = outcome, landed = landed or false, dead = false, i = i, stateT = w.t,
+        pauseAt = z.pauseAt, pauseFor = z.pauseFor or 0, pauseAround = z.pauseAround or 0, pause = 0, paused = false,
         -- Distance to the survivor, kept current at the end of every step (and between steps,
         -- when actions start, nothing has moved since).
         d = dist(z.x, z.y, w.me.x, w.me.y),
@@ -309,7 +313,7 @@ end
 -- the step's start, and a lunging zombie covers a quarter tile in a step).
 local function distAt(w, z, d, at)
     local R = w.R
-    if z.dead or z.biteT0 or z.stagger > 0 or z.notice > 0 or z.climb > 0 or (z.down > 0 and not z.crawling) then return d end
+    if z.dead or z.biteT0 or z.stagger > 0 or z.notice > 0 or z.pause > 0 or z.climb > 0 or (z.down > 0 and not z.crawling) then return d end
     local v = z.speed
     if not z.crawling and d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
     local closer = d - v * (at - w.t)
@@ -471,7 +475,7 @@ function Sim.step(w)
             -- in on it (engaging) and a crawler crawls at us: strike the moment it is in reach.
             local reach = prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1
             local closing = (me.engage == amb and me.moving and t1 > me.go) and me.engageSpeed or 0
-            if amb.crawling and amb.stagger <= 0 and amb.notice <= 0 and not amb.biteT0 then closing = closing + amb.speed end
+            if amb.crawling and amb.stagger <= 0 and amb.notice <= 0 and amb.pause <= 0 and not amb.biteT0 then closing = closing + amb.speed end
             local tau
             if d <= reach then tau = 0 elseif closing > 0 then tau = (d - reach) / closing end
             if tau and tau < dt then Sim.act(w, { kind = prof.unarmed and "stomp" or "swing", target = amb.i }, t + tau) end
@@ -479,7 +483,7 @@ function Sim.step(w)
             -- Bare hands: shove so that it lands as the zombie comes into reach.
             local v = amb.speed
             if d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
-            local closing = (amb.stagger > 0 or amb.notice > 0 or amb.biteT0) and 0 or v
+            local closing = (amb.stagger > 0 or amb.notice > 0 or amb.pause > 0 or amb.biteT0) and 0 or v
             -- Pressed so that even the soonest answer finds it in reach.
             local lead, hi = (R.latency or 0) + timingOf(w).shoveHitAt, R.shoveReach - 0.05
             local tau
@@ -491,7 +495,7 @@ function Sim.step(w)
         else
             local v = amb.speed
             if d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
-            local closing = (amb.stagger > 0 or amb.notice > 0) and 0 or v
+            local closing = (amb.stagger > 0 or amb.notice > 0 or amb.pause > 0) and 0 or v
             -- Where it will be when the blow lands: soonest (answered at once, the fastest
             -- roll) it must already be in reach; latest (latency, on average half the jitter,
             -- the slowest roll) not yet inside the blow's least reach.
@@ -572,6 +576,19 @@ function Sim.step(w)
                     if z.stagger <= 0 then z.stateT = t1 end
                 elseif z.notice > 0 then
                     z.notice = z.notice - dt
+                elseif z.pause > 0 then
+                    -- finding its way round: it comes no nearer for now, going round the
+                    -- survivor as far as its way round takes it
+                    if z.pauseAround ~= 0 and z.pauseFor > 0 then
+                        local turn = z.pauseAround * math.min(dt, z.pause) / z.pauseFor
+                        local c, sn = math.cos(turn), math.sin(turn)
+                        z.x, z.y = mx + dx * c - dy * sn, my + dx * sn + dy * c
+                        dx, dy = z.x - mx, z.y - my
+                    end
+                    z.pause = z.pause - dt
+                    if z.pause <= 0 then z.stateT = t1 end
+                elseif z.pauseAt and not z.paused and not z.biteT0 and d <= z.pauseAt then
+                    z.paused, z.pause, z.stateT = true, z.pauseFor, t1
                 else
                     z.seen = z.seen + dt
                     if z.biteT0 then
@@ -607,7 +624,7 @@ function Sim.eta(w, z, x, y)
     if z.dead then return 1e9 end
     local d = dist(z.x, z.y, x, y)
     local reach = z.crawling and R.crawlerReach or R.biteReach
-    local wait = math.max(z.stagger, z.climb, z.notice, z.crawling and 0 or z.down)
+    local wait = math.max(z.stagger, z.climb, z.notice, z.pause, z.crawling and 0 or z.down)
     if z.biteT0 then
         local into = w.t - z.biteT0
         if z.outcome == "fail" then
@@ -727,13 +744,14 @@ function Sim.observe(w)
     for _, z in ipairs(w.zs) do
         if not z.dead then
             local d = dist(z.x, z.y, me.x, me.y)
-            local coming = z.notice <= 0 and z.stagger <= 0 and z.down <= 0 and z.climb <= 0
+            local coming = z.notice <= 0 and z.stagger <= 0 and z.down <= 0 and z.climb <= 0 and z.pause <= 0
             local state = "WalkTowardState"
             if z.climb > 0 then state = "ClimbThroughWindowState"
             elseif z.down > 0 and not z.crawling then state = "ZombieOnGroundState"
             elseif z.stagger > 0 then state = z.staggerKind == "shove" and "StaggerBackState" or "ZombieHitReactionState"
             elseif z.biteT0 then state = "AttackState"
             elseif z.notice > 0 then state = "ZombieIdleState"
+            elseif z.pause > 0 then state = "PathFindState"
             elseif not z.crawling and d <= R.lungeRange then state = "LungeState" end
             entries[#entries + 1] = {
                 id = z.i, x = z.x, y = z.y, z = 0, dist = d, speed = z.speed, crawling = z.crawling,
@@ -741,7 +759,9 @@ function Sim.observe(w)
                 state = state, stateFor = w.t - (z.stateT or 0), health = z.health,
                 seen = z.notice <= 0 and z.seen or 0, targetsMe = z.notice <= 0, engaged = true,
                 biting = z.biteT0 ~= nil, outcome = z.biteT0 and (z.outcome or "start") or nil,
-                lunging = coming and not z.crawling and d <= R.lungeRange, approach = coming and z.speed or 0,
+                -- How fast it closes in, as Sense measures it: the lunge speed once lunging.
+                lunging = coming and not z.crawling and d <= R.lungeRange,
+                approach = coming and ((not z.crawling and d <= R.lungeRange) and math.max(z.speed, R.lungeSpeed) or z.speed) or 0,
             }
         end
     end

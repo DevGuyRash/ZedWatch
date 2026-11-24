@@ -1,6 +1,7 @@
 local T = require "helper"
 local Rules = require "ZedWatch/Rules"
 local Brain = require "ZedWatch/Brain"
+local Sim = require "ZedWatch/Sim"
 
 -- Brain decides with the doom profile (Rules.lua): every uncertain quantity at its worst for
 -- the survivor. Expected values worked out by hand from Rules.lua.
@@ -180,6 +181,33 @@ T.case("a shove is pressed ahead of a zombie so that it lands as it comes into r
     T.near(Brain.shoveRange({ speed = 0.6, dist = 5 }), 0.8 + 0.6 * (0.05 + 0.15 * 0.6667 / 0.8 + 0.04), 1e-9, "walking")
     T.near(Brain.shoveRange({ speed = 1.3, dist = 0.7, biting = true }), 0.8, 1e-9, "biting")
     T.near(Brain.shoveRange({ speed = 1.3, staggerLeft = 0.4 }, nil, 1.0), 0.8, 1e-9, "reeling")
+end)
+
+T.case("a strike is timed for what the zombie is doing, not for a lunge it is not making", function()
+    -- The ambush is pressed when the zombie is within the blow's reach (1.2 - 0.05 margin -
+    -- 0.05 = 1.1) plus how far it closes before the soonest blow lands. The game shows each
+    -- zombie lunging or not and its closing speed is measured: a lunging one comes at the
+    -- 1.4 tiles/s measured (a slow lunge, as in run m9), or at the doom lunge speed, 2.7, until
+    -- one is measured; one walking at us at the 0.6 measured; one finding its way round
+    -- (PathFindState, not closing) not at all, so nothing is pressed ahead of it.
+    local early = Sim.timed(axe, D).hitEarly
+    local lunging = { x = 2, y = 0, dist = 2, speed = 0.6, lunging = true, approach = 1.4 }
+    local onset = { x = 2, y = 0, dist = 2, speed = 0.6, lunging = true }
+    local walking = { x = 2, y = 0, dist = 2, speed = 0.6, lunging = false, approach = 0.6 }
+    local pathing = { x = 2, y = 0, dist = 2, speed = 0.6, lunging = false, approach = 0, state = "PathFindState" }
+    T.near(Brain.ambushRange(axe, lunging), 1.1 + 1.4 * early, 1e-9, "lunging, measured")
+    T.near(Brain.ambushRange(axe, onset), 1.1 + 2.7 * early, 1e-9, "lunging, not yet measured")
+    T.near(Brain.ambushRange(axe, walking), 1.1 + 0.6 * early, 1e-9, "walking at us")
+    T.near(Brain.ambushRange(axe, pathing), 1.1, 1e-9, "finding its way round")
+    -- A sprinter lunging before its speed is measured comes at its own 4.1 tiles/s.
+    T.near(Brain.closingSpeed({ dist = 2, speed = 4.1, lunging = true }, D), 4.1, 1e-9, "sprinter")
+    -- The planner's own simulated zombies close as the Sim moves them: within lunge range at
+    -- the lunge speed once they come, not before they have noticed us.
+    T.near(Brain.closingSpeed({ dist = 2, speed = 0.6 }, D), 2.7, 1e-9, "simulated, within lunge range")
+    T.near(Brain.closingSpeed({ dist = 2, speed = 0.6, noticeIn = 1 }, D), 0, 1e-9, "simulated, not yet noticed")
+    -- Bare hands: the shove is pressed 0.8 + the same closing over 0.05 + 0.165 s.
+    T.near(Brain.shoveRange(pathing, D), 0.8, 1e-9, "shove: finding its way round")
+    T.near(Brain.shoveRange(onset, D), 0.8 + 2.7 * (0.05 + 0.15 * 0.6667 / 0.8 + 0.04), 1e-9, "shove: lunging")
 end)
 
 T.case("leaving a fight takes three verdicts and starting one two", function()

@@ -17,7 +17,9 @@
 --     name, an alias in Arena.ALIASES, or "hands"),
 --     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } } }
 -- A zombie spec: { x, y (relative to the survivor), kind = "shambler"|"fast"|"sprinter"|
---   "crawler", noticeIn, health, climbLeft }.
+--   "crawler", noticeIn, health, climbLeft, pause = { at, seconds, around } (the first time it
+--   comes within `at` tiles it stops coming for that long, as one finding its way round
+--   something does, meanwhile going `around` degrees round the survivor) }.
 
 local Rules = require "ZedWatch/Rules"
 local Sim = require "ZedWatch/Sim"
@@ -164,7 +166,8 @@ local function zombieOf(spec, x0, y0, model)
     return {
         x = x0 + spec.x, y = y0 + spec.y, speed = model:zombieSpeed(k.class), crawling = k.crawling or false,
         noticeIn = spec.noticeIn or 0, seen = spec.seen or 1, health = spec.health or 1, climbLeft = spec.climbLeft or 0,
-        class = k.class,
+        pauseAt = spec.pause and spec.pause.at, pauseFor = spec.pause and spec.pause.seconds,
+        pauseAround = spec.pause and spec.pause.around and math.rad(spec.pause.around) or 0, class = k.class,
     }
 end
 

@@ -56,6 +56,7 @@ Brain.ROUTE_SLACK = 10         -- the escape route is kept unless a move scores 
 Brain.REFLEX_REACH = 0.85
 Brain.REFLEX_INSIDE = 0.05     -- this little beyond a blow's least reach still calls for a shove
 Brain.REFLEX_SHOVE = 0.6        -- armed, the reflex shoves rather than swings (another near) only this close
+Brain.MEASURED_LUNGE = 0.3      -- a lunging zombie measured closing faster than this is timed by that speed
 Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
 
 local dist = Sim.dist
@@ -205,29 +206,51 @@ function Brain.state(me, entries, prof, opts)
     return state, refs
 end
 
+-- How fast zombie z (`d` tiles off) closes in, for timing a strike to land as it arrives. An
+-- entry (Sense's snapshot, Sim.observe's, or Fight's view of a target this frame) says
+-- what the game shows it doing now and how fast it was measured to close (`approach`):
+-- lunging, it comes at that measured speed (a lunge was seen at 1.4 tiles/s, half the doom
+-- lunge speed), or at the lunge speed (its own pace if faster) until one is measured; coming
+-- on otherwise, at the measured speed; not coming (finding its way round, idling, turning), not
+-- at all, so no strike is timed ahead of it: a blow pressed for an arrival that is not coming
+-- lands early and misses. A Sim state zombie closes as the Sim moves it: once it comes, at the
+-- lunge speed within lunge range. Bite timing and the fight verdict still assume the fastest
+-- arrival (Sim.eta, Combat.reachTime): there the fast end is the worse one.
+function Brain.closingSpeed(z, R, d)
+    R = R or Rules.doom
+    local reeling = z.staggered or z.down or z.biting or z.biteAt or (type(z.staggerLeft) == "number" and z.staggerLeft > 0)
+        or (type(z.downLeft) == "number" and z.downLeft > 0)
+    if reeling then return 0 end
+    local pace = z.speed or 0.6
+    if z.lunging ~= nil then
+        local measured = z.approach or 0
+        if z.lunging and not z.crawling then
+            if measured > Brain.MEASURED_LUNGE then return measured end
+            return math.max(R.lungeSpeed, pace)
+        end
+        if measured > 0.1 then return measured end
+        return 0
+    end
+    if (z.noticeIn or 0) > 0 then return 0 end
+    if not z.crawling and (d or z.dist or 9) <= R.lungeRange and pace < R.lungeSpeed then return R.lungeSpeed end
+    return pace
+end
+
 -- Distance at which an ambush swing starts on zombie z (an entry or a Sim zombie): z closes
--- in at its speed (lunging within lunge range) until the blow lands, and even the soonest
--- the blow can land (answered at once, the engine's fastest roll) must find it inside reach.
+-- in (Brain.closingSpeed) until the blow lands, and even the soonest the blow can land
+-- (answered at once, the engine's fastest roll) must find it inside reach.
 function Brain.ambushRange(prof, z, R)
     R = R or Rules.doom
-    local v = z.speed or 0.6
-    if not z.crawling and (z.dist or 9) <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
-    if z.staggered or z.down then v = 0 end
-    return prof.range - R.rangeMargin - 0.05 + v * Sim.timed(prof, R).hitEarly
+    return prof.range - R.rangeMargin - 0.05 + Brain.closingSpeed(z, R) * Sim.timed(prof, R).hitEarly
 end
 
 -- Distance at which a shove at zombie z (an entry, or a state zombie `d` tiles off) should be
 -- pressed: it lands once the engine answers and the shove reaches out, by when z has closed
--- in at its speed (lunging within lunge range), and should land a little inside reach.
+-- in (Brain.closingSpeed), and should land a little inside reach.
 function Brain.shoveRange(z, R, d, prof)
     R = R or Rules.doom
     local hit = (prof and Sim.timed(prof, R) or Rules.timing({ unarmed = true }, R)).shoveHitAt
-    local v = z.speed or 0.6
-    if not z.crawling and (d or z.dist or 9) <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
-    local reeling = z.staggered or z.down or (type(z.staggerLeft) == "number" and z.staggerLeft > 0)
-        or (type(z.downLeft) == "number" and z.downLeft > 0) or z.biting or z.biteAt
-    if reeling then v = 0 end
-    return R.shoveReach - 0.05 + v * (R.latency + hit)
+    return R.shoveReach - 0.05 + Brain.closingSpeed(z, R, d) * (R.latency + hit)
 end
 
 -- How long a strike of `kind` ("swing" or "shove") keeps the survivor from answering

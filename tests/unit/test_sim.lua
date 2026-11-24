@@ -265,6 +265,25 @@ T.case("two zombies in reach at once overload a survivor who can answer one at a
     T.near(Sim.result(run).overload, 0, 1e-12, "on the move")
 end)
 
+T.case("a zombie that stops to find its way round is not swung at until it comes on", function()
+    -- Doom. A shambler 3 tiles off lunges at 2.7 tiles/s: 2.73, 2.46 at the ends of the first
+    -- two steps. Within 2.5 tiles it stops for 1.0 s, from the third step (0.2-0.3 s) to 1.3 s.
+    -- An ambush with the axe starts the blow when the zombie would be inside 1.1 tiles at the
+    -- soonest landing, 0.27 s later: 1.1 + 2.7 x 0.27 = 1.83 tiles while it lunges, never while
+    -- it stands. So nothing is pressed while it stands, it reads as finding its way round, and
+    -- once it comes on again the blow lands inside reach.
+    local w = Sim.world(state({ zed(3.0, 0, { pauseAt = 2.5, pauseFor = 1.0 }) }), D)
+    Sim.act(w, { kind = "ambush", target = 1, dur = 3.0 })
+    while w.t < 1.0 do Sim.step(w) end
+    local seen = Sim.observe(w)[1]
+    T.eq(seen.state, "PathFindState", "it reads as finding its way round")
+    T.eq(seen.lunging, false, "not lunging")
+    T.near(w.me.free, 0, 1e-9, "no blow pressed while it stands")
+    while w.t < 2.5 do Sim.step(w) end
+    T.truthy(w.out.damage > 0, "the blow lands once it comes on")
+    T.eq(w.out.bites, 0, "no bite")
+end)
+
 T.case("a blow too late to stop a bite does not stop it, even one that kills", function()
     -- A crawler 0.9 tiles away (its bite reaches 1.3), and a floor blow from the axe: answered at
     -- 0.04 s, it lands 0.316 s later, at 0.356 s, and kills (0.35 x 5). A blow stops a bite
