@@ -124,7 +124,8 @@ end
 
 -- The Sim state for what the survivor sees. `me` = { x, y, fx, fy, lx, ly (where it looks),
 -- endurance }, `entries` as Sense's, `prof` = the weapon profile. opts: { rules, busy, guard
--- (s a strike under way still guards), shoving (that strike is a shove), moving, walk, run, sprint,
+-- (s a strike under way still guards), shoving (that strike is a shove), floor (s a strike aimed at
+-- the floor keeps the body from turning), idleFor (s it has stood idle), moving, walk, run, sprint,
 -- perKill (learned blows per kill), character, near, goal (the escape route's goal),
 -- horizon (default: Brain.horizon for the weapon) }. Returns the state (with the horizon it
 -- was built for) and the entries it uses, in the state's order.
@@ -198,7 +199,9 @@ function Brain.state(me, entries, prof, opts)
     local state = {
         me = {
             x = me.x, y = me.y, fx = me.fx or 1, fy = me.fy or 0, lx = me.lx, ly = me.ly,
-            busy = opts.busy or 0, guard = opts.guard or 0, shoving = opts.shoving or false, moving = opts.moving or false,
+            busy = opts.busy or 0, guard = opts.guard or 0, shoving = opts.shoving or false, floorUntil = opts.floor or 0,
+            idleFrom = opts.idleFor and -opts.idleFor or nil,
+            moving = opts.moving or false,
             walk = opts.walk or 1.9, run = opts.run or 3.7, sprint = opts.sprint or 4.6,
         },
         zeds = zeds,
@@ -552,7 +555,9 @@ end
 -- when running the escape route wins. Returns the action, a reason, the state and outcome.
 function Brain.close(v, mode, goal, allow)
     local state, refs = Brain.state(v.me, v.summary.all, v.prof, {
-        rules = v.rules, busy = v.busy, guard = v.guard, shoving = v.shoving, moving = v.moving, perKill = v.perKill,
+        rules = v.rules, busy = v.busy, guard = v.guard, shoving = v.shoving, floor = v.floor, idleFor = v.idleFor,
+        moving = v.moving,
+        perKill = v.perKill,
         character = v.character,
         walk = v.walk, run = v.run, sprint = v.sprint, near = v.near, goal = goal,
     })

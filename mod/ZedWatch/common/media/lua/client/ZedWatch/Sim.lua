@@ -16,9 +16,10 @@
 --
 -- State (built by Brain.state from what Sense or the arena sees):
 --   me   = { x, y, fx, fy (facing), lx, ly (where it looks: its body follows the facing at the
---            profile's turnRate; default the facing), busy (s until free), guard (s of a
---            guarding strike left), shoving (that strike is a shove), moving, walk, run,
---            sprint (tiles/s) }
+--            pace of what it does, Sim's `turned`; default the facing), busy (s until free),
+--            guard (s of a guarding strike left), shoving (that strike is a shove), floorUntil
+--            (s a strike aimed at the floor still keeps the body from turning), idleFrom (when it
+--            came to stand idle, so negative), moving, walk, run, sprint (tiles/s) }
 --   zeds = { { x, y, speed, crawling, downLeft, staggerLeft, staggerKind, climbLeft, noticeIn,
 --              seen, health, biteAt (s since its bite started), outcome, pauseAt, pauseFor } }
 --          pauseAt/pauseFor/pauseAround (tests): the first time it comes within pauseAt tiles
@@ -62,8 +63,11 @@ function Sim.world(state, R, opts)
             -- `free`: committed until then (a strike, a shove, a stomp, recoiling, falling);
             -- `till`: the current action's own end (moves, holds, ambushes are interruptible).
             free = m0.busy or 0, till = m0.busy or 0, guard = m0.guard or 0, shoving = m0.shoving or false, floor = false,
-            -- Where it looks (lx, ly) as of lookT: from there it turns after the facing.
-            lx = m0.lx or m0.fx or 1, ly = m0.ly or m0.fy or 0, lookT = 0,
+            -- Where it looks (lx, ly) as of lookT: from there it turns after the facing, not at
+            -- all until a strike aimed at the floor is over (floorUntil).
+            lx = m0.lx or m0.fx or 1, ly = m0.ly or m0.fy or 0, lookT = 0, floorUntil = m0.floorUntil or 0,
+            -- When it comes (came) to stand idle: once free, or as given, or long ago.
+            idleFrom = ((m0.busy or 0) > 0 and m0.busy) or m0.idleFrom or -math.huge,
             moving = m0.moving or false, vx = 0, vy = 0, go = 0, stopAt = 0,
             walk = m0.walk or 1.9, run = m0.run or 3.7, sprint = m0.sprint or 4.6,
         },
@@ -135,15 +139,44 @@ function Sim.nearestStanding(w, maxD, x, y)
     return best, bestD
 end
 
+-- How far (radians) the survivor's look turns toward its facing from time a to b, at the pace
+-- of what it is doing then (as the engine turns the body, IsoGameCharacter.shouldBeTurning):
+-- not at all during a strike aimed at the floor, the profile's turnRate during any other
+-- strike, a recoil or a move, and standing idle, after the wait of a body just come to
+-- stand (idleWait, or idleWaitAbout when it is more than turnAround off: it turns about),
+-- turnIdleRate (all measured: Rules.MEASURED). `gap`: how far off the look is at a.
+local function turned(w, a, b, gap)
+    local me, R = w.me, w.R
+    local total, t = 0, a
+    local function span(untilT, rate)
+        if t < b and untilT > t then
+            local e = untilT < b and untilT or b
+            total = total + (e - t) * rate
+            t = e
+        end
+    end
+    span(me.floorUntil, 0)
+    span(me.free, R.turnRate)
+    local idleFrom = me.idleFrom
+    if me.moving then
+        span(me.stopAt, R.turnRate)
+        idleFrom = math.max(me.stopAt, me.free)
+    end
+    local wait = (gap - total > R.turnAround) and R.idleWaitAbout or R.idleWait
+    span(idleFrom + (wait or 0), 0)
+    span(math.huge, R.turnIdleRate or R.turnRate)
+    return total
+end
+
 -- Where the survivor looks at time t: its animated body and twist (the engine's look, which
--- decides the guard and the side a bite comes from) close on the facing at the profile's
--- turnRate, from where they were at lookT.
+-- decides the guard and the side a bite comes from) close on the facing (`turned`) from where
+-- they were at lookT.
 local function lookAt(w, t)
     local me = w.me
     local fx, fy, lx, ly = me.fx, me.fy, me.lx, me.ly
     local c = lx * fx + ly * fy
     local gap = math.acos(c > 1 and 1 or (c < -1 and -1 or c))
-    local left = gap - w.R.turnRate * math.max(0, t - me.lookT)
+    local left = gap - turned(w, me.lookT, t, gap)
     if left <= 0 then return fx, fy end
     -- The facing turned back by what is left, toward the side the look is on.
     local s = (fx * ly - fy * lx) >= 0 and 1 or -1
@@ -158,11 +191,19 @@ function Sim.turnTime(R, angle)
     return math.max(0, angle - math.acos(R.guardDot)) / R.turnRate
 end
 
+-- Take the look up to time t, before what the survivor does changes its pace from then on.
+local function rebase(w, t)
+    local me = w.me
+    if t > me.lookT then
+        me.lx, me.ly = lookAt(w, t)
+        me.lookT = t
+    end
+end
+
 -- Turn to face (nx, ny) at time t: the look goes on from where it has got to.
 local function setFacing(w, nx, ny, t)
     local me = w.me
-    me.lx, me.ly = lookAt(w, t)
-    me.lookT = t
+    rebase(w, t)
     me.fx, me.fy = nx, ny
 end
 
@@ -173,8 +214,11 @@ local function face(w, z, t)
     if d > 1e-6 then setFacing(w, dx / d, dy / d, t or w.t) end
 end
 
-local function halt(w)
+-- Stop moving at time t (standing idle from then, or once free).
+local function halt(w, t)
     local me = w.me
+    rebase(w, t)
+    if me.moving then me.idleFrom = math.max(t, me.free) end
     me.moving, me.vx, me.vy, me.engage = false, 0, 0, nil
 end
 
@@ -235,7 +279,7 @@ function Sim.act(w, a, at, pressed)
         a = { kind = "wait", dur = 0.2 }
     end
     if a.kind == "swing" then
-        halt(w); face(w, z, t)
+        halt(w, t); face(w, z, t)
         local floor = z.down > 0 or z.crawling
         local hitAt = floor and prof.floorHitAt or prof.hitAt
         if w.rng and not floor and prof.hitEarly < hitAt then
@@ -243,10 +287,12 @@ function Sim.act(w, a, at, pressed)
             hitAt = prof.hitEarly + w.rng() * (hitAt - prof.hitEarly)
         end
         me.free = t + (floor and prof.floorSwing or prof.swing)
-        me.till = me.free
-        -- It guards from the press until the swing is over, unless aimed at the floor.
+        me.till, me.idleFrom = me.free, me.free
+        -- It guards from the press until the swing is over, unless aimed at the floor (and then
+        -- the body does not turn either).
         me.guard = floor and 0 or me.free
         me.floor, me.shoving = floor, false
+        if floor then me.floorUntil = me.free end
         -- `early`: the soonest the blow could have landed (pressed and answered at once, the
         -- fastest roll). Planning without dice, a blow counts only if it reaches then too.
         w.pending = { t = t + hitAt, kind = "swing", z = z, floor = floor,
@@ -256,25 +302,27 @@ function Sim.act(w, a, at, pressed)
         -- A shove guards as a swing does (by the shove flag), and voids a share of side bites
         -- too. Turned toward its zombie, it hits whatever is in its cone and reach when it
         -- lands (see resolve).
-        halt(w); face(w, z, t)
+        halt(w, t); face(w, z, t)
         me.free, me.floor, me.shoving = t + prof.shove, false, true
-        me.guard = me.free
+        me.guard, me.idleFrom = me.free, me.free
         me.till = me.free
         w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z }
         out.effort = out.effort + (prof.endurance or 0.01) * 0.5
     elseif a.kind == "stomp" then
-        halt(w); face(w, z, t)
+        halt(w, t); face(w, z, t)
         me.free, me.guard, me.floor, me.shoving = t + R.stompTime, 0, true, false
+        me.floorUntil, me.idleFrom = me.free, me.free
         me.till = me.free
         w.pending = { t = t + R.stompHit, kind = "stomp", z = z }
         out.effort = out.effort + (prof.endurance or 0.01)
     elseif a.kind == "ambush" then
         -- Hold still facing it; the blow starts the moment it would land inside reach.
-        halt(w); face(w, z, t)
+        halt(w, t); face(w, z, t)
         w.ambush = z
         me.till = t + (a.dur or 1.2)
     elseif a.kind == "engage" then
         -- Walk at it (steering to where it is) and strike the moment it is in reach.
+        rebase(w, t)
         w.ambush, me.engage, me.engageSpeed = z, z, a.speed or me.walk
         me.go = me.moving and t or t + R.moveStart
         me.moving, me.stopAt, me.guard = true, 1e9, 0
@@ -293,7 +341,7 @@ function Sim.act(w, a, at, pressed)
         me.till = t + (a.dur or w.H)
         if a.speed > me.run * 0.9 then out.effort = out.effort + 0.02 * math.min(a.dur or w.H, 2) end
     else
-        halt(w)
+        halt(w, t)
         local n = Sim.nearestStanding(w, 6)
         if n then face(w, n, t) end
         me.till = t + (a.dur or 0.2)
@@ -497,11 +545,12 @@ function biteStep(w, z, t, t1)
             out.bites = out.bites + 1
             if not out.firstBite then out.firstBite = math.max(0, land) end
             if attackers(w) >= R.dragDown then out.dead = true end
-            -- Bitten, the survivor recoils and cannot act for a while.
-            halt(w)
+            -- Bitten, the survivor recoils and cannot act for a while (a floor strike is cut short).
+            halt(w, land)
             w.pending, w.ambush = nil, nil
+            if me.floorUntil > land then me.floorUntil = land end
             me.free = math.max(me.free, land + R.recoil)
-            me.till, me.guard, me.shoving = me.free, 0, false
+            me.till, me.guard, me.shoving, me.idleFrom = me.free, 0, false, me.free
         end
     end
     local done = z.biteT0 + (z.outcome == "fail" and R.biteFailDone or R.biteDone)
@@ -582,7 +631,7 @@ function Sim.step(w)
         local dx, dy = z.x - me.x, z.y - me.y
         local d = math.sqrt(dx * dx + dy * dy)
         if z.dead or d < 0.3 then
-            halt(w)
+            halt(w, t)
         else
             me.vx, me.vy = dx / d * me.engageSpeed, dy / d * me.engageSpeed
             setFacing(w, dx / d, dy / d, t)
@@ -598,16 +647,16 @@ function Sim.step(w)
             local n = Sim.nearestStanding(w, R.bumpReach, me.x, me.y)
             if n and n.stagger <= 0 and (n.x - me.x) * me.vx + (n.y - me.y) * me.vy > 0 then
                 out.bumps = out.bumps + 1
-                halt(w)
+                halt(w, t1)
                 w.pending, w.ambush = nil, nil
                 local fall
                 if w.rng then fall = chance(w, R.bumpFall) else fall = R.bumpFall > 0 end
                 if fall then out.falls = out.falls + 1 end
                 me.free = t1 + (fall and R.fallTime or R.bumpTime)
-                me.till, me.guard = me.free, 0
+                me.till, me.guard, me.idleFrom = me.free, 0, me.free
             end
         end
-        if t1 >= me.stopAt then halt(w) end
+        if t1 >= me.stopAt then halt(w, me.stopAt) end
     end
     -- The zombies.
     local close = 0

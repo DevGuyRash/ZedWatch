@@ -109,6 +109,50 @@ T.case("a survivor already running outruns a zombie at its heels", function()
     T.eq(out.bites, 0, "bites")
 end)
 
+T.case("the look turns at the pace of what the survivor does, and not at all in a floor strike", function()
+    -- Paces pinned: 3.4 radians a second during a strike, 4.7 standing idle. Facing about to a
+    -- zombie behind (pi radians round) and holding, idle, the look is 1.0266 radians off the
+    -- facing at 0.45 s (pi - 4.7 x 0.45), outside the guard's 0.7954, and 0.5566 at 0.55 s,
+    -- inside. A swing turned on a zombie behind, standing, turns it at 3.4: 0.0816 radians off
+    -- at 0.9 s. One turned on a crawler behind is aimed at the floor: the body does not turn
+    -- until it is over at 1.0 s, so the look is still pi off at 0.9 s, and then turns at the
+    -- idle pace: pi - 4.7 x 0.2 = 2.2016 radians off at 1.2 s (no wait to come to stand).
+    local R = Rules.with("normal", { turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0 })
+    local prof = { range = 1.2, minRange = 0.61, swing = 0.95, hitAt = 0.3, hitEarly = 0.29, floorSwing = 1.0, floorHitAt = 0.3,
+        shove = 0.7, shoveHitAt = 0.15, damage = 0.35, hits = 1, angle = 0.72 }
+    local function off(w, t)
+        local lx, ly = Sim.lookAt(w, t)
+        local c = lx * w.me.fx + ly * w.me.fy
+        return math.acos(math.max(-1, math.min(1, c)))
+    end
+    local held = Sim.world(state({ zed(-5, 0) }, nil, prof), R, { latency = 0 })
+    Sim.act(held, { kind = "wait", dur = 2 })
+    T.near(off(held, 0.45), math.pi - 4.7 * 0.45, 1e-6, "idle, outside the cone")
+    T.near(off(held, 0.55), math.pi - 4.7 * 0.55, 1e-6, "idle, inside it")
+    T.truthy(off(held, 0.45) > math.acos(0.7) and off(held, 0.55) < math.acos(0.7), "the cone comes round in between")
+    local swung = Sim.world(state({ zed(-0.5, 0) }, nil, prof), R, { latency = 0 })
+    Sim.act(swung, { kind = "swing", target = 1 })
+    T.near(off(swung, 0.9), math.pi - 3.4 * 0.9, 1e-6, "a standing strike's pace")
+    local floored = Sim.world(state({ zed(-0.5, 0, { crawling = true }) }, nil, prof), R, { latency = 0 })
+    Sim.act(floored, { kind = "swing", target = 1 })
+    T.near(off(floored, 0.9), math.pi, 1e-6, "frozen in a floor strike")
+    T.near(off(floored, 1.2), math.pi - 4.7 * 0.2, 1e-6, "then the idle pace")
+    -- A body just come to stand waits before it turns: pinned at 0.1 s, or 0.25 s when it must
+    -- turn about (over 110 degrees off). The floor strike behind over at 1.0 s, the look is still
+    -- pi off at 1.2 s and pi - 4.7 x 0.15 = 2.4366 radians at 1.4. One on a crawler 60 degrees
+    -- off (1.0472 radians) waits 0.1 s: 1.0472 - 4.7 x 0.1 = 0.5772 radians off at 1.2 s.
+    local W = Rules.with("normal", { turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0.1, idleWaitAbout = 0.25 })
+    local waiting = Sim.world(state({ zed(-0.5, 0, { crawling = true }) }, nil, prof), W, { latency = 0 })
+    Sim.act(waiting, { kind = "swing", target = 1 })
+    T.near(off(waiting, 1.2), math.pi, 1e-6, "waiting to turn about")
+    T.near(off(waiting, 1.4), math.pi - 4.7 * 0.15, 1e-6, "then turning at the idle pace")
+    local a = math.rad(60)
+    local aside = Sim.world(state({ zed(0.5 * math.cos(a), 0.5 * math.sin(a), { crawling = true }) }, nil, prof), W, { latency = 0 })
+    Sim.act(aside, { kind = "swing", target = 1 })
+    T.near(off(aside, 1.05), a, 1e-6, "waiting a shorter while")
+    T.near(off(aside, 1.2), a - 4.7 * 0.1, 1e-6, "then turning")
+end)
+
 T.case("a shove voids a bite from a side only when the engine's roll does", function()
     -- Shoving a zombie 0.6 tiles ahead (from 0.04 s) while another, 0.5 tiles off square to
     -- the side (a dot of 0: neither in front, over 0.7, nor behind, under -0.5), bites at once:

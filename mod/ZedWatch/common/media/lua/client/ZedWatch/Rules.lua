@@ -67,6 +67,10 @@ local sides = Facts.formulas["IsoGameCharacter.testDotSideEnum"]
 -- Rand.Next(fourth: 100) comes out over the fifth (75): 24 times in 100.
 local landing = Facts.formulas["AttackState.triggerPlayerReaction"]
 
+-- The body turns about, a slower start, once it must turn over the second constant
+-- IsoGameCharacter.shouldBeTurningAround loads (110 degrees of twist).
+local turnAround = Facts.formulas["IsoGameCharacter.shouldBeTurningAround"]
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
@@ -88,6 +92,7 @@ Rules.engine = {
     shoveSide = (landing[4] - 1 - landing[5]) / landing[4], -- share of side bites a shove voids
     landReach = landing[1],        -- a standing zombie's bite misses from farther than this as it lands
     crawlerLandReach = landing[2], -- a crawler's
+    turnAround = math.rad(turnAround[2]), -- radians off past which a body come to stand turns about
     -- Lunges (IsoZombie: within 3.5 tiles, same floor, a clear line). Measured about 2.5-2.6 tiles/s.
     lungeRange = 3.5,
     -- A zombie climbing in through a window can lunge through it and knock the survivor
@@ -135,6 +140,10 @@ Rules.profiles = {
         moveStart = 0.2,         -- s from standing to moving
         turnRate = 2.9,          -- radians a second the look closes on a new facing during a strike
                                  -- (measured: Rules.MEASURED)
+        turnIdleRate = 2.57,     -- ... standing idle (measured); a strike aimed at the floor turns it not
+                                 -- at all
+        idleWait = 0.24,         -- s a body just come to stand idle waits before it turns (measured) ...
+        idleWaitAbout = 0.57,    -- ... and before it turns about (measured)
         biteLate = 0.18,         -- s a bite lands after its clips say (measured: Rules.MEASURED);
                                  -- a guard must last this much longer to cover it
         shoveSideShare = 0,      -- share of the engine's chance that a shove voids a side bite
@@ -163,7 +172,7 @@ Rules.profiles = {
     },
     normal = {
         lungeSpeed = 2.5, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 1.0, hitPush = 0.2,
-        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turnRate = 3.4, biteLate = 0.08, shoveSideShare = 1,
+        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0.04, biteLate = 0.08, shoveSideShare = 1,
         latency = 0.02, jitter = 0.02,
         knockdown = 1, multiHit = true, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
         recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
@@ -171,7 +180,7 @@ Rules.profiles = {
     },
     happy = {
         lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
-        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turnRate = 4.4, biteLate = 0, shoveSideShare = 1,
+        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turnRate = 4.4, turnIdleRate = 5.4, idleWait = 0, idleWaitAbout = 0, biteLate = 0, shoveSideShare = 1,
         latency = 0, jitter = 0,
         knockdown = 1, multiHit = true, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
         recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
@@ -191,7 +200,10 @@ Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse,
     recoil = { "recoil", "longer" },              -- the survivor reels longer after a bite
     bumpTime = { "bump", "longer" },              -- a bump halts the survivor longer
     fallTime = { "fall", "longer" },              -- a fall keeps it down longer (the fall and getting up)
-    turnRate = { "turn", "slower" },              -- the look turns to a new facing slower
+    turnRate = { "turn", "slower" },              -- the look turns to a new facing slower during a strike
+    turnIdleRate = { "turnIdle", "slower" },      -- ... and standing idle
+    idleWait = { "idleWait", "longer" },          -- a body come to stand idle waits longer before it turns
+    idleWaitAbout = { "idleWaitAbout", "longer" }, -- ... or turns about
     biteLate = { "biteLand", "longer", Rules.engine.biteLand }, -- a bite lands later than its clips say
 }
 for name, how in pairs(Rules.MEASURED) do

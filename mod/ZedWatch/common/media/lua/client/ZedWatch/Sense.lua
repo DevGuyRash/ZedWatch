@@ -117,13 +117,15 @@ end
 
 -- Is a guard up (the engine's tests as a bite lands, AttackState): a strike not aimed at the
 -- floor under way, a weapon's by its attack type (set at the press, cleared as its swing
--- state ends), a shove's by the shove flag (bare hands' attack type is none). Returns up and
--- whether it is a shove's.
+-- state ends), a shove's by the shove flag (bare hands' attack type is none). Returns up,
+-- whether it is a shove's, and whether a strike aimed at the floor is under way instead (the
+-- body does not turn during one: IsoGameCharacter.shouldBeTurning).
 function Sense.guarding(player)
-    if player:isAimAtFloor() then return false, false end
     local shoving = player:isDoShove()
     local attack = player:getVariableString("AttackType")
-    return shoving or (attack ~= nil and attack ~= ""), shoving
+    local striking = shoving or (attack ~= nil and attack ~= "")
+    if player:isAimAtFloor() then return false, false, striking end
+    return striking, shoving, false
 end
 
 -- Seconds a recoil still keeps the survivor from acting, or nil when there is none. The
@@ -141,6 +143,18 @@ function Sense.recoilLeft(player)
         Sense.recoilName, Sense.recoilPlayer, Sense.recoilT = name, player, t
     end
     return math.max(0.1, base - (t - Sense.recoilT))
+end
+
+-- When the survivor came to stand idle, kept up every frame (Fight.frame): the engine's body
+-- waits a moment after that before it turns (Measured.idleWait). Seconds it has stood idle,
+-- or nil when it is not.
+function Sense.idleFor(player, t)
+    if stateName(player) ~= "IdleState" then
+        Sense.idlePlayer, Sense.idleT = nil, nil
+        return nil
+    end
+    if Sense.idlePlayer ~= player or not Sense.idleT then Sense.idlePlayer, Sense.idleT = player, t end
+    return t - Sense.idleT
 end
 
 -- On the floor after a fall, a failed vault or a knock-down: nothing can be done until the

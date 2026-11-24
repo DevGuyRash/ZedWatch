@@ -314,7 +314,8 @@ function Arena.run(sc)
                 me = me, summary = s, prof = weapon, character = char, level = level,
                 cornered = (s.coverage or 0) > 0.75 or trappedT > w.t - 2, fighting = tactic == "fight",
                 free = Sim.isFree(w), busy = math.max(0, w.me.free - w.t), guard = math.max(0, w.me.guard - w.t),
-                shoving = w.me.shoving, moving = w.me.moving,
+                shoving = w.me.shoving, floor = math.max(0, w.me.floorUntil - w.t), moving = w.me.moving,
+                idleFor = (not w.me.moving and w.me.free <= w.t + 1e-9) and (w.t - math.max(w.me.idleFrom, -1e9)) or nil,
                 walk = me0.walk, run = me0.run, sprint = me0.sprint, routeGoal = routeGoal, rules = planRules,
                 explain = trace == "explain",
             }

@@ -94,6 +94,7 @@ end
 function Fight.frame(ctl, player, t)
     local f = ctl.fight
     local m = ctl.motor
+    Sense.idleFor(player, t)
     -- Any attack cancels the action queue; never strike during a climb, tie or window escape.
     if ctl.climb or ctl.tie or ctl.window then f.waitFor = nil end
     if f.swingStart then
@@ -344,12 +345,14 @@ function Fight.view(ctl, player, snap, s, t, cornered)
         busy = 0.3
         if f.swingStart then busy = math.max(0.05, (prof.swing or 0.95) - (t - f.swingStart)) end
     end
-    -- A strike under way guards for as long as it keeps us busy; a recoil does not.
-    local up, shoving = Sense.guarding(player)
+    -- A strike under way guards for as long as it keeps us busy (a recoil does not); one aimed
+    -- at the floor keeps the body from turning instead.
+    local up, shoving, floor = Sense.guarding(player)
     return {
         me = snap.me, summary = s, prof = prof, perKill = learned, character = Sense.character(player, prof.item),
         level = ctl.opts.combatLevel or Combat.WINNABLE, cornered = cornered, fighting = ctl.tactic == "fight",
         free = Sense.canStrike(player), busy = busy, guard = (up and not recoil) and busy or 0, shoving = shoving,
+        floor = (floor and not recoil) and busy or 0, idleFor = Sense.idleFor(player, t),
         moving = ctl.moving and player:isPlayerMoving(),
         walk = ctl.model:playerSpeed("walk"), run = ctl.model:playerSpeed("run"), sprint = ctl.model:playerSpeed("sprint"),
         routeGoal = Fight.routeGoal(ctl), canMove = canMove(snap.me.z), near = Fight.NEAR,
