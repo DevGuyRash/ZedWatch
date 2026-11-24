@@ -17,6 +17,8 @@ IsoGameCharacter.getLookAngleRadians 833068a13068  the guard's direction: the an
 IsoGameCharacter.applyDeltas d4dac0079dd4  how fast the body and its twist turn after the facing (Measured.turn)
 AnimationPlayer.interpolateBodyAngle 6a8335ad2f32  the body's turn toward the facing (Measured.turn)
 AnimationPlayer.doAnglesInternal cddf8d706f94  the body's turn step per frame (Measured.turn)
+IsoGameCharacter.shouldBeTurning 0ba8477ae4d8  when the body turns at all: not during a floor strike (Sim)
+IsoGameCharacter.shouldBeTurningAround e7d15a3145fc  a turn-around over 110 degrees of twist, which waits longer to start (GameFacts.formulas, Measured.idleWaitAbout)
 IsoGameCharacter.calculateCombatSpeed 6af6b665cf48  combat speed (Rules.combatSpeed, GameFacts.formulas)
 IsoGameCharacter.getHittingMod 8fdd6a84e208  Strength's damage multiplier (read live: Sense.damageMods)
 IsoGameCharacter.isMeleeAttackRange e2903ea16c29  a blow's reach at the collision, +0.2 on a lunging zombie (Rules.engine)

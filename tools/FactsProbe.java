@@ -54,6 +54,7 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "getShouldAttack", "0", "float" },
         { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "1", "all" },
         { "zombie.ai.states.AttackState", "triggerPlayerReaction", "2", "all" },
+        { "zombie.characters.IsoGameCharacter", "shouldBeTurningAround", "0", "float" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
@@ -73,6 +74,8 @@ public final class FactsProbe {
         { "zombie.characters.IsoGameCharacter", "applyDeltas", "how fast the body and its twist turn after the facing (Measured.turn)" },
         { "zombie.core.skinnedmodel.animation.AnimationPlayer", "interpolateBodyAngle", "the body's turn toward the facing (Measured.turn)" },
         { "zombie.core.skinnedmodel.animation.AnimationPlayer", "doAnglesInternal", "the body's turn step per frame (Measured.turn)" },
+        { "zombie.characters.IsoGameCharacter", "shouldBeTurning", "when the body turns at all: not during a floor strike (Sim)" },
+        { "zombie.characters.IsoGameCharacter", "shouldBeTurningAround", "a turn-around over 110 degrees of twist, which waits longer to start (GameFacts.formulas, Measured.idleWaitAbout)" },
         { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "combat speed (Rules.combatSpeed, GameFacts.formulas)" },
         { "zombie.characters.IsoGameCharacter", "getHittingMod", "Strength's damage multiplier (read live: Sense.damageMods)" },
         { "zombie.characters.IsoGameCharacter", "isMeleeAttackRange", "a blow's reach at the collision, +0.2 on a lunging zombie (Rules.engine)" },

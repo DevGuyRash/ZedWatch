@@ -361,12 +361,13 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
 }
 
 /// The engine formulas Rules mirrors and how many constants each loads: the float ones, or for
-/// a rule written with small literals (the last two) every numeric one.
+/// a rule written with small literals (testDotSideEnum, triggerPlayerReaction) every numeric one.
 const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("IsoGameCharacter.calculateCombatSpeed", 12),
     ("IsoZombie.getShouldAttack", 5),
     ("IsoGameCharacter.testDotSideEnum", 4),
     ("AttackState.triggerPlayerReaction", 10),
+    ("IsoGameCharacter.shouldBeTurningAround", 2),
 ];
 
 /// A melee weapon's script values the decision code reads from the item in game.

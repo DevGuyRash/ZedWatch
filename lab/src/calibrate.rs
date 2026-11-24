@@ -40,6 +40,9 @@ const QUANTITIES: &[(&str, &str)] = &[
     ("bump", "s a bump halts the survivor when it does not end in a fall (until it moves or idles again)"),
     ("fall", "s from a bump that ends in a fall until the survivor has got up (moves or idles again)"),
     ("turn", "radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it"),
+    ("turnIdle", "the same standing idle (a floor strike turns it not at all)"),
+    ("idleWait", "s from becoming idle, the look off the facing, until the body starts to turn"),
+    ("idleWaitAbout", "the same when it is off by more than a turn-around's twist (the engine turns about then)"),
     ("biteLand", "s from a standing zombie's bite starting until the survivor is seen hurt by it"),
 ];
 
@@ -48,6 +51,20 @@ const QUANTITIES: &[(&str, &str)] = &[
 const TURN_MIN_OUTSIDE: f64 = 30.0;
 /// A rise of this many degrees between two looks is a new facing (a turn starting).
 const TURN_JUMP: f64 = 10.0;
+/// A look closing on the facing this many degrees a second has started to turn (an idle body
+/// steps a few degrees a frame before it does).
+const TURN_STARTED: f64 = 120.0;
+/// Quantities whose long readings are the point, not another event cutting in: every reading
+/// is kept (a wait is mostly none, now and then far longer, and doom takes the longest).
+const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout"];
+
+/// The constants of an engine formula in `GameFacts.lua` (its `formulas`, from the game's code).
+fn formula(facts: &str, name: &str) -> Result<Vec<f64>> {
+    let key = format!("[\"{name}\"] = {{");
+    let at = facts.find(&key).with_context(|| format!("GameFacts.lua has no {name}: run `zw-lab facts`"))?;
+    let rest = &facts[at + key.len()..];
+    Ok(rest[..rest.find('}').unwrap_or(0)].split(',').filter_map(|v| v.trim().parse().ok()).collect())
+}
 /// A standing zombie's bite is seen hurting the survivor this soon after it starts, and no
 /// later (a crawler's lands later: its attacks are left out).
 const BITE_SEEN: (f64, f64) = (0.4, 0.8);
@@ -62,10 +79,7 @@ struct Sides {
 
 impl Sides {
     fn read(facts: &str) -> Result<Sides> {
-        let key = "[\"IsoGameCharacter.testDotSideEnum\"] = {";
-        let at = facts.find(key).context("GameFacts.lua has no IsoGameCharacter.testDotSideEnum: run `zw-lab facts`")?;
-        let rest = &facts[at + key.len()..];
-        let values: Vec<f64> = rest[..rest.find('}').unwrap_or(0)].split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        let values = formula(facts, "IsoGameCharacter.testDotSideEnum")?;
         match values.as_slice() {
             [front, _, behind, _] => Ok(Sides { front: *front, behind: *behind }),
             _ => bail!("testDotSideEnum in GameFacts.lua has an unexpected shape: {values:?}"),
@@ -84,6 +98,9 @@ struct Events {
     /// The survivor's state changes: when, the state, its attack type ("-": none), whether it
     /// is shoving, whether it aims at the floor.
     survivor: Vec<(u64, String, String, bool, bool)>,
+    /// For each of those, the angle (degrees) between where it looked and its facing then,
+    /// when the trace gives both (since run m13).
+    survivor_gap: Vec<Option<f64>>,
     /// The zombies' state changes: when, which, the state, the attack outcome ("-": none),
     /// where it stands against the survivor's facing (1: dead ahead).
     zombies: Vec<(u64, String, String, String, Option<f64>)>,
@@ -116,6 +133,18 @@ fn events(text: &str) -> Events {
         match (fields.as_slice(), stamp) {
             (["PSTATE", _, state, atk, ..], Some(t)) => {
                 ev.survivor.push((t, state.to_string(), atk.to_string(), field(&fields, "shove") == Some("true"), field(&fields, "floor") == Some("true")));
+                let vector = |k: &str| -> Option<(f64, f64)> {
+                    let (x, y) = field(&fields, k)?.split_once(',')?;
+                    Some((x.parse().ok()?, y.parse().ok()?))
+                };
+                let gap = match (vector("face"), vector("look")) {
+                    (Some((fx, fy)), Some((lx, ly))) => {
+                        let (nf, nl) = ((fx * fx + fy * fy).sqrt(), (lx * lx + ly * ly).sqrt());
+                        (nf > 1e-6 && nl > 1e-6).then(|| ((fx * lx + fy * ly) / (nf * nl)).clamp(-1.0, 1.0).acos().to_degrees())
+                    }
+                    _ => None,
+                };
+                ev.survivor_gap.push(gap);
             }
             (["ZSTATE", _, id, state, outcome, ..], Some(t)) => {
                 let dot = field(&fields, "dot").and_then(|v| v.parse().ok());
@@ -147,30 +176,93 @@ fn survivor_at(ev: &Events, t: u64) -> Option<&(u64, String, String, bool, bool)
     ev.survivor.iter().take_while(|s| s.0 <= t).last()
 }
 
-/// Add one trace's turns during strikes to `out`: for each new facing that left the look over
+/// What the survivor was doing when traced at `t`, for the pace its look turns at: a strike
+/// not aimed at the floor ("turn"), standing idle with nothing pressed ("turnIdle"), or
+/// anything else (None: moving, reeling, a floor strike, which does not turn the body at all).
+fn turning(ev: &Events, t: u64) -> Option<&'static str> {
+    let s = survivor_at(ev, t)?;
+    match s.1.as_str() {
+        "SwipeStatePlayer" if !s.4 => Some("turn"),
+        "IdleState" if s.2 == "-" && !s.3 => Some("turnIdle"),
+        _ => None,
+    }
+}
+
+/// Add one trace's turns to `out`: for each new facing that left the look over
 /// TURN_MIN_OUTSIDE degrees outside the guard's cone (`cone`, its half-angle), how fast the
-/// look closed in (radians a second) until the cone covered the facing, when that was during
-/// a strike (the swing state, where the body turns at about half its free pace). The turn is
-/// timed from a frame before the first look that shows it, the earliest the facing can have
-/// changed: the slow end, which is the worse one.
+/// look closed in (radians a second) until the cone covered the facing: during a strike (the
+/// swing state, where the body turns at about half its free pace), when the cone covered it
+/// in one, or standing idle, when idle from the turn's first look to that moment (an idle
+/// body waits a frame or few before it turns, which this counts in). The turn is timed from a
+/// frame before the first look that shows it, the earliest the facing can have changed: the
+/// slow end, which is the worse one.
 fn turns(ev: &Events, cone: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
     let mut prev: Option<(u64, f64)> = None;
-    // A turn under way: when its facing was first seen, how far out the look was, and the
-    // next look's stamp (a frame on).
-    let mut turn: Option<(u64, f64, Option<u64>)> = None;
+    // A turn under way: when its facing was first seen, how far out the look was, what the
+    // survivor was doing then, and the next look's stamp (a frame on).
+    let mut turn: Option<(u64, f64, Option<&'static str>, Option<u64>)> = None;
     for &(t, gap) in &ev.looks {
         if prev.is_some_and(|(_, g)| gap >= g + TURN_JUMP) {
-            turn = (gap >= cone + TURN_MIN_OUTSIDE).then_some((t, gap, None));
-        } else if let Some((t0, g0, next)) = turn {
+            turn = (gap >= cone + TURN_MIN_OUTSIDE).then(|| (t, gap, turning(ev, t), None));
+        } else if let Some((t0, g0, from, next)) = turn {
             let next = next.unwrap_or(t);
-            if gap <= cone {
+            let now = turning(ev, t);
+            if now == Some("turnIdle") && from != now {
+                // Idle only since part way through: not an idle turn.
+                turn = None;
+            } else if gap <= cone {
                 let secs = (t - t0 + next.saturating_sub(t0)) as f64 / 1000.0;
-                if secs > 0.0 && survivor_at(ev, t).is_some_and(|s| s.1 == "SwipeStatePlayer") {
-                    out.entry("turn").or_default().push((g0 - cone).to_radians() / secs);
+                if let (Some(q), true) = (now, secs > 0.0) {
+                    out.entry(q).or_default().push((g0 - cone).to_radians() / secs);
                 }
                 turn = None;
             } else {
-                turn = Some((t0, g0, Some(next)));
+                turn = Some((t0, g0, from, Some(next)));
+            }
+        }
+        prev = Some((t, gap));
+    }
+}
+
+/// Add one trace's idle waits to `out`: each time the survivor came to stand idle (from
+/// moving, a strike, a recoil) with its look already over TURN_JUMP degrees outside the
+/// guard's cone (`cone`), how long until the look closed faster than TURN_STARTED, while it
+/// stayed idle and its facing did not jump again: "idleWait", or "idleWaitAbout" when the look
+/// was more than `about` degrees off as it came to stand (the engine then turns the body about:
+/// IsoGameCharacter.shouldBeTurningAround).
+fn idle_waits(ev: &Events, cone: f64, about: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let mut entered: Option<u64> = None;
+    let mut first: Option<f64> = None;
+    let mut s = 0;
+    let mut prev: Option<(u64, f64)> = None;
+    for &(t, gap) in &ev.looks {
+        // The survivor's state changes up to this look.
+        while s < ev.survivor.len() && ev.survivor[s].0 <= t {
+            let (ts, state, atk, shove, _) = &ev.survivor[s];
+            let idle = state == "IdleState" && atk == "-" && !shove;
+            let was = s > 0 && ev.survivor[s - 1].1 == "IdleState";
+            if idle && !was {
+                // Only with the look already off as it came to stand.
+                let off = ev.survivor_gap.get(s).copied().flatten().filter(|g| *g > cone + TURN_JUMP);
+                (entered, first) = (off.map(|_| *ts), off);
+            } else if !idle {
+                entered = None;
+            }
+            s += 1;
+        }
+        if let (Some(t0), Some((tp, gp))) = (entered, prev) {
+            if gap >= gp + TURN_JUMP && tp >= t0 {
+                // The facing jumped again: a new turn, not the wait to stand.
+                entered = None;
+            } else if gp > cone + TURN_JUMP && t > tp && tp >= t0 && (gp - gap) / ((t - tp) as f64 / 1000.0) > TURN_STARTED {
+                let q = if first.is_some_and(|g| g > about) { "idleWaitAbout" } else { "idleWait" };
+                out.entry(q).or_default().push((tp - t0) as f64 / 1000.0);
+                entered = None;
+            } else if tp < t0 && gp > cone + TURN_JUMP && (gp - gap) / ((t - tp).max(1) as f64 / 1000.0) > TURN_STARTED {
+                // Already turning as it came to stand: no wait.
+                let q = if first.is_some_and(|g| g > about) { "idleWaitAbout" } else { "idleWait" };
+                out.entry(q).or_default().push(0.0);
+                entered = None;
             }
         }
         prev = Some((t, gap));
@@ -415,6 +507,8 @@ fn build(text: &str) -> Option<String> {
 /// `facts` is GameFacts.lua (the sides of a bite).
 fn measured(dirs: &[PathBuf], facts: &str) -> Result<String> {
     let sides = Sides::read(facts)?;
+    // A turn-around starts over this many degrees of twist (shouldBeTurningAround's second).
+    let about = *formula(facts, "IsoGameCharacter.shouldBeTurningAround")?.get(1).context("shouldBeTurningAround in GameFacts.lua has no threshold")?;
     let mut logs = Vec::new();
     for dir in dirs {
         let path = dir.join("client.log");
@@ -439,6 +533,7 @@ fn measured(dirs: &[PathBuf], facts: &str) -> Result<String> {
             durations(text, &mut values);
             let ev = events(text);
             turns(&ev, sides.cone(), &mut values);
+            idle_waits(&ev, sides.cone(), about, &mut values);
             bite_lands(&ev, &mut values);
             traced.push(ev);
             runs.push(name.clone());
@@ -469,7 +564,7 @@ fn measured(dirs: &[PathBuf], facts: &str) -> Result<String> {
             continue;
         }
         v.sort_by(f64::total_cmp);
-        let (kept, aside) = cluster(&v);
+        let (kept, aside) = if UNCLUSTERED.contains(name) { (v.clone(), 0) } else { cluster(&v) };
         writeln!(
             out,
             "    {name} = {{ n = {}, aside = {aside}, min = {}, median = {}, max = {} }}, -- {about}",
@@ -627,13 +722,12 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
     }
 
     #[test]
-    fn a_turn_during_a_strike_is_timed_until_the_cone_covers_it() {
+    fn turns_are_timed_until_the_cone_covers_them_during_a_strike_or_standing_idle() {
         // The look settles at 1000; at 2000 the facing jumps 150 degrees away, the swing state
         // under way, and the look closes in a frame (40 ms) at a time until it is 44 degrees
         // off at 2240, inside the 45.573-degree cone. Timed from a frame before 2000: 0.28 s
-        // for 150 - 45.573 = 104.427 degrees (1.82259 radians), 6.5093 radians a second.
-        // A second turn of 70 degrees (under 30 outside the cone) and a third covered while
-        // idle (not during a strike) are not counted.
+        // for 150 - 45.573 = 104.427 degrees (1.82259 radians), 6.5093 radians a second. A
+        // second turn of 70 degrees (under 30 outside the cone) is not counted.
         let mut trace = line(990, "PSTATE @ SwipeStatePlayer default face=1,0 look=1,0 shove=false floor=false");
         trace += &line(1000, "LOOK @ 1.0");
         for (k, g) in [150.0, 140.0, 120.0, 100.0, 80.0, 60.0, 44.0, 20.0, 1.5].iter().enumerate() {
@@ -642,14 +736,72 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         trace += &line(3000, "LOOK @ 70.0");
         trace += &line(3040, "LOOK @ 40.0");
         trace += &line(3080, "LOOK @ 1.0");
+        // Standing idle, a 160-degree turn waits two frames, then closes 20 degrees a frame
+        // until 38 at 4320: 0.36 s from a frame before 4000 for 114.427 degrees (1.99713
+        // radians), 5.5476 radians a second.
         trace += &line(3990, "PSTATE @ IdleState - face=1,0 look=1,0 shove=false floor=false");
-        trace += &line(4000, "LOOK @ 160.0");
-        trace += &line(4040, "LOOK @ 40.0");
+        for (k, g) in [160.0, 160.0, 158.0, 138.0, 118.0, 98.0, 78.0, 58.0, 38.0, 1.0].iter().enumerate() {
+            trace += &line(4000 + 40 * k as u64, &format!("LOOK @ {g}"));
+        }
+        // A floor strike does not turn the body: its turn covers only once idle again, and so
+        // is neither a strike's nor (idle only part way) an idle one.
+        trace += &line(4990, "PSTATE @ SwipeStatePlayer default face=1,0 look=1,0 shove=false floor=true");
+        trace += &line(5000, "LOOK @ 150.0");
+        trace += &line(5040, "LOOK @ 150.0");
+        trace += &line(5900, "PSTATE @ IdleState - face=1,0 look=1,0 shove=false floor=true");
+        trace += &line(5920, "LOOK @ 120.0");
+        trace += &line(6000, "LOOK @ 40.0");
         let mut out = BTreeMap::new();
         turns(&events(&trace), 45.573, &mut out);
-        let rates = out.get("turn").unwrap();
-        assert_eq!(rates.len(), 1);
-        assert!((rates[0] - 104.427f64.to_radians() / 0.28).abs() < 1e-6, "{rates:?}");
+        let strike = out.get("turn").unwrap();
+        assert_eq!(strike.len(), 1);
+        assert!((strike[0] - 104.427f64.to_radians() / 0.28).abs() < 1e-6, "{strike:?}");
+        let idle = out.get("turnIdle").unwrap();
+        assert_eq!(idle.len(), 1);
+        assert!((idle[0] - 114.427f64.to_radians() / 0.36).abs() < 1e-6, "{idle:?}");
+    }
+
+    #[test]
+    fn a_body_come_to_stand_is_timed_until_it_starts_to_turn() {
+        // Idle from moving at 1000 with the look 120 degrees off its facing (over 110: a turn
+        // about): it holds two frames, then closes 19 degrees in 40 ms (475 a second) from the
+        // sample at 1080: a 0.08 s wait. At 2000, as far off, it closes at once: no wait. At
+        // 4000, 80 degrees off (under 110), it closes from the sample at 4040: 0.04 s.
+        let mut trace = line(900, "PSTATE @ PlayerMovementState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(1000, "PSTATE @ IdleState - face=1,0 look=-0.5,0.866 shove=false floor=false");
+        for (k, g) in [120.0, 120.0, 119.0, 100.0, 60.0, 20.0].iter().enumerate() {
+            trace += &line(1000 + 40 * k as u64, &format!("LOOK @ {g}"));
+        }
+        trace += &line(1900, "PSTATE @ SwipeStatePlayer default face=1,0 look=0,1 shove=false floor=false");
+        trace += &line(2000, "PSTATE @ IdleState - face=1,0 look=-0.5,0.866 shove=false floor=false");
+        trace += &line(2000, "LOOK @ 120.0");
+        trace += &line(2040, "LOOK @ 100.0");
+        trace += &line(2080, "LOOK @ 1.0");
+        // At 3000 it comes to stand looking where it faces; the facing jumps at 3571 and the
+        // look closes at once: a turn while idle, not a wait to stand.
+        trace += &line(2900, "PSTATE @ PlayerMovementState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(3000, "PSTATE @ IdleState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(3571, "LOOK @ 130.0");
+        trace += &line(3607, "LOOK @ 110.0");
+        trace += &line(3650, "LOOK @ 1.0");
+        trace += &line(3900, "PSTATE @ PlayerMovementState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(4000, "PSTATE @ IdleState - face=1,0 look=0.17,0.985 shove=false floor=false");
+        trace += &line(4000, "LOOK @ 80.0");
+        trace += &line(4040, "LOOK @ 80.0");
+        trace += &line(4080, "LOOK @ 60.0");
+        trace += &line(4120, "LOOK @ 1.0");
+        // At 5000, off, it moves again at 5100 before turning: nothing.
+        trace += &line(4900, "PSTATE @ PlayerMovementState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(5000, "PSTATE @ IdleState - face=1,0 look=-0.5,0.866 shove=false floor=false");
+        trace += &line(5000, "LOOK @ 120.0");
+        trace += &line(5040, "LOOK @ 120.0");
+        trace += &line(5100, "PSTATE @ PlayerMovementState - face=1,0 look=1,0 shove=false floor=false");
+        trace += &line(5140, "LOOK @ 90.0");
+        let mut out = BTreeMap::new();
+        idle_waits(&events(&trace), 45.573, 110.0, &mut out);
+        let ms = |q: &str| out.get(q).map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>());
+        assert_eq!(ms("idleWaitAbout"), Some(vec![80.0, 0.0]));
+        assert_eq!(ms("idleWait"), Some(vec![40.0]));
     }
 
     #[test]

@@ -3,15 +3,18 @@
 -- event cutting in (under half or over twice the median), and the least, median and
 -- greatest kept. Rules takes the doom, normal and happy values from them.
 return {
-    hitReaction = { n = 152, aside = 13, min = 1.628, median = 1.827, max = 3.381 }, -- s from a zombie's reaction to a blow until it comes on again
-    shoveStagger = { n = 310, aside = 4, min = 0.634, median = 0.685, max = 0.858 }, -- s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)
-    recoil = { n = 113, aside = 5, min = 1.096, median = 1.668, max = 2.941 }, -- s the survivor reels after a bite or a crawler's attack
+    hitReaction = { n = 158, aside = 14, min = 1.628, median = 1.827, max = 3.381 }, -- s from a zombie's reaction to a blow until it comes on again
+    shoveStagger = { n = 324, aside = 4, min = 0.634, median = 0.685, max = 0.858 }, -- s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)
+    recoil = { n = 120, aside = 5, min = 1.096, median = 1.673, max = 2.941 }, -- s the survivor reels after a bite or a crawler's attack
     bump = { n = 26, aside = 0, min = 0.443, median = 0.465, max = 0.49 }, -- s a bump halts the survivor when it does not end in a fall (until it moves or idles again)
     fall = { n = 39, aside = 0, min = 2.61, median = 2.676, max = 3.166 }, -- s from a bump that ends in a fall until the survivor has got up (moves or idles again)
-    turn = { n = 27, aside = 0, min = 2.19, median = 3.411, max = 6.057 }, -- radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it
+    turn = { n = 28, aside = 1, min = 2.19, median = 3.411, max = 6.057 }, -- radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it
+    turnIdle = { n = 29, aside = 0, min = 2.566, median = 4.659, max = 6.046 }, -- the same standing idle (a floor strike turns it not at all)
+    idleWait = { n = 26, aside = 0, min = 0, median = 0, max = 0 }, -- s from becoming idle, the look off the facing, until the body starts to turn
+    idleWaitAbout = { n = 65, aside = 0, min = 0, median = 0, max = 0.086 }, -- the same when it is off by more than a turn-around's twist (the engine turns about then)
     biteLand = { n = 67, aside = 0, min = 0.482, median = 0.598, max = 0.688 }, -- s from a standing zombie's bite starting until the survivor is seen hurt by it
-    guard = { swing = { landed = 4, hurt = 0 }, shove = { landed = 3, hurt = 0 }, turned = { landed = 1, hurt = 1 }, side = { landed = 1, hurt = 0 }, open = { landed = 20, hurt = 14 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
+    guard = { swing = { landed = 4, hurt = 0 }, shove = { landed = 4, hurt = 0 }, turned = { landed = 1, hurt = 1 }, side = { landed = 1, hurt = 0 }, open = { landed = 20, hurt = 14 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
     build = "42.22.2 3d39148846",
-    runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m2", "m3", "m4", "m5", "m6", "m8", "m9", "r10", "r9" },
+    runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m2", "m3", "m4", "m5", "m6", "m8", "m9", "r10", "r9" },
     starved = { "m7" },
 }
