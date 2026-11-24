@@ -9,7 +9,8 @@
 -- seen its target before it starts one. The engine's combat configuration
 -- (CombatConfigKey): each key's default as the game ships it. Bare hands' reach and
 -- cone (the shove's, from its item script). The float constants the engine
--- formulas Rules mirrors load, in bytecode order.
+-- formulas Rules mirrors load, in bytecode order (every numeric one for the rules
+-- written with small literals: the bite's sides, and when a bite lands).
 return {
     attacks = {
         ["2handed"] = { clip = 1, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 1, speed = "combat", hit = 0.25, delay = 12 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 12 } },
@@ -95,5 +96,7 @@ return {
     formulas = {
         ["IsoGameCharacter.calculateCombatSpeed"] = { 0.8, 0.77, 0.07, 0.07, 0.03, 0.02, 0.95, 1.1, 1.2, 1.6, 0.8, 1.2 },
         ["IsoZombie.getShouldAttack"] = { 0.2, 1.3, 1.3, 1.4, 0.72 },
+        ["IsoGameCharacter.testDotSideEnum"] = { 0.7, 0, -0.5, 0 },
+        ["AttackState.triggerPlayerReaction"] = { 1, 1.3, 1, 100, 75, 0.2, 0, -1, 0, 1 },
     },
 }

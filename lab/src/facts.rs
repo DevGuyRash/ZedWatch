@@ -243,7 +243,8 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
          -- seen its target before it starts one. The engine's combat configuration\n\
          -- (CombatConfigKey): each key's default as the game ships it. Bare hands' reach and\n\
          -- cone (the shove's, from its item script). The float constants the engine\n\
-         -- formulas Rules mirrors load, in bytecode order.\n\
+         -- formulas Rules mirrors load, in bytecode order (every numeric one for the rules\n\
+         -- written with small literals: the bite's sides, and when a bite lands).\n\
          return {\n    attacks = {\n",
     );
     for (ty, prefix) in TYPES {
@@ -359,8 +360,14 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     Ok(out)
 }
 
-/// The engine formulas Rules mirrors and how many float constants each loads.
-const FORMULA_SHAPES: &[(&str, usize)] = &[("IsoGameCharacter.calculateCombatSpeed", 12), ("IsoZombie.getShouldAttack", 5)];
+/// The engine formulas Rules mirrors and how many constants each loads: the float ones, or for
+/// a rule written with small literals (the last two) every numeric one.
+const FORMULA_SHAPES: &[(&str, usize)] = &[
+    ("IsoGameCharacter.calculateCombatSpeed", 12),
+    ("IsoZombie.getShouldAttack", 5),
+    ("IsoGameCharacter.testDotSideEnum", 4),
+    ("AttackState.triggerPlayerReaction", 10),
+];
 
 /// A melee weapon's script values the decision code reads from the item in game.
 #[derive(Default)]

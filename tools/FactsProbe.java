@@ -5,7 +5,10 @@
 //                                                multipliers, critical-hit chances, endurance
 //                                                costs, ...), with the default the game ships
 //   formula <class>.<method> <c1> <c2> ...       the float constants a formula's bytecode loads,
-//                                                in order (read with the JDK's class-file API)
+//                                                in order (read with the JDK's class-file API),
+//                                                or for a rule written with small literals
+//                                                (fconst_1, bipush 75, a double) every numeric
+//                                                constant it loads
 //   fingerprint <class>.<method> <hash> <what>   a hash of the instructions of an engine method
 //                                                (all its overloads) or state class ("*") that a
 //                                                Rules value was read from: opcodes with their
@@ -44,10 +47,13 @@ import java.util.Map;
 import zombie.combat.CombatConfigKey;
 
 public final class FactsProbe {
-    // Formulas Rules mirrors: class, method, parameter count.
+    // Formulas Rules mirrors: class, method, parameter count, and which constants: "float" (the
+    // float literals it loads) or "all" (every numeric literal, ints and doubles included).
     private static final String[][] FORMULAS = {
-        { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "0" },
-        { "zombie.characters.IsoZombie", "getShouldAttack", "0" },
+        { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "0", "float" },
+        { "zombie.characters.IsoZombie", "getShouldAttack", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "1", "all" },
+        { "zombie.ai.states.AttackState", "triggerPlayerReaction", "2", "all" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
@@ -56,15 +62,21 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "getShouldAttack", "bite reach 0.72, a crawler's 1.3 (Rules.engine)" },
         { "zombie.characters.IsoZombie", "getZombieLungeSpeed", "lunge speed (profiles' lungeSpeed)" },
         { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
-        { "zombie.ai.states.AttackState", "*", "the bite's outcome, landing and the guard (Rules.engine, GameFacts.bites)" },
+        { "zombie.ai.states.AttackState", "*", "the bite's outcome and landing, the swing's and the shove's guards, the reach a bite lands within (Rules.engine, GameFacts.bites, GameFacts.formulas)" },
         { "zombie.ai.states.StaggerBackState", "*", "a shove's stagger (Measured.shoveStagger)" },
         { "zombie.ai.states.ZombieHitReactionState", "*", "a blow's hit reaction (Measured.hitReaction)" },
         { "zombie.ai.states.PlayerHitReactionState", "*", "the survivor's recoil (Measured.recoil)" },
-        { "zombie.ai.states.SwipeStatePlayer", "*", "the survivor's strike: timing, release (GameFacts.attacks, profiles' release)" },
+        { "zombie.ai.states.SwipeStatePlayer", "*", "the survivor's strike: timing, release, the attack type and shove flag cleared as it ends, which ends the guard (GameFacts.attacks, profiles' release, Sim)" },
+        { "zombie.CombatManager", "pressedAttack", "the attack type set at the press, which a swing's guard needs from then on (Sim)" },
+        { "zombie.inventory.types.WeaponType", "<clinit>", "each weapon type's attack types: bare hands' (every shove's) is none, so a shove guards by the shove flag instead (Sim)" },
+        { "zombie.characters.IsoGameCharacter", "getLookAngleRadians", "the guard's direction: the animated body and its twist, not the facing (Sim, Sense.lookAngle)" },
+        { "zombie.characters.IsoGameCharacter", "applyDeltas", "how fast the body and its twist turn after the facing (Measured.turn)" },
+        { "zombie.core.skinnedmodel.animation.AnimationPlayer", "interpolateBodyAngle", "the body's turn toward the facing (Measured.turn)" },
+        { "zombie.core.skinnedmodel.animation.AnimationPlayer", "doAnglesInternal", "the body's turn step per frame (Measured.turn)" },
         { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "combat speed (Rules.combatSpeed, GameFacts.formulas)" },
         { "zombie.characters.IsoGameCharacter", "getHittingMod", "Strength's damage multiplier (read live: Sense.damageMods)" },
         { "zombie.characters.IsoGameCharacter", "isMeleeAttackRange", "a blow's reach at the collision, +0.2 on a lunging zombie (Rules.engine)" },
-        { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "the guard's 45.6-degree front (Rules.engine.guardDot)" },
+        { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "the guard's front (over 0.7) and a bite's behind (under -0.5) (GameFacts.formulas)" },
         { "zombie.characters.IsoGameCharacter", "testDefense", "the bite defence roll, counted as never under doom" },
         { "zombie.characters.IsoGameCharacter", "getSurroundingAttackingZombies", "three attackers drag the survivor down (Rules.engine.dragDown)" },
         { "zombie.inventory.types.HandWeapon", "getDamageMod", "the weapon skill's damage multiplier (read live: Sense.damageMods)" },
@@ -83,9 +95,9 @@ public final class FactsProbe {
             System.out.println("config " + key.name() + " " + key.getDefaultValue() + " " + key.getMinimum() + " " + key.getMaximum());
         }
         for (String[] f : FORMULAS) {
-            List<Float> constants = floats(f[0], f[1], Integer.parseInt(f[2]));
+            List<Number> constants = constants(f[0], f[1], Integer.parseInt(f[2]), f[3].equals("all"));
             StringBuilder line = new StringBuilder("formula " + shortName(f[0]) + "." + f[1]);
-            for (Float c : constants) line.append(' ').append(c);
+            for (Number c : constants) line.append(' ').append(c);
             System.out.println(line);
         }
         for (String[] f : FINGERPRINTS) {
@@ -105,16 +117,19 @@ public final class FactsProbe {
         }
     }
 
-    // The float constants (ldc) a method's bytecode loads, in order.
-    private static List<Float> floats(String className, String method, int params) throws Exception {
-        List<Float> out = new ArrayList<>();
+    // The constants a method's bytecode loads, in order: the float literals (ldc), or with `all`
+    // every numeric one (ldc of any number, iconst/fconst/dconst/lconst, bipush, sipush).
+    private static List<Number> constants(String className, String method, int params, boolean all) throws Exception {
+        List<Number> out = new ArrayList<>();
         boolean found = false;
         for (MethodModel m : load(className).methods()) {
             if (!m.methodName().stringValue().equals(method) || m.methodTypeSymbol().parameterCount() != params) continue;
             found = true;
             m.code().ifPresent(code -> {
                 for (CodeElement e : code) {
-                    if (e instanceof ConstantInstruction.LoadConstantInstruction ldc && ldc.constantValue() instanceof Float v) out.add(v);
+                    if (!(e instanceof ConstantInstruction c)) continue;
+                    if (c instanceof ConstantInstruction.LoadConstantInstruction && c.constantValue() instanceof Float v) out.add(v);
+                    else if (all && c.constantValue() instanceof Number v) out.add(v);
                 }
             });
         }
