@@ -127,10 +127,11 @@ function Sense.guarding(player)
 end
 
 -- Seconds a recoil still keeps the survivor from acting, or nil when there is none. The
--- engine ignores attacks during them (measured in the lab: a bite's hit reaction lasts
--- 1.5-2.9 s, a bump about 0.5 s, getting up after a fall about 1.1 s).
-Sense.RECOIL = { PlayerHitReactionState = 1.5, BumpedState = 0.5, PlayerGetUpState = 1.1, PlayerFallDownState = 1.6,
-    PlayerKnockedDown = 2.5 }
+-- engine ignores attacks during them: a bite's hit reaction and a bump last their measured
+-- medians (Measured, through Rules' normal profile); getting up after a fall takes about
+-- 1.1 s (seen in the lab, not measured apart from the fall: Measured.fall times both).
+Sense.RECOIL = { PlayerHitReactionState = Rules.normal.recoil, BumpedState = Rules.normal.bumpTime,
+    PlayerGetUpState = 1.1, PlayerFallDownState = 1.6, PlayerKnockedDown = 2.5 }
 function Sense.recoilLeft(player)
     local name = stateName(player)
     local base = Sense.RECOIL[name]
