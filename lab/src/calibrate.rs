@@ -2,9 +2,9 @@
 //!
 //! Some of the engine's timing is in no file: how long a zombie reels from a blow before it
 //! comes on again, how long a shove staggers one, how long a bite or a crawler's attack leaves
-//! the survivor reeling. And what a blow does a zombie varies with what it wears and where it
-//! is hit, which no file says. The lab's trace stamps every state change of the survivor and
-//! of the zombies near it, and every blow that hits one; `zw-lab calibrate` reads every trace under `.lab/` and writes, for each
+//! the survivor reeling. And what it takes to kill a zombie varies with the engine's dice and
+//! with what its formula for a blow leaves to them. The lab's trace stamps every state change of
+//! the survivor and of the zombies near it, and every blow that hits one; `zw-lab calibrate` reads every trace under `.lab/` and writes, for each
 //! quantity, how often it was seen and its least, median and greatest value to `Measured.lua`,
 //! which ships with the mod. A reading under half or over twice the median is another event
 //! cutting in (a state change the trace missed, a zombie left standing), not the reaction, and
@@ -47,7 +47,7 @@ const QUANTITIES: &[(&str, &str)] = &[
     ("biteLand", "s from a standing zombie's bite starting until the survivor is seen hurt by it"),
     ("turnCarry", "s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)"),
     ("turnCarryAngle", "radians the look got farther off its facing meanwhile"),
-    ("damage", "how much of the damage the engine's formula expects of its blows a zombie really takes, over the several blows it takes (a zombie in heavy clothes is set aside)"),
+    ("damage", "a killed zombie's health over the damage the engine's formula expects of all the blows that killed it (under 1, they were expected to do more than it had)"),
     ("crawlerReact", "s from a crawler's attack starting until the survivor reels from it, whether or not it wounds"),
     ("crawlerReel", "s the survivor reels from a crawler's attack"),
     ("crawlerAgain", "s from a crawler's attack that takes hold starting until it starts its next one"),
@@ -61,10 +61,10 @@ const TURN_JUMP: f64 = 10.0;
 /// A look closing on the facing this many degrees a second has started to turn (an idle body
 /// steps a few degrees a frame before it does).
 const TURN_STARTED: f64 = 120.0;
-/// Quantities whose long readings are the point, not another event cutting in: every reading
-/// is kept (a wait or a carry-on is mostly none, now and then far longer, and doom takes the
-/// longest).
-const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout", "turnCarry", "turnCarryAngle"];
+/// Quantities whose far readings are the point, not another event cutting in: every reading is
+/// kept (a wait or a carry-on is mostly none, now and then far longer, and doom takes the longest;
+/// a kill is whole, its dice and all, and doom takes the one that took the most).
+const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout", "turnCarry", "turnCarryAngle", "damage"];
 /// A rise of this many degrees between two looks during a strike is a new facing (a hit
 /// reaction turning the survivor, say), not its body carrying on its turn: the fastest
 /// carry-on traced rose 18 degrees a frame, a new facing 80.
@@ -136,6 +136,8 @@ struct Events {
     mods: Vec<(u64, f64, f64)>,
     /// When a crawler's attack started: when, which.
     crawls: Vec<(u64, String)>,
+    /// When a zombie near the survivor died.
+    deaths: Vec<u64>,
     /// When the survivor was seen hurt by a zombie.
     damage: Vec<u64>,
 }
@@ -209,6 +211,11 @@ fn events(text: &str) -> Events {
             (["SWING", _, weapon, rest @ ..], Some(t)) => {
                 ev.swings.push(t);
                 ev.strikes.push((t, weapon.to_string(), rest.first() == Some(&"true")));
+            }
+            (["KILL", ..], _) => {
+                if let (Some(o), Some(st)) = (offset, st) {
+                    ev.deaths.push((st + o) as u64);
+                }
             }
             (["DAMAGE", ..], _) => {
                 if let (Some(o), Some(st)) = (offset, st) {
@@ -310,12 +317,6 @@ fn carries(ev: &Events, goes_on: f64, out: &mut BTreeMap<&'static str, Vec<f64>>
     }
 }
 
-/// Add one trace's idle waits to `out`: each time the survivor came to stand idle (from
-/// moving, a strike, a recoil) with its look already over TURN_JUMP degrees outside the
-/// guard's cone (`cone`), how long until the look closed faster than TURN_STARTED, while it
-/// stayed idle and its facing did not jump again: "idleWait", or "idleWaitAbout" when the look
-/// was more than `about` degrees off as it came to stand (the engine then turns the body about:
-/// IsoGameCharacter.shouldBeTurningAround).
 /// A melee weapon's script values that decide its blow's damage (the generated `weapons.lua`).
 #[derive(Clone, Copy)]
 struct Weapon {
@@ -324,13 +325,15 @@ struct Weapon {
     range: f64,
 }
 
-/// Every weapon's script values in `weapons.lua`, by the type name the trace gives a swing.
+/// Every weapon's script values in `weapons.lua`, by the type name the trace gives a swing; bare
+/// hands' own (the engine's shove) aside.
 fn weapons(text: &str) -> HashMap<String, Weapon> {
     let num = |line: &str, key: &str| -> Option<f64> {
         let at = line.find(&format!(" {key} = "))? + key.len() + 4;
         line[at..].split(|c: char| !c.is_ascii_digit() && c != '.').next()?.parse().ok()
     };
     text.lines()
+        .filter(|line| !line.contains("\"unarmed\""))
         .filter_map(|line| {
             let name = line.split("name = \"").nth(1)?.split('"').next()?;
             Some((name.to_string(), Weapon { least: num(line, "minDamage")?, most: num(line, "maxDamage")?, range: num(line, "range")? }))
@@ -382,93 +385,125 @@ impl BlowModel {
     }
 }
 
-/// A survivor's endurance (0-1) this high or higher cuts its blows none.
-const FRESH: f64 = 0.75;
-/// A swing's blow lands within this many ms of its press (the slowest swing traced: 1.3 s).
-const BLOW_IN: u64 = 2500;
-/// A zombie's health in the next line about it is what it was after the blow this many ms later
-/// at most.
-const HEALTH_SEEN: u64 = 6000;
+/// The endurance over which the moodle cuts a blow none (GameFacts' first ENDURANCE threshold).
+fn fresh(facts: &str) -> Result<f64> {
+    let at = facts.find(" ENDURANCE = {").context("GameFacts.lua has no ENDURANCE moodle: run `zw-lab facts`")?;
+    let list = &facts[at + " ENDURANCE = {".len()..];
+    list.split([',', '}']).next().and_then(|v| v.trim().parse().ok()).context("GameFacts.lua's ENDURANCE moodle has no thresholds")
+}
 
 /// Zombie states on the ground: a blow then counts as a floor blow.
 fn on_floor(state: &str) -> bool {
     ["OnGround", "FallDown", "GetUp"].iter().any(|s| state.contains(s))
 }
 
-/// What a blow does a zombie, against what the formula expects of it (`BlowModel`), over the
-/// blows it took in the open (one that hit one standing zombie alone, aimed at no one else, not
-/// at the floor; weapon blows only, the survivor fresh, not killing it: what a killing blow
-/// would have done is not seen): for each zombie that took at least two such blows, the mean
-/// of how much of the expected damage they did. One blow alone rolls too wide to judge
-/// (the roll spans half to twice the mean, a critical hit two to five times it); a kill takes several.
-fn damages(ev: &Events, model: &BlowModel, weapons: &HashMap<String, Weapon>, out: &mut BTreeMap<&'static str, Vec<f64>>) {
-    let fresh = |t: u64| -> Option<f64> {
-        let (_, mods, end) = ev.mods.iter().rev().find(|m| m.0 <= t)?;
-        (*end >= FRESH).then_some(*mods)
+/// What a zombie that died had left to lose, against what the formula expects of the blows that
+/// killed it (`BlowModel`): its health before the survivor's blows over the damage they were
+/// together expected to do, for each zombie that died of weapon blows the formula can speak for,
+/// all of them. Each hit it alone, standing, not aimed at the floor, by a survivor over `fresh`
+/// endurance. A single blow rolls too widely to judge by (and the engine's critical hits and the
+/// part it lands on are not in the formula), but a kill is what a plan counts on: with the least
+/// of these shares the model predicts at least the blows each of these kills took (the killing
+/// blow's excess counts against its share). A zombie that lived, or that died otherwise, has no
+/// kill to judge by.
+fn damages(ev: &Events, model: &BlowModel, weapons: &HashMap<String, Weapon>, fresh: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let mut zombies: Vec<&str> = ev.hits.iter().map(|h| h.1.as_str()).collect();
+    zombies.sort_unstable();
+    zombies.dedup();
+    'zombies: for id in zombies {
+        let hits: Vec<_> = ev.hits.iter().filter(|h| h.1 == id).collect();
+        let last = hits[hits.len() - 1].0;
+        // Dead: no more of it alive in the trace, and a death before the survivor's next hit.
+        let next = ev.hits.iter().map(|h| h.0).filter(|t| *t > last).min().unwrap_or(u64::MAX);
+        if ev.healths.iter().any(|h| h.1 == id && h.0 >= last && h.3 > 0.0) || !ev.deaths.iter().any(|t| (last..next).contains(t)) {
+            continue;
+        }
+        let (mut health, mut expected) = (None, 0.0);
+        for (t, _, d, hp) in hits {
+            // The strike it belongs to, and when the next one is pressed.
+            let Some(k) = ev.strikes.iter().rposition(|s| s.0 <= *t) else { continue 'zombies };
+            let (pressed, weapon, shove) = &ev.strikes[k];
+            if *shove || !weapons.contains_key(weapon) {
+                continue;
+            }
+            let ends = ev.strikes.get(k + 1).map_or(u64::MAX, |s| s.0);
+            let alone = !ev.hits.iter().any(|h| (*pressed..ends).contains(&h.0) && h.1 != id);
+            let standing_aim = ev.floors.iter().find(|f| (*pressed..ends).contains(&f.0)).and_then(|f| f.1) == Some(false);
+            let down = ev.healths.iter().rev().find(|h| h.1 == id && h.0 <= *t).is_some_and(|h| h.4 || on_floor(&h.2));
+            let status = ev.mods.iter().rev().find(|m| m.0 <= *t);
+            let (true, true, false, Some((_, mods, endurance))) = (alone, standing_aim, down, status) else { continue 'zombies };
+            if *endurance <= fresh {
+                continue 'zombies;
+            }
+            health = health.or(Some(*hp));
+            expected += model.blow(&weapons[weapon], *d) * mods;
+        }
+        if let Some(health) = health {
+            out.entry("damage").or_default().push(health / expected);
+        }
+    }
+}
+
+/// When a crawler's attack is over by its clips, in ms after its start (`GameFacts.lua`): the
+/// survivor's reaction to it comes before that.
+fn crawler_over(facts: &str) -> Result<u64> {
+    let at = facts.find("crawler = { start").context("GameFacts.lua has no crawler attack: run `zw-lab facts`")?;
+    let line = facts[at..].lines().next().unwrap_or_default();
+    let clip = |name: &str| -> Option<(f64, f64)> {
+        let node = &line[line.find(&format!("{name} = {{"))?..];
+        let node = &node[..node.find('}')?];
+        let num = |key: &str| node[node.find(&format!("{key} = "))? + key.len() + 3..].split([',', ' ']).next()?.parse::<f64>().ok();
+        Some((num("clip")?, num("speed")?))
     };
-    let mut taken: BTreeMap<&str, (f64, f64, u32)> = BTreeMap::new();
-    for (i, (t, id, d, hp)) in ev.hits.iter().enumerate() {
-        // The swing it belongs to, and the end of its window (the next swing's press).
-        let Some((k, (pressed, weapon, shove))) = ev.strikes.iter().enumerate().rev().find(|(_, s)| s.0 <= *t && *t - s.0 <= BLOW_IN) else { continue };
-        let Some(w) = weapons.get(weapon).filter(|_| !*shove) else { continue };
-        let ends = ev.strikes.get(k + 1).map_or(u64::MAX, |s| s.0);
-        // One zombie alone.
-        if ev.hits.iter().filter(|h| h.0 >= *pressed && h.0 < ends).any(|h| h.1 != *id) {
-            continue;
-        }
-        // Standing, and not aimed at the floor (nearest swipe state's flag, if the trace gives it).
-        let floor = ev.floors.iter().filter(|f| f.0.abs_diff(*pressed) <= 250).min_by_key(|f| f.0.abs_diff(*pressed)).and_then(|f| f.1);
-        if floor != Some(false) {
-            continue;
-        }
-        let was = ev.healths.iter().rev().find(|h| h.1 == *id && h.0 <= *t);
-        if was.is_some_and(|h| h.4 || on_floor(&h.2)) {
-            continue;
-        }
-        // What it had left: the next line about the zombie (a state, or the next blow's).
-        let state = ev.healths.iter().find(|h| h.1 == *id && h.0 > *t).map(|h| (h.0, h.3));
-        let blow = ev.hits[i + 1..].iter().find(|h| h.1 == *id).map(|h| (h.0, h.3));
-        let left = match (state, blow) {
-            (Some(s), Some(b)) => Some(if b.0 <= s.0 { b } else { s }),
-            (s, b) => s.or(b),
-        };
-        let Some((_, after)) = left.filter(|(at, _)| at - t <= HEALTH_SEEN) else { continue };
-        // Dead zombies are not traced: nothing to subtract.
-        if after <= 0.0 || after > *hp {
-            continue;
-        }
-        let Some(mods) = fresh(*t) else { continue };
-        let expected = model.blow(w, *d) * mods;
-        let e = taken.entry(id.as_str()).or_insert((0.0, 0.0, 0));
-        e.0 += hp - after;
-        e.1 += expected;
-        e.2 += 1;
-    }
-    out.entry("damage").or_default().extend(taken.values().filter(|(_, _, n)| *n >= 2).map(|(m, p, _)| m / p));
+    let (Some((clip0, speed0)), Some((clip1, speed1))) = (clip("start"), clip("success")) else {
+        bail!("GameFacts.lua's crawler attack has an unexpected shape");
+    };
+    Ok(((clip0 / speed0 + clip1 / speed1) * 1000.0).round() as u64)
 }
 
-/// A crawler's attack is followed by the survivor's reaction within this many ms of its start.
-const CRAWL_REACTS: u64 = 1500;
+/// How many of a crawler's attacks that took hold (the survivor reacted) hurt it.
+#[derive(Default)]
+struct Wounds {
+    took: u32,
+    hurt: u32,
+}
 
-/// A crawler's attacks, as the survivor's reaction to them tells: how long after each starts
-/// the survivor reels, how long it reels (wound or not: the success clip sets the reaction as it
-/// starts), and how long until the crawler attacks again.
-fn crawls(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+/// A crawler's attacks, as the survivor's reactions to them tell, each reaction taken to the
+/// latest crawler attack before it (within `over` ms, the attack's own clips; with a standing
+/// zombie's bite under way meanwhile it is not, the reaction being to either): how long after
+/// the attack starts the survivor reels, how long it reels, how long until that crawler attacks
+/// again, and whether it was hurt by then (`tally`).
+fn crawls(ev: &Events, over: u64, tally: &mut Wounds, out: &mut BTreeMap<&'static str, Vec<f64>>) {
     let reeling = "PlayerHitReactionState";
-    for (i, (t, id)) in ev.crawls.iter().enumerate() {
-        let Some(k) = ev.survivor.iter().position(|(at, state, ..)| state == reeling && at > t && at - t < CRAWL_REACTS) else { continue };
-        let reacted = ev.survivor[k].0;
-        out.entry("crawlerReact").or_default().push((reacted - t) as f64 / 1000.0);
-        if let Some((end, ..)) = ev.survivor[k + 1..].iter().find(|(_, state, ..)| state != reeling) {
-            out.entry("crawlerReel").or_default().push((end - reacted) as f64 / 1000.0);
+    for k in 0..ev.survivor.len() {
+        let (reacted, state, ..) = &ev.survivor[k];
+        if state != reeling || k > 0 && ev.survivor[k - 1].1 == reeling {
+            continue;
         }
-        // Its next attack after one that took hold (one that found nothing starts again sooner).
+        let Some(i) = ev.crawls.iter().rposition(|c| c.0 < *reacted && reacted - c.0 <= over) else { continue };
+        let (start, id) = &ev.crawls[i];
+        if ev.healths.iter().any(|h| h.2 == "AttackState" && !h.4 && h.0 <= *reacted && reacted - h.0 <= over) {
+            continue;
+        }
+        let end = ev.survivor[k + 1..].iter().find(|s| s.1 != reeling).map(|s| s.0);
+        out.entry("crawlerReact").or_default().push((reacted - start) as f64 / 1000.0);
+        if let Some(end) = end {
+            out.entry("crawlerReel").or_default().push((end - reacted) as f64 / 1000.0);
+            tally.took += 1;
+            tally.hurt += u32::from(ev.damage.iter().any(|t| (*start..end).contains(t)));
+        }
         if let Some((next, _)) = ev.crawls[i + 1..].iter().find(|(_, other)| other == id) {
-            out.entry("crawlerAgain").or_default().push((next - t) as f64 / 1000.0);
+            out.entry("crawlerAgain").or_default().push((next - start) as f64 / 1000.0);
         }
     }
 }
 
+/// Add one trace's idle waits to `out`: each time the survivor came to stand idle (from
+/// moving, a strike, a recoil) with its look already over TURN_JUMP degrees outside the
+/// guard's cone (`cone`), how long until the look closed faster than TURN_STARTED, while it
+/// stayed idle and its facing did not jump again: "idleWait", or "idleWaitAbout" when the look
+/// was more than `about` degrees off as it came to stand (the engine then turns the body about:
+/// IsoGameCharacter.shouldBeTurningAround).
 fn idle_waits(ev: &Events, cone: f64, about: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
     let mut entered: Option<u64> = None;
     let mut first: Option<f64> = None;
@@ -747,7 +782,7 @@ fn build(text: &str) -> Option<String> {
 /// generated weapons.lua (what each weapon rolls).
 fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String> {
     let sides = Sides::read(facts)?;
-    let (blow, arms) = (BlowModel::read(facts)?, weapons(weapon_table));
+    let (blow, arms, fresh, over) = (BlowModel::read(facts)?, weapons(weapon_table), fresh(facts)?, crawler_over(facts)?);
     // A turn-around starts over this many degrees of twist (shouldBeTurningAround's second).
     let turn_about = formula(facts, "IsoGameCharacter.shouldBeTurningAround")?;
     let about = *turn_about.get(1).context("shouldBeTurningAround in GameFacts.lua has no threshold")?;
@@ -767,6 +802,7 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
     let mut values: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
     let (mut runs, mut starved) = (Vec::new(), Vec::new());
     let mut traced = Vec::new();
+    let mut wounded = Wounds::default();
     for (_, b, name, text) in &logs {
         if b.as_deref() == Some(newest.as_str()) {
             // A run whose game was starved of the machine is left out (and named).
@@ -780,8 +816,8 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
             idle_waits(&ev, sides.cone(), about, &mut values);
             carries(&ev, goes_on, &mut values);
             bite_lands(&ev, &mut values);
-            damages(&ev, &blow, &arms, &mut values);
-            crawls(&ev, &mut values);
+            damages(&ev, &blow, &arms, fresh, &mut values);
+            crawls(&ev, over, &mut wounded, &mut values);
             traced.push(ev);
             runs.push(name.clone());
         }
@@ -831,6 +867,12 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
         row(tally.turned),
         row(tally.side),
         row(tally.open)
+    )?;
+    // How a crawler's attacks that took hold hurt.
+    writeln!(
+        out,
+        "    crawlerWound = {{ took = {}, hurt = {} }}, -- a crawler's attacks that put the survivor into its reaction, and those of them that also hurt it",
+        wounded.took, wounded.hurt
     )?;
     writeln!(out, "    build = \"{newest}\",")?;
     writeln!(out, "    runs = {{ {} }},", runs.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", "))?;
@@ -1097,77 +1139,92 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
     }
 
     #[test]
-    fn a_crawlers_attack_is_timed_until_the_survivor_reels_for_how_long_and_until_it_attacks_again() {
+    fn a_crawlers_attack_is_timed_until_the_survivor_reels_for_how_long_whether_it_hurts_and_until_it_attacks_again() {
         // Crawler 3 attacks at 1000 and again at 3170 (2.17 s later); the survivor reels 0.84 s
-        // into each (at 1840 and 4010), for 1.68 and 1.69 s. A standing zombie's attack (7) has
-        // no reel of its own counted, a crawler that gets no reaction within 1.5 s none either.
+        // into each (at 1840 and 4010), for 1.68 and 1.69 s, and is hurt in the first (at 1900),
+        // not in the second. Crawler 4 gets no reaction. A reaction at 20000 with a standing
+        // zombie's bite under way then, and one at 30000 to no crawler's attack, are not counted.
         let attack = |t: u64, id: u32, crawl: bool| line(t, &format!("ZSTATE @ {id} AttackState start d=0.80 hp=1.00 seen=1.0 dot=1.00 look=1.00 crawl={crawl}"));
         let state = |t: u64, s: &str| line(t, &format!("PSTATE @ {s} - face=1,0 look=1,0 shove=false floor=false"));
+        let hurt = |t: u64| line(t, "DAMAGE hp=100.0->96.9 wounds=0->1");
         let trace = attack(1000, 3, true)
-            + &attack(1200, 7, false)
             + &state(1840, "PlayerHitReactionState")
+            + &hurt(1900)
             + &attack(3170, 3, true)
             + &state(3520, "IdleState")
             + &state(4010, "PlayerHitReactionState")
             + &state(5700, "IdleState")
             + &attack(9000, 4, true)
-            + &state(9100, "IdleState");
+            + &state(9100, "IdleState")
+            + &attack(19_000, 8, false)
+            + &attack(19_200, 3, true)
+            + &state(20_000, "PlayerHitReactionState")
+            + &state(21_500, "IdleState")
+            + &state(30_000, "PlayerHitReactionState")
+            + &state(31_500, "IdleState");
+        // A crawler's attack is over, by its clips, 0.3333 / 0.4 + 0.6667 / 0.4 = 2.5 s in.
+        let facts = "        crawler = { start = { clip = 0.3333, speed = 0.4 }, success = { clip = 0.6667, speed = 0.4, hit = 0.5 }, fail = { clip = 0.9667, speed = 0.4 } },\n";
+        assert_eq!(crawler_over(facts).unwrap(), 2500);
         let mut out = BTreeMap::new();
-        crawls(&events(&trace), &mut out);
+        let mut tally = Wounds::default();
+        crawls(&events(&trace), crawler_over(facts).unwrap(), &mut tally, &mut out);
         let ms = |q: &str| out.get(q).map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>());
         assert_eq!(ms("crawlerReact"), Some(vec![840.0, 840.0]));
         assert_eq!(ms("crawlerReel"), Some(vec![1680.0, 1690.0]));
-        assert_eq!(ms("crawlerAgain"), Some(vec![2170.0]));
+        assert_eq!(ms("crawlerAgain"), Some(vec![2170.0, 16_030.0]));
+        assert_eq!((tally.took, tally.hurt), (2, 1));
     }
 
     #[test]
-    fn a_zombies_blows_are_compared_with_what_the_formula_expects_over_the_several_it_takes() {
+    fn a_kill_is_judged_by_the_zombies_health_over_what_its_blows_were_expected_to_do() {
         // The formula's blow: the axe's mean roll 1.4, at weapon level 0 (x 0.3) for a first
         // target (/ 0.5), x 1.5 received x 0.15 melee reduction, 0.189, times 2 x distance over
-        // its 1.2 reach: at 0.6 tiles, 1.0.
+        // its 1.2 reach: at 1.2 tiles 0.378, and 1 x 0.189 closer than 0.18 (a factor under 0.3).
         let facts = "\n        [\"CombatManager.getHitDamage\"] = { 0.5, 0.1 },\n\
                      \x20       [\"CombatManager.getRangeDel\"] = { 1, 0.5, 2, 0.3, 1, 1, 0, 1000 },\n\
                      \x20       BASE_WEAPON_DAMAGE_MULTIPLIER = 0.3,\n\
                      \x20       NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER = 1.5,\n\
-                     \x20       GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER = 0.15,\n";
+                     \x20       GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER = 0.15,\n\
+                     \x20       ENDURANCE = { 0.75, 0.5, 0.25, 0.1, 0 },\n";
         let model = BlowModel::read(facts).unwrap();
-        let arms = weapons("    { name = \"Axe\", type = \"2handed\", range = 1.2, minRange = 0.61, minDamage = 0.8, maxDamage = 2, twoHanded = true },\n");
-        assert!((model.blow(&arms["Axe"], 0.6) - 0.189).abs() < 1e-9);
-        // Closer than 0.18 tiles (a reach factor under 0.3) the factor is 1.
-        assert!((model.blow(&arms["Axe"], 0.1) - 0.189).abs() < 1e-9);
+        let arms = weapons(
+            "    { name = \"Axe\", range = 1.2, minRange = 0.61, minDamage = 0.8, maxDamage = 2, categories = { \"axe\" } },\n\
+             \x20   { name = \"BareHands\", range = 1.1, minRange = 0, minDamage = 0.2, maxDamage = 0.4, categories = { \"unarmed\" } },\n",
+        );
+        assert!(!arms.contains_key("BareHands"), "bare hands are no weapon");
         assert!((model.blow(&arms["Axe"], 1.2) - 0.378).abs() < 1e-9);
-        let swing = |t: u64, floor: bool| line(t, "SWING @ Axe false") + &line(t + 10, &format!("PSTATE @ SwipeStatePlayer miss face=1,0 look=1,0 shove=false floor={floor}"));
-        let hit = |t: u64, id: u32, hp: f64, left: f64| {
-            line(t, &format!("ZHIT @ {id} d=0.60 hp={hp:.2}")) + &line(t + 40, &format!("ZSTATE @ {id} ZombieHitReactionState - d=0.60 hp={left:.2} seen=1.0 dot=1.00"))
-        };
+        assert!((model.blow(&arms["Axe"], 0.1) - 0.189).abs() < 1e-9);
+        assert_eq!(fresh(facts).unwrap(), 0.75);
+        let press = |t: u64, what: &str, floor: bool| line(t, &format!("SWING @ {what}")) + &line(t + 10, &format!("PSTATE @ SwipeStatePlayer miss face=1,0 look=1,0 shove=false floor={floor}"));
+        let axe = |t: u64, floor: bool| press(t, "Axe false", floor);
+        let hit = |t: u64, id: u32, hp: f64| line(t, &format!("ZHIT @ {id} d=1.20 hp={hp:.2}"));
+        let alive = |t: u64, id: u32, state: &str, hp: f64| line(t, &format!("ZSTATE @ {id} {state} - d=1.20 hp={hp:.2} seen=1.0 dot=1.00"));
+        let died = |t: u64| line(t, "KILL 1");
         let mut trace = line(900, "ACK @ ok status end=1.000 mods=1.000");
-        // Zombie 5 takes 0.18 and 0.10 of 0.189 each: 0.28 / 0.378 of it.
-        trace += &(swing(1000, false) + &hit(1100, 5, 1.0, 0.82));
-        trace += &(swing(3000, false) + &hit(3100, 5, 0.82, 0.72));
-        // Zombie 6 takes one blow: too few to judge. Zombie 7 is struck aiming at the floor.
-        trace += &(swing(5000, false) + &hit(5100, 6, 1.0, 0.81));
-        trace += &(swing(7000, true) + &hit(7100, 7, 1.0, 0.5) + &swing(9000, true) + &hit(9100, 7, 0.5, 0.1));
-        // Zombie 8 is killed by its blow (no health after it).
-        trace += &(swing(11_000, false) + &line(11_100, "ZHIT @ 8 d=0.60 hp=1.00"));
-        // Zombies 9 and 10 are struck together, twice.
-        trace += &(swing(13_000, false) + &hit(13_100, 9, 1.0, 0.8) + &hit(13_120, 10, 1.0, 0.8));
-        trace += &(swing(15_000, false) + &hit(15_100, 9, 0.8, 0.6) + &hit(15_120, 10, 0.8, 0.6));
-        // Zombie 11 is shoved, zombie 12 struck by a tired survivor (endurance 0.5).
-        trace += &(line(17_000, "SWING @ BareHands true") + &hit(17_100, 11, 1.0, 0.9));
-        trace += &line(17_500, "ACK @ ok status end=0.500 mods=1.000");
-        trace += &(swing(18_000, false) + &hit(18_100, 12, 1.0, 0.8) + &swing(20_000, false) + &hit(20_100, 12, 0.8, 0.6));
-        // Zombie 13 is struck twice as hard as the formula without the survivor's multipliers
-        // says, its 0.15 and 0.15 of the 0.378 they make.
-        trace += &line(21_000, "ACK @ ok status end=1.000 mods=2.000");
-        trace += &(swing(22_000, false) + &hit(22_100, 13, 1.0, 0.85) + &swing(24_000, false) + &hit(24_100, 13, 0.85, 0.7));
-        // Zombie 14 lies on the ground when it is struck.
-        trace += &line(26_000, "ZSTATE @ 14 ZombieOnGroundState - d=0.60 hp=1.00 seen=1.0 dot=1.00");
-        trace += &(swing(26_100, false) + &hit(26_200, 14, 1.0, 0.8) + &swing(28_000, false) + &hit(28_100, 14, 0.8, 0.6));
+        // Zombie 5 takes three blows, 1.134 expected of them, to its health of 1: 1 / 1.134.
+        trace += &(axe(1000, false) + &hit(1100, 5, 1.0) + &alive(1140, 5, "ZombieHitReactionState", 0.7));
+        trace += &(axe(2500, false) + &hit(2600, 5, 0.7) + &alive(2640, 5, "ZombieHitReactionState", 0.3));
+        trace += &(axe(4000, false) + &hit(4100, 5, 0.3) + &died(4800));
+        // Zombie 6 lives; zombie 7 takes a blow aimed at the floor; zombies 9 and 10 are struck
+        // together; zombie 14 lies on the ground; zombie 15 is not seen to die.
+        trace += &(axe(6000, false) + &hit(6100, 6, 1.0) + &alive(6140, 6, "ZombieHitReactionState", 0.5));
+        trace += &(axe(8000, true) + &hit(8100, 7, 1.0) + &died(8500));
+        trace += &(axe(10_000, false) + &hit(10_100, 9, 0.2) + &hit(10_100, 10, 0.2) + &died(10_500) + &died(10_500));
+        trace += &(alive(11_900, 14, "ZombieOnGroundState", 1.0) + &axe(12_000, false) + &hit(12_100, 14, 0.2) + &died(12_500));
+        trace += &(axe(14_000, false) + &hit(14_100, 15, 0.2));
+        // Zombie 11 is shoved, and pushed bare-handed, before one blow kills it: 1 / 0.378.
+        trace += &(press(16_000, "Axe true", false) + &hit(16_100, 11, 1.0) + &alive(16_140, 11, "StaggerBackState", 1.0));
+        trace += &(press(17_500, "BareHands false", false) + &hit(17_600, 11, 1.0) + &alive(17_640, 11, "StaggerBackState", 1.0));
+        trace += &(axe(19_000, false) + &hit(19_100, 11, 1.0) + &died(19_900));
+        // Zombie 12 is killed by a tired survivor (endurance 0.75 is a level of the moodle).
+        trace += &(line(20_500, "ACK @ ok status end=0.750 mods=1.000") + &axe(21_000, false) + &hit(21_100, 12, 1.0) + &died(21_900));
+        // Zombie 13 by a survivor whose own multipliers double its blow: 1 / 0.756.
+        trace += &(line(22_500, "ACK @ ok status end=1.000 mods=2.000") + &axe(23_000, false) + &hit(23_100, 13, 1.0) + &died(23_900));
         let mut out = BTreeMap::new();
-        damages(&events(&trace), &model, &arms, &mut out);
+        damages(&events(&trace), &model, &arms, fresh(facts).unwrap(), &mut out);
         let mut got = out.get("damage").cloned().unwrap_or_default();
         got.sort_by(f64::total_cmp);
-        let want = [0.30 / (2.0 * 0.378), 0.28 / 0.378];
+        let want = [1.0 / 1.134, 1.0 / 0.756, 1.0 / 0.378];
         assert_eq!(got.len(), want.len(), "{got:?}");
         assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}");
     }

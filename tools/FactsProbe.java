@@ -9,6 +9,11 @@
 //                                                or for a rule written with small literals
 //                                                (fconst_1, bipush 75, a double) every numeric
 //                                                constant it loads
+//   moodle <NAME> <t1> <t2> <t3> <t4> <t5>       every moodle's level thresholds
+//                                                (zombie.characters.Moodles.MoodleStat: minimum,
+//                                                lowest, moderate, highest, maximum)
+//   fields <class>.<method> <owner> <name> ...   the constants of an enum-like class a method
+//                                                loads, in order (the body parts a rule names)
 //   fingerprint <class>.<method> <hash> <what>   a hash of the instructions of an engine method
 //                                                (all its overloads) or state class ("*") that a
 //                                                Rules value was read from: opcodes with their
@@ -16,6 +21,7 @@
 //                                                branch targets, but not line numbers or constant
 //                                                pool slots, so recompiling unchanged code keeps it
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.CodeElement;
@@ -44,6 +50,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import zombie.characters.Moodles.MoodleStat;
 import zombie.combat.CombatConfigKey;
 
 public final class FactsProbe {
@@ -60,6 +67,13 @@ public final class FactsProbe {
         { "zombie.CombatManager", "getDamage", "3", "float" },
         { "zombie.CombatManager", "getRangeDel", "3", "all" },
         { "zombie.characters.IsoGameCharacter", "processHitDamage", "5", "float" },
+        { "zombie.characters.IsoPlayer", "calculateCritChance", "1", "all" },
+    };
+
+    // Constants of another class a rule names: class, method, parameter count, the class whose
+    // static fields to list as the method loads them.
+    private static final String[][] FIELDS = {
+        { "zombie.CombatManager", "getDamage", "3", "zombie.characters.BodyDamage.BodyPartType" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
@@ -94,6 +108,7 @@ public final class FactsProbe {
         { "zombie.inventory.types.WeaponType", "getWeaponType", "a weapon's type, which picks its animations (Sense.weaponType, GameFacts)" },
         { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim)" },
         { "zombie.CombatManager", "calculateAttackVars", "MinRange applied at the press (profiles' swingMinReach); a blow aimed at the floor only at a zombie on it the press finds, a stomp only within 0.6 (Rules.engine.stompReach, Sim)" },
+        { "zombie.CombatManager", "calculateHitData", "which part a floor blow hits (head, body or legs by the bone the weapon meets: Sim.floorBlow)" },
         { "zombie.CombatManager", "calcValidTargets", "the target the press finds: in reach and in the look's cone, the weapon's MinAngle divided by 1.5 for a zombie on the floor (Sim)" },
         { "zombie.CombatManager", "getNearestMeleeTargetPosAndDot", "a blow's cone where it lands: from the look, the weapon's MinAngle divided by 1.5 on a zombie on the floor (GameFacts.formulas, Rules.engine.proneCone)" },
         { "zombie.CombatManager", "calculateHitListWeapon", "a standing blow hits only standing zombies, one aimed at the floor only those on it (Sim)" },
@@ -104,6 +119,8 @@ public final class FactsProbe {
         { "zombie.CombatManager", "getRangeDel", "a blow does more the farther it lands: twice its distance over MaxRange (GameFacts.formulas, Rules.rangeDel)" },
         { "zombie.CombatManager", "applyPlayerReceivedDamageModifier", "zombies take NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER of a blow (GameFacts.combat, Rules.damage)" },
         { "zombie.characters.IsoGameCharacter", "processHitDamage", "a blow on one facing away does more; the weapon level's multiplier; a floor blow at least the second-last constant times (GameFacts.formulas, Rules.damage)" },
+        { "zombie.characters.IsoPlayer", "calculateCritChance", "a shove's knock-down odds (GameFacts.formulas, Rules.shoveKnock)" },
+        { "zombie.characters.Moodles.Moodle", "Update", "which moodle level an endurance is (GameFacts.moodles, Rules.enduranceLevel)" },
         { "zombie.characters.IsoGameCharacter", "hitConsequences", "a melee blow is cut to GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER before it takes health (GameFacts.combat, Rules.damage)" },
     };
 
@@ -115,6 +132,17 @@ public final class FactsProbe {
             List<Number> constants = constants(f[0], f[1], Integer.parseInt(f[2]), f[3].equals("all"));
             StringBuilder line = new StringBuilder("formula " + shortName(f[0]) + "." + f[1]);
             for (Number c : constants) line.append(' ').append(c);
+            System.out.println(line);
+        }
+        for (Field f : MoodleStat.class.getDeclaredFields()) {
+            if (f.getType() != MoodleStat.class) continue;
+            MoodleStat m = (MoodleStat) f.get(null);
+            System.out.println("moodle " + f.getName() + " " + m.getMinimumThreshold() + " " + m.getLowestThreshold() + " "
+                    + m.getModerateThreshold() + " " + m.getHighestThreshold() + " " + m.getMaximumThreshold());
+        }
+        for (String[] f : FIELDS) {
+            StringBuilder line = new StringBuilder("fields " + shortName(f[0]) + "." + f[1] + " " + shortName(f[3]));
+            for (String name : fields(f[0], f[1], Integer.parseInt(f[2]), f[3])) line.append(' ').append(name);
             System.out.println(line);
         }
         for (String[] f : FINGERPRINTS) {
@@ -132,6 +160,25 @@ public final class FactsProbe {
             if (in == null) throw new IllegalStateException("no class " + className);
             return ClassFile.of().parse(in.readAllBytes());
         }
+    }
+
+    // The static fields of class `owner` a method loads, in order.
+    private static List<String> fields(String className, String method, int params, String owner) throws Exception {
+        List<String> out = new ArrayList<>();
+        boolean found = false;
+        for (MethodModel m : load(className).methods()) {
+            if (!m.methodName().stringValue().equals(method) || m.methodTypeSymbol().parameterCount() != params) continue;
+            found = true;
+            m.code().ifPresent(code -> {
+                for (CodeElement e : code) {
+                    if (e instanceof FieldInstruction f && f.owner().asInternalName().equals(owner.replace('.', '/'))) {
+                        out.add(f.name().stringValue());
+                    }
+                }
+            });
+        }
+        if (!found) throw new IllegalStateException("no method " + className + "." + method + " with " + params + " parameters");
+        return out;
     }
 
     // The constants a method's bytecode loads, in order: the float literals (ldc), or with `all`

@@ -3,24 +3,25 @@
 -- event cutting in (under half or over twice the median), and the least, median and
 -- greatest kept. Rules takes the doom, normal and happy values from them.
 return {
-    hitReaction = { n = 187, aside = 14, min = 1.628, median = 1.827, max = 3.381 }, -- s from a zombie's reaction to a blow until it comes on again
+    hitReaction = { n = 188, aside = 14, min = 1.628, median = 1.827, max = 3.381 }, -- s from a zombie's reaction to a blow until it comes on again
     shoveStagger = { n = 343, aside = 4, min = 0.634, median = 0.685, max = 0.858 }, -- s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)
     recoil = { n = 127, aside = 7, min = 1.096, median = 1.673, max = 2.941 }, -- s the survivor reels after a bite or a crawler's attack
     bump = { n = 30, aside = 0, min = 0.437, median = 0.465, max = 0.49 }, -- s a bump halts the survivor when it does not end in a fall (until it moves or idles again)
     fall = { n = 42, aside = 0, min = 2.61, median = 2.679, max = 3.166 }, -- s from a bump that ends in a fall until the survivor has got up (moves or idles again)
     turn = { n = 47, aside = 1, min = 2.19, median = 3.384, max = 6.057 }, -- radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it
-    turnIdle = { n = 147, aside = 4, min = 2.566, median = 4.624, max = 6.188 }, -- the same standing idle (a floor strike turns it not at all)
-    idleWait = { n = 59, aside = 0, min = 0, median = 0, max = 0.088 }, -- s from becoming idle, the look off the facing, until the body starts to turn
-    idleWaitAbout = { n = 209, aside = 0, min = 0, median = 0, max = 0.119 }, -- the same when it is off by more than a turn-around's twist (the engine turns about then)
+    turnIdle = { n = 176, aside = 4, min = 2.537, median = 4.614, max = 6.188 }, -- the same standing idle (a floor strike turns it not at all)
+    idleWait = { n = 69, aside = 0, min = 0, median = 0, max = 0.088 }, -- s from becoming idle, the look off the facing, until the body starts to turn
+    idleWaitAbout = { n = 249, aside = 0, min = 0, median = 0, max = 0.119 }, -- the same when it is off by more than a turn-around's twist (the engine turns about then)
     biteLand = { n = 71, aside = 0, min = 0.482, median = 0.598, max = 0.688 }, -- s from a standing zombie's bite starting until the survivor is seen hurt by it
     turnCarry = { n = 51, aside = 0, min = 0.026, median = 0.04, max = 0.432 }, -- s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)
     turnCarryAngle = { n = 51, aside = 0, min = 0, median = 0, max = 0.796 }, -- radians the look got farther off its facing meanwhile
-    damage = { n = 57, aside = 3, min = 0.633, median = 0.992, max = 1.613 }, -- how much of the damage the engine's formula expects of its blows a zombie really takes, over the several blows it takes (a zombie in heavy clothes is set aside)
-    crawlerReact = { n = 37, aside = 0, min = 0.833, median = 0.854, max = 0.906 }, -- s from a crawler's attack starting until the survivor reels from it, whether or not it wounds
-    crawlerReel = { n = 37, aside = 0, min = 1.653, median = 1.692, max = 1.725 }, -- s the survivor reels from a crawler's attack
-    crawlerAgain = { n = 37, aside = 0, min = 1.189, median = 2.194, max = 2.269 }, -- s from a crawler's attack that takes hold starting until it starts its next one
+    damage = { n = 70, aside = 0, min = 0.689, median = 0.975, max = 3.342 }, -- a killed zombie's health over the damage the engine's formula expects of all the blows that killed it (under 1, they were expected to do more than it had)
+    crawlerReact = { n = 38, aside = 0, min = 0.833, median = 0.854, max = 1.687 }, -- s from a crawler's attack starting until the survivor reels from it, whether or not it wounds
+    crawlerReel = { n = 38, aside = 0, min = 1.653, median = 1.692, max = 1.725 }, -- s the survivor reels from a crawler's attack
+    crawlerAgain = { n = 38, aside = 0, min = 1.189, median = 2.194, max = 2.269 }, -- s from a crawler's attack that takes hold starting until it starts its next one
     guard = { swing = { landed = 5, hurt = 0 }, shove = { landed = 5, hurt = 0 }, turned = { landed = 2, hurt = 1 }, side = { landed = 1, hurt = 0 }, open = { landed = 24, hurt = 18 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
+    crawlerWound = { took = 38, hurt = 8 }, -- a crawler's attacks that put the survivor into its reaction, and those of them that also hurt it
     build = "42.22.2 3d39148846",
-    runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m2", "m3", "m4", "m5", "m6", "m8", "m9", "r10", "r9" },
+    runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m2", "m20", "m21", "m3", "m4", "m5", "m6", "m8", "m9", "r10", "r9" },
     starved = { "m7" },
 }

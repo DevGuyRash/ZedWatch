@@ -356,9 +356,43 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
         }
         writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "))?;
     }
+    out.push_str("    },\n    moodles = {\n");
+    // Every moodle's level thresholds, from the first level to the last.
+    let mut moodles = 0;
+    for line in probe.lines() {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("moodle") {
+            continue;
+        }
+        let name = f.next().with_context(|| format!("unreadable probe line: {line}"))?;
+        let values: Vec<f64> = f.map(|v| v.parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("unreadable probe line: {line}"))?;
+        writeln!(out, "        {name} = {{ {} }},", values.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "))?;
+        moodles += 1;
+    }
+    if moodles == 0 {
+        bail!("the facts probe listed no moodles");
+    }
+    out.push_str("    },\n    fields = {\n");
+    // The constants of another class an engine rule names, in the order it loads them.
+    for line in probe.lines() {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("fields") {
+            continue;
+        }
+        let (Some(name), Some(_owner)) = (f.next(), f.next()) else { bail!("unreadable probe line: {line}") };
+        let values: Vec<&str> = f.collect();
+        let expected = FIELD_SHAPES.iter().find(|(n, _)| *n == name).map(|(_, k)| *k);
+        if expected != Some(values.len()) {
+            bail!("{name} now names {} constants (Rules expects {expected:?}): re-read it and update what reads it before regenerating", values.len());
+        }
+        writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| format!("\"{v}\"")).collect::<Vec<_>>().join(", "))?;
+    }
     out.push_str("    },\n}\n");
     Ok(out)
 }
+
+/// The engine rules that name constants of another class, and how many each loads.
+const FIELD_SHAPES: &[(&str, usize)] = &[("CombatManager.getDamage", 4)];
 
 /// The engine formulas Rules mirrors and how many constants each loads: the float ones, or for
 /// a rule written with small literals (testDotSideEnum, triggerPlayerReaction) every numeric one.
@@ -373,6 +407,7 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("CombatManager.getDamage", 6),
     ("CombatManager.getRangeDel", 8),
     ("IsoGameCharacter.processHitDamage", 10),
+    ("IsoPlayer.calculateCritChance", 39),
 ];
 
 /// A melee weapon's script values the decision code reads from the item in game.
