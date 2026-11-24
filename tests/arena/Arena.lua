@@ -264,7 +264,15 @@ function Arena.run(sc)
     local lastBites = 0
 
     -- Brain's actions in the world: entries carry the world's zombie index as their id.
+    -- As the game's controller does (Fight.execute): a step under way is finished rather than
+    -- replaced by another every think step; any other action takes over at once.
+    local stepUntil = -math.huge
     local function apply(a, why)
+        if a.kind == "move" and not a.trigger and w.t < stepUntil and w.me.moving then
+            if trace then say("act", "move", "(continuing)") end
+            return
+        end
+        if a.kind == "move" then stepUntil = w.t + (a.dur or 0.6) end
         if trace then
             local z = a.entry and w.zs[a.entry.id]
             say("act", a.kind, z and string.format("z%d d=%.2f", z.i, Sim.dist(z.x, z.y, w.me.x, w.me.y)) or "",
