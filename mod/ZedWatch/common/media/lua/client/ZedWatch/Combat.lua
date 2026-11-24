@@ -119,7 +119,7 @@ end
 -- Expected shoves before one knocks a zombie over (the game's roll, Rules.shoveKnock).
 function Combat.shovesToDrop(me)
     if not me or not me.strength then return Combat.SHOVES_TO_DROP end
-    local chance = Rules.shoveKnock({ strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad })
+    local chance = Rules.shoveKnock({ strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad, panic = me.panic })
     return 1 / math.max(chance, 0.05)
 end
 

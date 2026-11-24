@@ -208,7 +208,7 @@ function Brain.state(me, entries, prof, opts)
         },
         zeds = zeds,
         prof = sp,
-        shoveKnock = Rules.shoveKnock(c and c or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad }),
+        shoveKnock = Rules.shoveKnock(c and c or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance), heavy = me.heavyLoad, panic = me.panic }),
         horizon = H,
     }
     return state, refs
@@ -329,9 +329,10 @@ end
 -- is not reeling: a blow at it is aimed at the floor only as the press finds it there, in reach
 -- and inside the look's cone, the look come round to it (Sim.strikeLands); no other zombie
 -- may be able to bite before the strike is over and answered (Brain.clearFor: a floor strike
--- guards nothing); and the blow must land before the crawler's own attack puts the survivor
--- into its hit reaction (a strike cut short lands nothing). nil, "plan" when the moment is the
--- planner's.
+-- guards nothing); the blow must land before the crawler's own attack puts the survivor into
+-- its hit reaction (a strike cut short lands nothing), and be expected to kill it under the rules
+-- (one that does not leaves the survivor under its attack: the planner may step away instead).
+-- nil, "plan" when the moment is the planner's.
 local function floorAction(w, planned)
     local R, prof, me = w.R, w.prof, w.me
     local n, nd
@@ -344,6 +345,7 @@ local function floorAction(w, planned)
     local tm = Sim.timed(prof, R)
     local lands = (R.latency or 0) + (R.jitter or 0) + (prof.unarmed and R.stompHit or tm.floorHitAt)
     if Sim.eta(w, n, me.x, me.y) < lands then return nil, "plan" end
+    if Sim.floorBlow(w, n, nd) < n.health then return nil, "plan" end
     if not Sim.strikeLands(w, n, kind, true) then return nil, "plan" end
     if not Brain.clearFor(w, n, prof.unarmed and "stomp" or "floor") then return nil, "plan" end
     return { kind = kind, target = n.i }

@@ -211,42 +211,59 @@ function Sense.damageRules()
     end)
     if not ok or type(base) ~= "number" or type(increment) ~= "number" or type(received) ~= "number" or type(reduction) ~= "number"
         or type(oneHanded) ~= "number" then
+        Sense.unread.combatConfig = true
         return Rules.doom
     end
+    Sense.unread.combatConfig = nil
     return setmetatable({ damageBase = base, damageLevel = increment, zombiesReceive = received, meleeReduction = reduction,
         oneHanded = oneHanded }, { __index = Rules.doom })
+end
+
+-- Live reads the engine did not answer, by name: what they would change then counts for nothing,
+-- and the lab's status line names them.
+Sense.unread = {}
+
+-- What the engine answers to `read`, or `default` if it does not answer with a number.
+local function answer(name, default, read)
+    local ok, value = pcall(read)
+    if ok and type(value) == "number" then
+        Sense.unread[name] = nil
+        return value
+    end
+    Sense.unread[name] = true
+    return default
 end
 
 -- The engine's damage multipliers for this survivor and weapon (CombatManager.getDamage
 -- multiplies the roll by both), 1 when the engine does not answer.
 function Sense.damageMods(player, item)
-    local okW, weapon = pcall(function() return item:getDamageMod(player) end)
-    local okH, hitting = pcall(function() return player:getHittingMod() end)
-    return ((okW and type(weapon) == "number") and weapon or 1) * ((okH and type(hitting) == "number") and hitting or 1)
+    return answer("damageMod", 1, function() return item:getDamageMod(player) end)
+        * answer("hittingMod", 1, function() return player:getHittingMod() end)
 end
 
--- The body parts getDamage sums the pain of, as it counts them (a blow's hand, arm and
--- shoulder on either side).
-local ARM_PARTS = { "Hand_L", "Hand_R", "ForeArm_L", "ForeArm_R", "UpperArm_L", "UpperArm_R" }
+-- The body parts getDamage sums the pain of, as it counts them: from the first it names to the
+-- second, in the engine's order (GameFacts.fields).
+local PAINED = Rules.facts.fields["CombatManager.getDamage"]
 
--- The pain in the survivor's arms and hands (getDamage divides a blow by a tenth of it over
--- ten: Rules.painDivide), 0 where the game does not tell.
+-- The pain in the survivor's arms and hands (getDamage divides a blow by it: Rules.painDivide),
+-- 0 where the game does not tell.
 function Sense.armPain(player)
-    local ok, sum = pcall(function()
-        local body, total = player:getBodyDamage(), 0
-        for _, name in ipairs(ARM_PARTS) do total = total + body:getBodyPart(BodyPartType[name]):getPain() end
+    return answer("armPain", 0, function()
+        local parts, total = player:getBodyDamage():getBodyParts(), 0
+        for i = BodyPartType.ToIndex(BodyPartType[PAINED[1]]), BodyPartType.ToIndex(BodyPartType[PAINED[2]]) do
+            total = total + parts:get(i):getPain()
+        end
         return total
     end)
-    return (ok and type(sum) == "number") and sum or 0
 end
 
 -- What changes a blow for this survivor besides its weapon's and strength's multipliers and
 -- its endurance (Rules.damage's `mods`): `c` is Sense.character's table for the same weapon.
 function Sense.blowMods(player, item, c)
-    local okT, trait = pcall(function() return player:getCharacterTraits():getTraitDamageDealtReductionModifier() end)
     return {
         roll = Sense.damageMods(player, item), pain = Rules.painDivide(Sense.armPain(player)),
-        trait = (okT and type(trait) == "number") and trait or 1, oneHanded = c.oneHandedTwoHander or nil,
+        trait = answer("trait", 1, function() return player:getCharacterTraits():getTraitDamageDealtReductionModifier() end),
+        oneHanded = c.oneHandedTwoHander or nil,
         panic = c.panic, stress = c.stress, tired = c.tired,
     }
 end
@@ -371,6 +388,7 @@ function Sense.snapshot(player, ctl)
         -- player's "auto prone attack" option; a client mod cannot press the manual key.
         canStomp = getCore():isOptionAutoProneAtk(),
         heavyLoad = player:getMoodles():getMoodleLevel(MoodleType.HEAVY_LOAD),
+        panic = player:getMoodles():getMoodleLevel(MoodleType.PANIC),
         strength = player:getPerkLevel(Perks.Strength),
         sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,

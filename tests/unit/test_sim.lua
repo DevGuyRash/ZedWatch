@@ -519,27 +519,79 @@ T.case("running into a standing zombie bumps the survivor", function()
 end)
 
 T.case("a crawler's attack puts the survivor into a hit reaction whether or not it wounds, and it comes again", function()
-    -- A crawler 0.9 tiles off (in reach, 1.3) attacks at once (its start is at t 0) and, with
-    -- no guard that can void a crawler's, puts the survivor into a hit reaction R.crawlerReact
-    -- in, for R.crawlerReel, and wounds R.crawlerLand in (within the 1.3 tiles of where the
-    -- survivor is, which the reaction does not let move); R.crawlerAgain after its start it
-    -- attacks again, and reels and wounds the same again. In a 5-second horizon that is two
-    -- attacks, both reeling and both wounding.
-    local far = Sim.play(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), { { kind = "wait", dur = 5 } },
-        { rules = N, horizon = 5 })
-    T.eq(far.reels, 2, "reels")
-    T.eq(far.bites, 2, "wounds")
-    T.near(far.firstBite, N.crawlerLand, 1e-6, "the first wound")
+    -- A crawler 0.9 tiles off (in reach, 1.3) attacks at once (its start is at t 0) and puts the
+    -- survivor into a hit reaction R.crawlerReact in, for R.crawlerReel, wounding it as that
+    -- starts at the share of attacks that wound (here every one); R.crawlerAgain after its start
+    -- it attacks again, and reels and wounds the survivor the same. In a 5-second horizon that
+    -- is two attacks, both reeling and both wounding (the third attack starts at 2 x R.crawlerAgain,
+    -- after 5 s where R.crawlerAgain is over 2.5 and not before 4.4 for the median's 2.2).
+    local W = Rules.with("normal", { crawlerWound = 1, crawlerAgain = 2.2, crawlerReact = 0.85, crawlerReel = 1.7 })
+    local none = Rules.with("normal", { crawlerWound = 0, crawlerAgain = 2.2, crawlerReact = 0.85, crawlerReel = 1.7 })
+    local function play(rules, x)
+        return Sim.play(state({ zed(x or 0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), { { kind = "wait", dur = 5 } },
+            { rules = rules, horizon = 5 })
+    end
+    local hit = play(W)
+    T.eq(hit.reels, 2, "reels")
+    T.eq(hit.bites, 2, "wounds")
+    T.near(hit.firstBite, 0.85, 1e-6, "the first wound, with the reaction")
+    local clean = play(none)
+    T.eq(clean.reels, 2, "it reels all the same when none wound")
+    T.eq(clean.bites, 0, "no wound")
+    -- Under doom every attack that takes hold wounds.
+    local doom = Sim.play(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), { { kind = "wait", dur = 5 } },
+        { rules = D, horizon = 5 })
+    T.eq(doom.bites, doom.reels, "doom: every attack that takes hold wounds")
+    T.truthy(doom.reels >= 2, "doom: it attacks again")
     -- One attack in (the second not started): stepping until the reaction, the survivor cannot
     -- act until it is over, R.crawlerReel after R.crawlerReact.
-    local w = Sim.world(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), N, { horizon = 5 })
+    local w = Sim.world(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), none, { horizon = 5 })
     while w.out.reels == 0 do Sim.step(w) end
-    T.near(w.me.free, N.crawlerReact + N.crawlerReel, 1e-6, "free after the reaction")
+    T.near(w.me.free, 0.85 + 1.7, 1e-6, "free after the reaction")
     -- A crawler that cannot reach the survivor (1.5 tiles off, noticing only later) attacks no one.
-    local none = Sim.play(state({ zed(1.5, 0, { crawling = true, speed = 0.35, noticeIn = 20 }) }), { { kind = "wait", dur = 3 } },
-        { rules = N, horizon = 3 })
-    T.eq(none.reels, 0, "no reel out of reach")
-    T.eq(none.bites, 0, "no wound out of reach")
+    local far = Sim.play(state({ zed(1.5, 0, { crawling = true, speed = 0.35, noticeIn = 20 }) }), { { kind = "wait", dur = 3 } },
+        { rules = W, horizon = 3 })
+    T.eq(far.reels, 0, "no reel out of reach")
+    T.eq(far.bites, 0, "no wound out of reach")
+end)
+
+T.case("no guard is counted on against a crawler's attack", function()
+    -- A crawler 0.9 tiles off, 30 degrees off the facing (dot 0.866, well over the guard's),
+    -- attacks at t 0 and takes hold at 0.8 s (pinned). The survivor swings at a standing zombie
+    -- 1.1 tiles ahead, which is struck 0.316 s after the engine answers (at 0.04 s) and reels
+    -- for over a second: the swing guards the front until 0.95 s, so the guard is up at 0.8 s,
+    -- and would void a standing zombie's bite then. The engine's own check for a guarded attack
+    -- comes after the reactions traced, so here the crawler's attack takes hold and wounds all
+    -- the same. (No reflex: the survivor presses the one swing and waits.)
+    local W = Rules.with("normal", { crawlerWound = 1, crawlerAgain = 2.2, crawlerReact = 0.8, crawlerReel = 1.7 })
+    local a = math.rad(30)
+    local out = Sim.play(state({ zed(1.1, 0, { health = 100, noticeIn = 20 }),
+            zed(0.9 * math.cos(a), 0.9 * math.sin(a), { crawling = true, speed = 0.35, seen = 2 }) }),
+        { { kind = "swing", target = 1 }, { kind = "wait", dur = 2 } }, { rules = W, horizon = 1.5 })
+    T.eq(out.reels, 1, "it takes hold during the swing")
+    T.eq(out.bites, 1, "and wounds")
+    -- The same scene without the wound: the reaction comes all the same.
+    local none = Rules.with("normal", { crawlerWound = 0, crawlerAgain = 2.2, crawlerReact = 0.8, crawlerReel = 1.7 })
+    local quiet = Sim.play(state({ zed(1.1, 0, { health = 100, noticeIn = 20 }),
+            zed(0.9 * math.cos(a), 0.9 * math.sin(a), { crawling = true, speed = 0.35, seen = 2 }) }),
+        { { kind = "swing", target = 1 }, { kind = "wait", dur = 2 } }, { rules = none, horizon = 1.5 })
+    T.eq(quiet.reels, 1, "reeling without a wound")
+    T.eq(quiet.bites, 0, "no wound")
+end)
+
+T.case("a floor blow on a crawler does the formula's own damage, on a zombie lying down the share a kill takes", function()
+    -- The axe's blow at 0.8 tiles of its 1.2 reach does 0.35 x 0.8 / 1.2 (Rules.rangeDel over the
+    -- profile's own MaxRange), times the floor bonus. A crawler faces the survivor, its head to
+    -- the blow, so the share of the formula a kill takes (N.damage, measured on standing zombies)
+    -- is not taken off it; a zombie lying on the ground keeps it. Bare hands stomp.
+    local w = Sim.world(state({ zed(0.8, 0, { crawling = true }), zed(3, 0, { noticeIn = 20 }) }), N, { horizon = 1 })
+    local crawler = w.zs[1]
+    T.near(Sim.floorBlow(w, crawler, 0.8), 0.35 * (0.8 / 1.2) * N.floorBonus, 1e-9, "a crawler")
+    local lying = { crawling = false, down = 1 }
+    T.near(Sim.floorBlow(w, lying, 0.8), 0.35 * N.damage * (0.8 / 1.2) * N.floorBonus, 1e-9, "a zombie lying down")
+    local hands = { unarmed = true, range = 1.1, minRange = 0, swing = 0.83, damage = 0, hits = 1, angle = 0.5, endurance = 0.006 }
+    local bare = Sim.world(state({ zed(0.8, 0, { crawling = true }) }, nil, hands), N, { horizon = 1 })
+    T.eq(Sim.floorBlow(bare, bare.zs[1], 0.5), N.stompDamage, "a stomp")
 end)
 
 T.case("a crawler closed in on is killed on the floor before its bite lands", function()
@@ -639,20 +691,27 @@ T.case("a zombie that stops to find its way round is not swung at until it comes
 end)
 
 T.case("a blow too late to stop a bite does not stop it, even one that kills", function()
-    -- A crawler 0.9 tiles away (its bite reaches 1.3), and a floor blow from the axe: answered at
-    -- 0.04 s, it lands 0.316 s later, at 0.356 s, and kills (0.35 x 5 x 0.9 / 1.2 of N.damage). A
-    -- blow stops a bite only landing 0.08 s before it. A crawler's wound lands N.crawlerLand
-    -- into its attack: at 0.0833 s for an attack 1.5833 s under way, before the blow, so the
-    -- bite lands and then the crawler dies (a floor strike guards nothing). An attack 1.0 s
-    -- under way lands at N.crawlerLand - 1.0 = 0.667 s: the blow stops it.
-    local function attacking(at)
-        return zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2, biteAt = at, outcome = "success" })
+    -- A standing zombie 0.65 tiles away (a bite's 0.72), almost dead (health 0.1), and the axe:
+    -- answered at 0.04 s, its blow lands 0.316 s later, at 0.356 s, and kills (0.35 x N.damage x
+    -- 0.65 / 1.2, more than its 0.1). No guard here (guardDot 2, which no look reaches). A blow
+    -- stops a bite only landing 0.08 s before it: one 0.15 s under way lands at 0.3628 s, so
+    -- the bite lands and then the zombie dies; one just starting would land at 0.5128 s, and
+    -- the blow stops it.
+    local R = Rules.with("normal", { guardDot = 2 })
+    local function biting(at)
+        return zed(0.65, 0, { health = 0.1, seen = 2, biteAt = at, outcome = "start" })
     end
-    local late = Sim.play(state({ attacking(N.crawlerLand - 1 / 12) }), { { kind = "swing", target = 1 } }, { rules = N })
+    local late = Sim.play(state({ biting(0.15) }), { { kind = "swing", target = 1 } }, { rules = R })
     T.eq(late.kills, 1, "killed")
     T.eq(late.bites, 1, "but its bite landed first")
-    T.near(late.firstBite, 1 / 12, 1e-6, "when")
-    local early = Sim.play(state({ attacking(1.0) }), { { kind = "swing", target = 1 } }, { rules = N })
+    T.near(late.firstBite, LAND - 0.15, 1e-6, "when")
+    local early = Sim.play(state({ biting(0) }), { { kind = "swing", target = 1 } }, { rules = R })
     T.eq(early.kills, 1, "killed in time")
     T.eq(early.bites, 0, "no bite")
+    -- A crawler's attack that takes hold before the blow cuts the strike short: it lands nothing.
+    local W = Rules.with("normal", { crawlerWound = 0, crawlerAgain = 2.2, crawlerReact = 0.85, crawlerReel = 1.7 })
+    local cut = Sim.play(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2, biteAt = 0.85 - 1 / 12, outcome = "start" }) }),
+        { { kind = "swing", target = 1 } }, { rules = W })
+    T.eq(cut.reels, 1, "reeling")
+    T.eq(cut.damage, 0, "the strike was cut short")
 end)

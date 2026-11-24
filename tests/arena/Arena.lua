@@ -325,7 +325,7 @@ function Arena.run(sc)
             local s = Threat.assess(snap, model, memory)
             local lx, ly = Sim.lookAt(w, w.t)
             local me = { x = mx, y = my, z = 0, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly, endurance = endurance,
-                strength = char.strength, heavyLoad = char.heavy, canStomp = true }
+                strength = char.strength, heavyLoad = char.heavy, panic = char.panic, canStomp = true }
             local view = {
                 me = me, summary = s, prof = weapon, character = char, level = level,
                 cornered = (s.coverage or 0) > 0.75 or trappedT > w.t - 2, fighting = tactic == "fight",

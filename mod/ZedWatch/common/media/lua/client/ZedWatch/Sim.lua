@@ -88,7 +88,7 @@ end
 -- When zombie z's attack, from its start, does what (the engine's clocks, a crawler's its own:
 -- Rules): its outcome is decided, its bite lands, and it is over (after a hit, or a miss).
 local function schedule(R, z)
-    if z.crawling then return R.crawlerReact, R.crawlerLand, R.crawlerAgain, R.crawlerAgain end
+    if z.crawling then return R.crawlerReact, R.crawlerReact, R.crawlerAgain, R.crawlerAgain end
     return R.biteDecide, R.biteLand, R.biteDone, R.biteFailDone
 end
 
@@ -551,6 +551,19 @@ local function blowDamage(w, d, k)
     return prof.damage * R.damage * Rules.rangeDel(d, maxRange) / Rules.rangeDel(at, maxRange) / (k or 1)
 end
 
+-- The damage a floor blow (bare-handed, a stomp) does zombie z, `d` tiles off. A crawler's
+-- head is toward the survivor, whom it faces, and a head hit does three times the damage: the
+-- share of the formula a kill takes (Rules.damage, measured on standing zombies, where no blow
+-- hits the head by aim) is not taken off it. In the lab's traces a blow on it did at least what
+-- the formula says of it: all 18 crowbar blows killed a crawler, and 6 of 8 axe blows (the other
+-- two were a leg hit, a twentieth of the damage, and one of 1.01 times the formula's).
+function Sim.floorBlow(w, z, d)
+    if w.prof.unarmed then return w.R.stompDamage end
+    local dmg = blowDamage(w, d, 1)
+    if z.crawling then dmg = dmg / w.R.damage end
+    return dmg * math.max(w.R.floorBonus, w.prof.critMultiplier or 0)
+end
+
 local function hit(w, z, dmg, standingHit, at)
     if z.dead then return end
     local out = w.out
@@ -618,8 +631,7 @@ local function resolve(w, p)
             local dz = distAt(w, z, d0, p.t)
             if not z.dead and (z.down > 0 or z.crawling) and dz <= Sim.floorReach(prof, R)
                 and (d0 < 1e-6 or (dx * lx + dy * ly) / d0 >= Sim.cone(R, prof, "swing", true) - 1e-9) then
-                -- The more of the floor bonus and the weapon's own critical multiplier.
-                hit(w, z, blowDamage(w, dz, 1) * math.max(R.floorBonus, prof.critMultiplier or 0), false, p.t)
+                hit(w, z, Sim.floorBlow(w, z, dz), false, p.t)
             end
             return
         end
@@ -745,10 +757,6 @@ local function attackers(w)
     return n
 end
 
--- A bite under way runs on the engine's schedule, whatever else happens to the zombie
--- meanwhile (a blow too late to stop it, a knock-down): its outcome is decided at the end of
--- the start clip, it lands part way into the success clip unless the guard voids it, and the
--- clip runs out.
 -- The survivor, put into a hit reaction at `at`, cannot act for `s` (a floor strike is cut short).
 local function reels(w, at, s)
     local me = w.me
@@ -759,6 +767,13 @@ local function reels(w, at, s)
     me.till, me.guard, me.shoving, me.idleFrom = me.free, 0, false, me.free
 end
 
+-- A bite under way runs on the engine's schedule, whatever else happens to the zombie
+-- meanwhile (a blow too late to stop it, a knock-down): its outcome is decided at the end of
+-- the start clip, it lands part way into the success clip unless the guard voids it, and the
+-- clip runs out. A crawler's attack takes hold at once, as the survivor's reaction to it shows,
+-- and no guard is counted on against it: the engine skips a guarded attack when it checks for
+-- the hit (AttackState.animEvent), but the reactions traced come before that check, and none of
+-- the attacks traced met a guard.
 function biteStep(w, z, t, t1)
     local R, me, out = w.R, w.me, w.out
     local reach = z.crawling and R.crawlerReach or R.biteReach
@@ -767,8 +782,8 @@ function biteStep(w, z, t, t1)
     if not z.outcome and decide < t1 then
         local mx, my = meAt(w, math.max(decide, t), t1)
         z.outcome = dist(z.x, z.y, mx, my) <= reach and "success" or "fail"
-        -- A crawler's attack that comes off puts the survivor into a hit reaction as it
-        -- starts, wound or not, and no guard voids that (the wound follows it, below).
+        -- A crawler's attack that comes off puts the survivor into a hit reaction as it takes
+        -- hold, wound or not.
         if z.crawling and z.outcome == "success" then
             out.reels = out.reels + 1
             reels(w, decide, R.crawlerReel)
@@ -781,7 +796,7 @@ function biteStep(w, z, t, t1)
         -- than the one it decided from), and does nothing the guard covers.
         local mx, my = meAt(w, math.max(land, t), t1)
         local inReach = dist(z.x, z.y, mx, my) <= (z.crawling and R.crawlerLandReach or R.landReach)
-        if inReach and not guarded(w, z, land) then
+        if inReach and (z.crawling and chance(w, R.crawlerWound) or not z.crawling and not guarded(w, z, land)) then
             out.bites = out.bites + 1
             if not out.firstBite then out.firstBite = math.max(0, land) end
             if attackers(w) >= R.dragDown then out.dead = true end

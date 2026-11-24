@@ -31,8 +31,11 @@ S[#S + 1] = { name = "crawler-underfoot", about = "A crawler at the survivor's f
     seed = 14, duration = 25, weapon = "axe", character = "average",
     zeds = { { x = 1.4, y = 0.4, kind = "crawler" }, { x = -6, y = 1, kind = "shambler" } } }
 S[#S + 1] = { name = "crawler-stunlock", about = "A crawler at hand attacking again and again (run m4's stun-lock) as a shambler comes; an axe",
-    profile = "normal", jitter = 0.02, seed = 26, duration = 25, weapon = "axe", character = "average", kills = 1,
+    seed = 26, duration = 25, weapon = "axe", character = "average",
     zeds = { { x = 0.7, y = 0, kind = "crawler" }, { x = -6, y = 1, kind = "shambler" } } }
+S[#S + 1] = { name = "crawler-pair", about = "Two crawlers from two sides at about four tiles, as the lab's fight-crawlers, one of which must be killed; a crowbar",
+    seed = 27, duration = 40, weapon = "crowbar", character = "average", kills = 1,
+    zeds = { { x = 4, y = 2, kind = "crawler" }, { x = -4, y = 3, kind = "crawler" } } }
 S[#S + 1] = { name = "fast-ring", about = "Six fast shamblers closing in a ring at 7 tiles; an axe",
     seed = 15, duration = 30, weapon = "axe", character = "average",
     zeds = ring(6, 7, "fast") }
@@ -91,6 +94,9 @@ S[#S + 1] = { name = "unaware-shambler", about = "A shambler two tiles behind th
 S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler and an axe", profile = "normal", jitter = 0.02,
     seed = 31, duration = 25, weapon = "axe", character = "average",
     zeds = { { x = 6, y = 1, kind = "shambler" } } }
+S[#S + 1] = { name = "normal-crawler-stunlock", about = "Normal luck: a crawler at hand attacking again and again as a shambler comes, one of which must be killed; an axe",
+    profile = "normal", jitter = 0.02, seed = 26, duration = 25, weapon = "axe", character = "average", kills = 1,
+    zeds = { { x = 0.7, y = 0, kind = "crawler" }, { x = -6, y = 1, kind = "shambler" } } }
 S[#S + 1] = { name = "happy-veteran-pair", about = "Good luck: a veteran with an axe and two shamblers", profile = "happy", jitter = 0,
     seed = 32, duration = 30, weapon = "axe", character = "veteran",
     zeds = { { x = 5, y = 1, kind = "shambler" }, { x = -6, y = 2, kind = "shambler" } } }

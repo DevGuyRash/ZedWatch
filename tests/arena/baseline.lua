@@ -8,14 +8,15 @@
 -- pace standing idle and in floor strikes, blows judged where a zombie stops to bite and
 -- reeling timed from the blow, every blow's cone taken from where the survivor looks, a body
 -- turning about carrying on its turn first, a blow's damage as the engine makes it, and
--- crawlers attacking on their own clock).
+-- crawlers attacking on their own clock, and a floor blow on a crawler doing what the
+-- formula says).
 return {
     rounds = 10,
     survived = {
         ["sprinter-behind"] = 9, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
-        ["crawler-stunlock"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
-        ["sprinter-pair"] = 10, ["window-breach"] = 8, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["crawler-stunlock"] = 10, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
+        ["sprinter-pair"] = 10, ["window-breach"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 9, ["unaware-shambler"] = 10,
-        ["normal-lone-shambler"] = 10, ["happy-veteran-pair"] = 10,
+        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["happy-veteran-pair"] = 10,
     },
 }

@@ -28,11 +28,11 @@ Rules.facts = Facts
 
 -- A standing zombie's bite, from its attack animations (GameFacts.bites): the start clip
 -- decides the outcome at its end (measured 332 ms), the bite lands at the success clip's
--- collision check, and each clip plays at its node's speed. A crawler attacks on its own clock
--- (GameFacts.bites.crawler, played at 0.4 speed): the survivor reels crawlerReact after the
--- attack starts and for crawlerReel (the success node sets its hit reaction, wound or not,
--- measured in game: Rules.MEASURED), the wound lands half way into the success clip, as its
--- clips say, and the crawler is at it again crawlerAgain after the attack began.
+-- collision check, and each clip plays at its node's speed. A crawler attacks on its own clock,
+-- as the lab's traces show it (Rules.MEASURED): an attack in reach puts the survivor into a hit
+-- reaction crawlerReact after it starts, for crawlerReel, and sometimes wounds it with that
+-- (crawlerWound: Measured has how many of the traced attacks did, always as the reaction
+-- starts); the crawler attacks again crawlerAgain after the attack began.
 local bite = Facts.bites.standing
 local function played(node) return node.clip / node.speed end
 
@@ -92,6 +92,15 @@ local rangeDel = Facts.formulas["CombatManager.getRangeDel"]
 local processHit = Facts.formulas["IsoGameCharacter.processHitDamage"]
 local rawDamage = Facts.formulas["CombatManager.getDamage"]
 
+-- A shove's knock-down odds (the critical chance of one: IsoPlayer.calculateCritChance's
+-- constants): the first (35) percent, less the ninth (5) per endurance and the tenth (5) per
+-- heavy-load moodle level and the eleventh (1.3) per panic level, plus the twelfth (2) per
+-- Strength level, whole percents.
+local shoveOdds = Facts.formulas["IsoPlayer.calculateCritChance"]
+
+-- A crawler's attack clips (GameFacts.bites).
+local crawl = Facts.bites.crawler
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
@@ -102,7 +111,6 @@ Rules.engine = {
     biteDone = played(bite.start) + played(bite.success),              -- a bite that got through is over
     biteFailDone = played(bite.start) + played(bite.fail),             -- one that missed is over
     seenToBite = bite.seen,  -- the start node needs the target seen this long (targetSeenTime)
-    crawlerLand = played(Facts.bites.crawler.start) + Facts.bites.crawler.success.hit * played(Facts.bites.crawler.success), -- a crawler's wound lands
     -- The guards (AttackState: the AttackCollisionCheck event and triggerPlayerReaction): a
     -- bite landing from the front of where the survivor looks does nothing while a strike not
     -- aimed at the floor is under way. A weapon's guards from its press, when the attack type
@@ -211,10 +219,6 @@ Rules.profiles = {
         knockdown = 0,           -- share of the game's knock-down chance that comes true
         multiHit = false,        -- plans count on a swing's second and third targets being hit
         damage = 0.85,           -- of the expected damage a blow does
-        crawlerReact = 0.8,      -- s from a crawler's attack starting until it puts the survivor into a
-                                 -- hit reaction (measured: Rules.MEASURED) ...
-        crawlerReel = 2.0,       -- ... s the survivor then cannot act ...
-        crawlerAgain = 1.5,      -- ... and s from the attack's start until the crawler attacks again
         bumpFall = 1,            -- share of bumps that end in a fall
         bumpReach = 0.65,        -- tiles: moving this close into a standing zombie bumps us
         fallTime = 1.6,          -- s down after a fall (measured: Rules.MEASURED)
@@ -236,7 +240,7 @@ Rules.profiles = {
         latency = 0.02, jitter = 0.02,
         knockdown = 1, multiHit = true, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
         recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
-        shoveReach = 1.0, swingMinReach = 0.4, crawlerReact = 0.85, crawlerReel = 1.7, crawlerAgain = 2.2,
+        shoveReach = 1.0, swingMinReach = 0.4,
     },
     happy = {
         lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
@@ -244,7 +248,7 @@ Rules.profiles = {
         latency = 0, jitter = 0,
         knockdown = 1, multiHit = true, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
         recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
-        shoveReach = 1.1, swingMinReach = 0.3, crawlerReact = 0.9, crawlerReel = 1.6, crawlerAgain = 2.5,
+        shoveReach = 1.1, swingMinReach = 0.3,
     },
 }
 
@@ -268,7 +272,7 @@ Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse,
     turnCarryAngle = { "turnCarryAngle", "longer" }, -- ... and farther
     biteLate = { "biteLand", "longer", Rules.engine.biteLand }, -- a bite lands later than its clips say
     damage = { "damage", "less" },                -- a blow does a zombie less of what the formula expects
-    crawlerReact = { "crawlerReact", "shorter" },  -- a crawler's attack puts the survivor into its reaction sooner ...
+    crawlerReact = { "crawlerReact", "shorter" },  -- a crawler's attack takes hold sooner ...
     crawlerReel = { "crawlerReel", "longer" },     -- ... for longer ...
     crawlerAgain = { "crawlerAgain", "shorter" },  -- ... and it attacks again sooner
 }
@@ -283,6 +287,22 @@ for name, how in pairs(Rules.MEASURED) do
     end
 end
 Rules.measured = Measured
+
+-- With too few readings of a crawler's attacks, its clips stand in: the survivor reels as the
+-- success clip starts, for as long as from a bite, and the crawler attacks again once the clips
+-- are over.
+for _, p in pairs(Rules.profiles) do
+    p.crawlerReact = p.crawlerReact or played(crawl.start)
+    p.crawlerReel = p.crawlerReel or p.recoil
+    p.crawlerAgain = p.crawlerAgain or played(crawl.start) + played(crawl.success)
+end
+
+-- The share of a crawler's attacks that wound as they take hold (Measured.crawlerWound): doom
+-- every one, normal the traces' share, happy none.
+local hurt = Measured.crawlerWound
+Rules.profiles.doom.crawlerWound = 1
+Rules.profiles.normal.crawlerWound = (hurt and hurt.took > 0) and hurt.hurt / hurt.took or 1
+Rules.profiles.happy.crawlerWound = 0
 
 -- Rolled by the engine for every swing (calculateCombatSpeed): doom the slowest roll, normal
 -- the middle of the range, happy the fastest.
@@ -331,10 +351,15 @@ function Rules.enduranceDamage(endurance)
     return level > 0 and Rules.engine.enduranceCuts[level] or 1
 end
 
--- The endurance moodle level (0-4) for an endurance value.
+-- The endurance moodle level (0-4) for an endurance value (Moodle.Update, by the thresholds the
+-- game holds: GameFacts.moodles).
 function Rules.enduranceLevel(endurance)
     endurance = endurance or 1
-    return (endurance > 0.75 and 0) or (endurance > 0.5 and 1) or (endurance > 0.25 and 2) or (endurance > 0.1 and 3) or 4
+    local thresholds = Facts.moodles.ENDURANCE
+    for level = 1, 4 do
+        if endurance > thresholds[level] then return level - 1 end
+    end
+    return 4
 end
 
 -- IsoGameCharacter.calculateCombatSpeed: 0.8 x the weapon's BaseSpeed (x 0.77 for a
@@ -452,12 +477,12 @@ function Rules.rangeDel(d, maxRange, R)
     return del
 end
 
--- The shove's knock-down roll: 35 + 2 x Strength percent, less 5 per endurance and per
--- heavy-load moodle level (CombatManager).
+-- The shove's knock-down roll (shoveOdds: IsoPlayer.calculateCritChance).
 function Rules.shoveKnock(c)
     c = c or {}
-    local p = (35 + 2 * (c.strength or 5) - 5 * (c.endurance or 0) - 5 * (c.heavy or 0)) / 100
-    return math.max(0, math.min(1, p))
+    local p = shoveOdds[1] - shoveOdds[9] * (c.endurance or 0) - shoveOdds[10] * (c.heavy or 0)
+        - shoveOdds[11] * (c.panic or 0) + shoveOdds[12] * (c.strength or 5)
+    return math.max(0, math.min(1, math.floor(p) / 100))
 end
 
 -- The chance a crawler's lunge knocks the survivor over (IsoGameCharacter): 30 percent,

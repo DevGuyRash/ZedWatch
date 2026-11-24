@@ -122,9 +122,16 @@ function Lab.profileSummary(p, weapon)
         local prof = Sense.weaponProfile(p, weapon)
         local c = Sense.character(p, (not prof.unarmed) and weapon or nil)
         local cfg = Sense.damageRules()
-        return string.format(" dmg=%.3f mods=%.3f cfg=%.3f/%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f", prof.damage or 0,
+        -- What lessens a blow (Sense.blowMods: the arms' pain divisor, the traits' multiplier, the
+        -- panic, stress and tired moodles) and the reads the engine did not answer.
+        local blow = (not prof.unarmed) and Sense.blowMods(p, weapon, c) or {}
+        local unread = {}
+        for name in pairs(Sense.unread) do unread[#unread + 1] = name end
+        table.sort(unread)
+        return string.format(" dmg=%.3f mods=%.3f cfg=%.3f/%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f blow=%.2f/%.2f/%d/%d/%d unread=%s", prof.damage or 0,
             (not prof.unarmed) and Sense.damageMods(p, weapon) or 1, cfg.damageBase, cfg.damageLevel, prof.swing or 0,
-            Rules.combatSpeed(c, Rules.doom), c.thermo or 1, p:calculateCombatSpeed())
+            Rules.combatSpeed(c, Rules.doom), c.thermo or 1, p:calculateCombatSpeed(),
+            blow.pain or 1, blow.trait or 1, blow.panic or 0, blow.stress or 0, blow.tired or 0, #unread > 0 and table.concat(unread, ",") or "-")
     end)
     return ok and text or (" profile=" .. tostring(text))
 end
