@@ -518,6 +518,30 @@ T.case("running into a standing zombie bumps the survivor", function()
     T.eq(away.bumps, 0, "away")
 end)
 
+T.case("a crawler's attack puts the survivor into a hit reaction whether or not it wounds, and it comes again", function()
+    -- A crawler 0.9 tiles off (in reach, 1.3) attacks at once (its start is at t 0) and, with
+    -- no guard that can void a crawler's, puts the survivor into a hit reaction R.crawlerReact
+    -- in, for R.crawlerReel, and wounds R.crawlerLand in (within the 1.3 tiles of where the
+    -- survivor is, which the reaction does not let move); R.crawlerAgain after its start it
+    -- attacks again, and reels and wounds the same again. In a 5-second horizon that is two
+    -- attacks, both reeling and both wounding.
+    local far = Sim.play(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), { { kind = "wait", dur = 5 } },
+        { rules = N, horizon = 5 })
+    T.eq(far.reels, 2, "reels")
+    T.eq(far.bites, 2, "wounds")
+    T.near(far.firstBite, N.crawlerLand, 1e-6, "the first wound")
+    -- One attack in (the second not started): stepping until the reaction, the survivor cannot
+    -- act until it is over, R.crawlerReel after R.crawlerReact.
+    local w = Sim.world(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2 }) }), N, { horizon = 5 })
+    while w.out.reels == 0 do Sim.step(w) end
+    T.near(w.me.free, N.crawlerReact + N.crawlerReel, 1e-6, "free after the reaction")
+    -- A crawler that cannot reach the survivor (1.5 tiles off, noticing only later) attacks no one.
+    local none = Sim.play(state({ zed(1.5, 0, { crawling = true, speed = 0.35, noticeIn = 20 }) }), { { kind = "wait", dur = 3 } },
+        { rules = N, horizon = 3 })
+    T.eq(none.reels, 0, "no reel out of reach")
+    T.eq(none.bites, 0, "no wound out of reach")
+end)
+
 T.case("a crawler closed in on is killed on the floor before its bite lands", function()
     -- A crawler 3 tiles off crawls at 0.35 tiles/s and bites from 1.3 tiles. Closing in at a
     -- walk (from 0.19 s: answered at 0.04, 0.15 to get going), together we close 2.25 tiles/s:
@@ -616,19 +640,19 @@ end)
 
 T.case("a blow too late to stop a bite does not stop it, even one that kills", function()
     -- A crawler 0.9 tiles away (its bite reaches 1.3), and a floor blow from the axe: answered at
-    -- 0.04 s, it lands 0.316 s later, at 0.356 s, and kills (0.35 x 5). A blow stops a bite
-    -- only landing 0.08 s before it. Its bite 0.15 s under way lands at 0.3628 s: the blow comes
-    -- too late, so the bite lands and then the crawler dies. A bite just starting would land
-    -- at 0.5128 s: the blow stops it.
-    local crawl = { crawling = true, speed = 0.35, seen = 2 }
-    local late = Sim.play(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2, biteAt = 0.15, outcome = "start" }) }),
-        { { kind = "swing", target = 1 } }, { rules = N })
+    -- 0.04 s, it lands 0.316 s later, at 0.356 s, and kills (0.35 x 5 x 0.9 / 1.2 of N.damage). A
+    -- blow stops a bite only landing 0.08 s before it. A crawler's wound lands N.crawlerLand
+    -- into its attack: at 0.0833 s for an attack 1.5833 s under way, before the blow, so the
+    -- bite lands and then the crawler dies (a floor strike guards nothing). An attack 1.0 s
+    -- under way lands at N.crawlerLand - 1.0 = 0.667 s: the blow stops it.
+    local function attacking(at)
+        return zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2, biteAt = at, outcome = "success" })
+    end
+    local late = Sim.play(state({ attacking(N.crawlerLand - 1 / 12) }), { { kind = "swing", target = 1 } }, { rules = N })
     T.eq(late.kills, 1, "killed")
     T.eq(late.bites, 1, "but its bite landed first")
-    T.near(late.firstBite, LAND - 0.15, 1e-6, "when")
-    local early = Sim.play(state({ zed(0.9, 0, { crawling = true, speed = 0.35, seen = 2, biteAt = 0, outcome = "start" }) }),
-        { { kind = "swing", target = 1 } }, { rules = N })
+    T.near(late.firstBite, 1 / 12, 1e-6, "when")
+    local early = Sim.play(state({ attacking(1.0) }), { { kind = "swing", target = 1 } }, { rules = N })
     T.eq(early.kills, 1, "killed in time")
     T.eq(early.bites, 0, "no bite")
-    T.truthy(crawl, "")
 end)

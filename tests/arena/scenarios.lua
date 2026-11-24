@@ -30,6 +30,9 @@ S[#S + 1] = { name = "shambler-file", about = "Three shamblers in a tight file f
 S[#S + 1] = { name = "crawler-underfoot", about = "A crawler at the survivor's feet and a shambler coming; an axe",
     seed = 14, duration = 25, weapon = "axe", character = "average",
     zeds = { { x = 1.4, y = 0.4, kind = "crawler" }, { x = -6, y = 1, kind = "shambler" } } }
+S[#S + 1] = { name = "crawler-stunlock", about = "A crawler at hand attacking again and again (run m4's stun-lock) as a shambler comes; an axe",
+    profile = "normal", jitter = 0.02, seed = 26, duration = 25, weapon = "axe", character = "average", kills = 1,
+    zeds = { { x = 0.7, y = 0, kind = "crawler" }, { x = -6, y = 1, kind = "shambler" } } }
 S[#S + 1] = { name = "fast-ring", about = "Six fast shamblers closing in a ring at 7 tiles; an axe",
     seed = 15, duration = 30, weapon = "axe", character = "average",
     zeds = ring(6, 7, "fast") }

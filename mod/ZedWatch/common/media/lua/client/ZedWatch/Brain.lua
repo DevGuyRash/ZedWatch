@@ -57,6 +57,7 @@ Brain.ROUTE_SLACK = 10         -- the escape route is kept unless a move scores 
 Brain.REFLEX_REACH = 0.85
 Brain.REFLEX_INSIDE = 0.05     -- this little beyond a blow's least reach still calls for a shove
 Brain.REFLEX_SHOVE = 0.6        -- armed, the reflex shoves rather than swings (another near) only this close
+Brain.REFLEX_CRAWLERS = true    -- the reflex strikes a crawler in reach of a floor blow too (judged in the arena)
 Brain.MEASURED_LUNGE = 0.3      -- a lunging zombie measured closing faster than this is timed by that speed
 Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
 
@@ -260,8 +261,8 @@ function Brain.shoveRange(z, R, d, prof)
     return R.shoveReach - 0.05 + Brain.closingSpeed(z, R, d) * (R.latency + hit)
 end
 
--- How long a strike of `kind` ("swing" or "shove") keeps the survivor from answering
--- anything else, with the weapon's timing under R (Sim.timed): from the press, the engine
+-- How long a strike of `kind` ("swing", "shove", "floor" or "stomp") keeps the survivor from
+-- answering anything else, with the weapon's timing under R (Sim.timed): from the press, the engine
 -- answering at its latest, until free again, and then until a guard can be up toward a
 -- zombie `angle` radians off the strike's facing (default: behind it), pressed at once,
 -- answered at the latest, the look turned to it (Sim.turnTime).
@@ -269,7 +270,8 @@ function Brain.commitment(prof, kind, R, angle)
     R = R or Rules.doom
     local tm = Sim.timed(prof, R)
     local late = (R.latency or 0) + (R.jitter or 0)
-    return late + (kind == "swing" and tm.swing or tm.shove) + late + Sim.turnTime(R, angle or math.pi)
+    local busy = kind == "swing" and tm.swing or kind == "floor" and tm.floorSwing or kind == "stomp" and R.stompTime or tm.shove
+    return late + busy + late + Sim.turnTime(R, angle or math.pi)
 end
 
 -- Can the survivor in world w commit to a strike of `kind` at zombie n: could no other zombie
@@ -323,14 +325,43 @@ function Brain.reflexKind(w, n, onlyShove)
     return nil, "plan"
 end
 
+-- The reflex at the nearest crawler within reach of a floor blow (bare-handed, a stomp) that
+-- is not reeling: a blow at it is aimed at the floor only as the press finds it there, in reach
+-- and inside the look's cone, the look come round to it (Sim.strikeLands); no other zombie
+-- may be able to bite before the strike is over and answered (Brain.clearFor: a floor strike
+-- guards nothing); and the blow must land before the crawler's own attack puts the survivor
+-- into its hit reaction (a strike cut short lands nothing). nil, "plan" when the moment is the
+-- planner's.
+local function floorAction(w, planned)
+    local R, prof, me = w.R, w.prof, w.me
+    local n, nd
+    for _, z in ipairs(w.zs) do
+        if not z.dead and z.crawling and z.stagger <= 0 and (not nd or z.d < nd) then n, nd = z, z.d end
+    end
+    if not n or (planned and planned.target == n.i) then return nil end
+    local kind = prof.unarmed and "stomp" or "swing"
+    if nd > (prof.unarmed and R.stompReach or Sim.floorReach(prof, R)) then return nil end
+    local tm = Sim.timed(prof, R)
+    local lands = (R.latency or 0) + (R.jitter or 0) + (prof.unarmed and R.stompHit or tm.floorHitAt)
+    if Sim.eta(w, n, me.x, me.y) < lands then return nil, "plan" end
+    if not Sim.strikeLands(w, n, kind, true) then return nil, "plan" end
+    if not Brain.clearFor(w, n, prof.unarmed and "stomp" or "floor") then return nil, "plan" end
+    return { kind = kind, target = n.i }
+end
+
 -- The reflex in world w (the survivor standing and free): the nearest standing zombie at
--- hand that is not reeling, unless the plan's next action strikes it. Returns the action or nil.
+-- hand that is not reeling, unless the plan's next action strikes it, else a crawler in reach
+-- of a floor blow (floorAction). Returns the action or nil.
 local function reflexAction(w, onlyShove, planned)
     local n, nd
     for _, z in ipairs(w.zs) do
         if z.d <= Brain.REFLEX_REACH and z.stagger <= 0 and Sim.standing(z) and (not nd or z.d < nd) then n, nd = z, z.d end
     end
-    if not n or (planned and planned.target == n.i) then return nil end
+    if not n then
+        if Brain.REFLEX_CRAWLERS and not onlyShove then return floorAction(w, planned) end
+        return nil
+    end
+    if planned and planned.target == n.i then return nil end
     local kind, why = Brain.reflexKind(w, n, onlyShove)
     if kind then return { kind = kind, target = n.i } end
     return nil, why

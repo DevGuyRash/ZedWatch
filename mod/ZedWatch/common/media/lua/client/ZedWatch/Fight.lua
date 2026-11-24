@@ -198,7 +198,9 @@ function Fight.reflex(ctl, player, t)
             local z = e.id
             local st = z:getCurrentStateName() or ""
             local zx, zy = z:getX(), z:getY()
-            if (zx - px) * (zx - px) + (zy - py) * (zy - py) <= Brain.REFLEX_REACH * Brain.REFLEX_REACH then atHand = true end
+            -- A crawler is at hand from as far as its attack reaches (Brain.floorAction weighs it).
+            local hand = z:isCrawling() and math.max(Brain.REFLEX_REACH, Rules.engine.crawlerReach) or Brain.REFLEX_REACH
+            if (zx - px) * (zx - px) + (zy - py) * (zy - py) <= hand * hand then atHand = true end
             local l = {}
             for k, v in pairs(e) do l[k] = v end
             l.x, l.y, l.dead, l.crawling = zx, zy, z:isDead(), z:isCrawling()

@@ -77,12 +77,25 @@ function Sim.world(state, R, opts)
         },
         zs = {},
         out = { bites = 0, firstBite = nil, kills = 0, damage = 0, value = 0, killValue = 0, stun = 0, knock = 0,
-            lunge = false, crowd = 0, effort = 0, progress = 0, danger = 0, moved = 0, bumps = 0, falls = 0,
+            reels = 0, lunge = false, crowd = 0, effort = 0, progress = 0, danger = 0, moved = 0, bumps = 0, falls = 0,
             dead = false },
         x0 = m0.x, y0 = m0.y,
     }
     for i, z in ipairs(state.zeds) do Sim.add(w, z, i) end
     return w
+end
+
+-- When zombie z's attack, from its start, does what (the engine's clocks, a crawler's its own:
+-- Rules): its outcome is decided, its bite lands, and it is over (after a hit, or a miss).
+local function schedule(R, z)
+    if z.crawling then return R.crawlerReact, R.crawlerLand, R.crawlerAgain, R.crawlerAgain end
+    return R.biteDecide, R.biteLand, R.biteDone, R.biteFailDone
+end
+
+-- How long after its start z's attack lands its bite.
+local function landsAt(R, z)
+    local _, land = schedule(R, z)
+    return land
 end
 
 -- Add a zombie to the world (fields as in the state's zeds). Returns it.
@@ -93,7 +106,7 @@ function Sim.add(w, z, i)
         biteT0 = w.t - z.biteAt
         if z.outcome and z.outcome ~= "start" then outcome = z.outcome end
         if outcome == "interrupted" then outcome = "fail" end
-        landed = outcome == "success" and z.biteAt >= w.R.biteLand
+        landed = outcome == "success" and z.biteAt >= landsAt(w.R, z)
     end
     w.zs[i] = {
         x = z.x, y = z.y, speed = z.speed or 0.6, crawling = z.crawling or false,
@@ -517,7 +530,7 @@ end
 
 -- A blow landing at `at` stops z's bite only if the bite has not (nearly) landed.
 local function interrupts(w, z, at)
-    return not z.biteT0 or at < z.biteT0 + w.R.biteLand - w.R.timing
+    return not z.biteT0 or at < z.biteT0 + landsAt(w.R, z) - w.R.timing
 end
 
 -- Sooner is better: a blow or a kill counts less the later it lands in the horizon.
@@ -544,7 +557,7 @@ local function hit(w, z, dmg, standingHit, at)
     -- A blow too late to stop a bite under way does not stop it, even one that kills: the
     -- bite is settled on its own schedule first (blows are resolved at the start of a step,
     -- bites later in it, so a bite due just before the blow would otherwise be lost).
-    if z.biteT0 and not z.landed and not interrupts(w, z, at) then biteStep(w, z, w.t, z.biteT0 + w.R.biteLand + 1e-6) end
+    if z.biteT0 and not z.landed and not interrupts(w, z, at) then biteStep(w, z, w.t, z.biteT0 + landsAt(w.R, z) + 1e-6) end
     local dealt = math.min(dmg, math.max(z.health, 0))
     out.damage = out.damage + dealt
     out.value = out.value + dealt * soon(w, at)
@@ -662,7 +675,7 @@ local function resolve(w, p)
             -- A bite it is too late to stop lands first, from where the zombie stood (as for
             -- blows): the push comes after.
             if best.biteT0 and not best.landed and not interrupts(w, best, p.t) then
-                biteStep(w, best, w.t, best.biteT0 + R.biteLand + 1e-6)
+                biteStep(w, best, w.t, best.biteT0 + landsAt(R, best) + 1e-6)
             end
             local knock = w.shoveKnock * R.knockdown
             out.stun = out.stun + 1
@@ -736,15 +749,32 @@ end
 -- meanwhile (a blow too late to stop it, a knock-down): its outcome is decided at the end of
 -- the start clip, it lands part way into the success clip unless the guard voids it, and the
 -- clip runs out.
+-- The survivor, put into a hit reaction at `at`, cannot act for `s` (a floor strike is cut short).
+local function reels(w, at, s)
+    local me = w.me
+    halt(w, at)
+    w.pending, w.ambush = nil, nil
+    if me.floorUntil > at then me.floorUntil = at end
+    me.free = math.max(me.free, at + s)
+    me.till, me.guard, me.shoving, me.idleFrom = me.free, 0, false, me.free
+end
+
 function biteStep(w, z, t, t1)
     local R, me, out = w.R, w.me, w.out
     local reach = z.crawling and R.crawlerReach or R.biteReach
-    local decide = z.biteT0 + R.biteDecide
+    local decides, lands, done, failDone = schedule(R, z)
+    local decide = z.biteT0 + decides
     if not z.outcome and decide < t1 then
         local mx, my = meAt(w, math.max(decide, t), t1)
         z.outcome = dist(z.x, z.y, mx, my) <= reach and "success" or "fail"
+        -- A crawler's attack that comes off puts the survivor into a hit reaction as it
+        -- starts, wound or not, and no guard voids that (the wound follows it, below).
+        if z.crawling and z.outcome == "success" then
+            out.reels = out.reels + 1
+            reels(w, decide, R.crawlerReel)
+        end
     end
-    local land = z.biteT0 + R.biteLand
+    local land = z.biteT0 + lands
     if z.outcome == "success" and not z.landed and land < t1 then
         z.landed = true
         -- It misses a survivor out of its reach as it lands (a standing zombie's is longer
@@ -755,16 +785,12 @@ function biteStep(w, z, t, t1)
             out.bites = out.bites + 1
             if not out.firstBite then out.firstBite = math.max(0, land) end
             if attackers(w) >= R.dragDown then out.dead = true end
-            -- Bitten, the survivor recoils and cannot act for a while (a floor strike is cut short).
-            halt(w, land)
-            w.pending, w.ambush = nil, nil
-            if me.floorUntil > land then me.floorUntil = land end
-            me.free = math.max(me.free, land + R.recoil)
-            me.till, me.guard, me.shoving, me.idleFrom = me.free, 0, false, me.free
+            -- Bitten, the survivor recoils and cannot act for a while.
+            if not z.crawling then reels(w, land, R.recoil) end
         end
     end
-    local done = z.biteT0 + (z.outcome == "fail" and R.biteFailDone or R.biteDone)
-    if done < t1 then
+    local over = z.biteT0 + (z.outcome == "fail" and failDone or done)
+    if over < t1 then
         z.biteT0, z.outcome, z.landed = nil, nil, false
         if z.stagger <= 0 and z.down <= 0 then z.stateT = t1 end
     end
@@ -951,20 +977,21 @@ function Sim.eta(w, z, x, y)
     local d = dist(z.x, z.y, x, y)
     local reach = z.crawling and R.crawlerReach or R.biteReach
     local wait = math.max(z.stagger, z.climb, z.notice, z.pause, z.crawling and 0 or z.down)
+    local decides, lands, done, failDone = schedule(R, z)
     if z.biteT0 then
         local into = w.t - z.biteT0
         if z.outcome == "fail" then
-            wait = math.max(wait, R.biteFailDone - into)
+            wait = math.max(wait, failDone - into)
         elseif not z.landed and (z.outcome == "success" or d <= reach) then
-            return math.max(0, R.biteLand - into)
+            return math.max(0, (z.crawling and not z.outcome and decides or lands) - into)
         else
-            wait = math.max(wait, R.biteDone - into)
+            wait = math.max(wait, done - into)
         end
     end
     local speed = z.speed
     if not z.crawling and d <= R.lungeRange and speed < R.lungeSpeed then speed = R.lungeSpeed end
     local approach = math.max(0, d - reach) / math.max(speed, 0.05)
-    return wait + math.max(approach, R.seenToBite - z.seen) + R.biteLand
+    return wait + math.max(approach, R.seenToBite - z.seen) + (z.crawling and decides or lands)
 end
 
 -- Where things stand: the outcome so far, plus `danger` (how soon anything could bite; the

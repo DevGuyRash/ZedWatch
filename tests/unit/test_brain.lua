@@ -211,6 +211,35 @@ T.case("a zombie just out of reach that will not come into it is closed in on", 
     T.truthy(not engages(zed(1.4, 0)), "coming: let it come")
 end)
 
+T.case("the reflex strikes a crawler on the floor, before its own attack would put us into a reaction", function()
+    -- Doom: an axe's floor blow reaches 1.2 - 0.05 + 0.1 = 1.25 tiles and lands, the engine
+    -- answering 0.05 + 0.02 s late, floorHitAt in (Sim.timed), well inside the 0.833 s the
+    -- quickest crawler's attack takes to put the survivor into its reaction (D.crawlerReact,
+    -- measured). A crawler 0.8 tiles off and not attacking is struck; one 1.4 off is out of
+    -- reach; a shove alone (combat level never) strikes none. Bare hands stomp on one within
+    -- 0.6 tiles.
+    local function crawler(d, extra)
+        local z = { x = d, y = 0, crawling = true, speed = 0.35, seen = 2, targetsMe = true, health = 1 }
+        for k, v in pairs(extra or {}) do z[k] = v end
+        return z
+    end
+    local me = { x = 0, y = 0, fx = 1, fy = 0 }
+    local hands = { unarmed = true, range = 1.1, minRange = 0, swing = 0.83, damage = 0, hits = 1, angle = 0.5, endurance = 0.006 }
+    T.eq((Brain.reflex(me, { crawler(0.8) }, axe)), "swing", "at hand")
+    T.eq((Brain.reflex(me, { crawler(1.4) }, axe)), nil, "out of a floor blow's reach")
+    T.eq((Brain.reflex(me, { crawler(0.8) }, axe, { onlyShove = true })), nil, "shoves only")
+    T.eq((Brain.reflex(me, { crawler(0.5) }, hands)), "stomp", "bare hands stomp")
+    T.eq((Brain.reflex(me, { crawler(0.8) }, hands)), nil, "out of a stomp's reach")
+    -- A crawler already attacking: the reaction it causes comes D.crawlerReact after its
+    -- attack began. With 0.1 s of it left (under the 0.07 + floorHitAt a blow takes to land)
+    -- the blow would be cut short: the moment is the planner's. With 0.1 s into it, there is time.
+    local tm = Sim.timed(axe, D)
+    T.truthy(0.07 + tm.floorHitAt > 0.1 and 0.07 + tm.floorHitAt < D.crawlerReact - 0.1, "a blow takes less than the attack leaves")
+    local _, why = Brain.reflex(me, { crawler(0.8, { biting = true, stateFor = D.crawlerReact - 0.1, outcome = "start" }) }, axe)
+    T.eq(why, "plan", "its reaction would come before the blow lands")
+    T.eq((Brain.reflex(me, { crawler(0.8, { biting = true, stateFor = 0.1, outcome = "start" }) }, axe)), "swing", "time to strike")
+end)
+
 T.case("the reflex strikes only a zombie the look can come round to in time", function()
     -- A blow or a shove lands only in its cone around where the survivor looks, which closes
     -- on the facing at 2.19 radians a second during a strike under doom: from straight behind
