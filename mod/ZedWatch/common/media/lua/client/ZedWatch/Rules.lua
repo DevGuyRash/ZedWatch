@@ -71,6 +71,11 @@ local landing = Facts.formulas["AttackState.triggerPlayerReaction"]
 -- IsoGameCharacter.shouldBeTurningAround loads (110 degrees of twist).
 local turnAround = Facts.formulas["IsoGameCharacter.shouldBeTurningAround"]
 
+-- A blow's cone (CombatManager.getNearestMeleeTargetPosAndDot's constant): the dot of a zombie
+-- with where the survivor looks must reach the weapon's MinAngle, divided by this (1.5, a
+-- wider cone) for a zombie on the floor.
+local prone = Facts.formulas["CombatManager.getNearestMeleeTargetPosAndDot"]
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
@@ -100,6 +105,14 @@ Rules.engine = {
     windowLunge = 1.7, windowLungeLead = 0.6,
     -- Blows (CombatManager, weapon scripts).
     floorBonus = 5,          -- a weapon blow on a zombie on the floor does at least five times the damage
+    -- A blow's cone is measured from where the survivor looks (getDotWithForwardDirection takes
+    -- getLookVector: the animated body and twist, not the facing), both as the press looks for
+    -- a target (calcValidTargets) and where the blow lands: the weapon's MinAngle, divided by
+    -- proneCone on a zombie on the floor. The press aims a blow at the floor only at a zombie
+    -- on it that it finds there, in reach and in that cone (calculateAttackVars; bare hands
+    -- stomp only within stompReach); otherwise the blow is a standing one, which hits no zombie
+    -- on the floor, as one aimed at the floor hits no standing one (calculateHitListWeapon).
+    proneCone = prone[1],
     -- A shove hits whatever is in reach when it lands, not when it is pressed: the engine
     -- works out the hit list again at the collision (CombatManager.attackCollisionCheck), within
     -- BareHands' MaxRange 1.1 (0.2 more on a zombie lunging at us; isMeleeAttackRange). The

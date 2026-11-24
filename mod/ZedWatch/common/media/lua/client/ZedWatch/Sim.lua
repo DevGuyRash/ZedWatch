@@ -225,6 +225,21 @@ local function halt(w, t)
     me.moving, me.vx, me.vy, me.engage = false, 0, 0, nil
 end
 
+-- Stop at time t inside the current step where the survivor has got to by then: positions
+-- are kept at the step's start, and once stopped the step's own move does not run. (Actions
+-- start before that move, so it is never counted twice.)
+local function standAt(w, t)
+    local me = w.me
+    if me.moving and t > w.t then
+        local run = math.min(t, me.stopAt) - math.max(w.t, me.go)
+        if run > 0 then
+            me.x, me.y = me.x + me.vx * run, me.y + me.vy * run
+            w.out.moved = w.out.moved + run
+        end
+    end
+    halt(w, t)
+end
+
 local STRIKES = { swing = true, shove = true, stomp = true }
 
 -- Not committed: the survivor can start something now (moving never commits; a strike
@@ -263,6 +278,72 @@ end
 
 local function timingOf(w) return w.prof end
 
+-- Where zombie z is (its distance d from us now) at time `at` within the current step: one
+-- that is closing in keeps closing at its pace, up to a body's width (positions are kept at
+-- the step's start, and a lunging zombie covers a quarter tile in a step). One that will stop
+-- at the step's start instead, to bite (in reach, having watched us long enough) or to find
+-- its way round, stays where it is, as the zombies' own step below keeps it.
+local function distAt(w, z, d, at)
+    local R = w.R
+    if z.dead or z.biteT0 or z.stagger > 0 or z.notice > 0 or z.pause > 0 or z.climb > 0 or (z.down > 0 and not z.crawling) then return d end
+    if d <= (z.crawling and R.crawlerReach or R.biteReach) and z.seen >= R.seenToBite then return d end
+    if z.pauseAt and not z.paused and d <= z.pauseAt then return d end
+    local v = z.speed
+    if not z.crawling and d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
+    local closer = d - v * (at - w.t)
+    return closer > R.bodyGap and closer or (d < R.bodyGap and d or R.bodyGap)
+end
+
+-- A weapon blow's reach on a zombie on the floor: a little further than on a standing one.
+function Sim.floorReach(prof, R)
+    return prof.range - R.rangeMargin + 0.1
+end
+
+-- The least dot with where the survivor looks that a strike of `kind` ("swing", "shove" or
+-- "stomp") takes a zombie at (Rules.engine.proneCone): the weapon's MinAngle, bare hands' for
+-- a shove or a stomp, divided by proneCone for a zombie on the floor.
+function Sim.cone(R, prof, kind, prone)
+    local c = kind == "swing" and (prof.angle or 0.7) or R.shoveCone
+    return prone and c / R.proneCone or c
+end
+
+-- Would a strike of `kind` pressed now find its zombie, `gap` radians off where the survivor
+-- looks, inside its cone (Sim.cone)? Turned to it at the press, the look closes on it at the
+-- profile's turnRate until the blow lands, at its soonest (hitEarly); a blow aimed at the
+-- floor must find it there as it is pressed, and the body does not turn during it.
+function Sim.inCone(R, prof, kind, prone, gap)
+    local turn = 0
+    if not prone then
+        local tm = Sim.timed(prof, R)
+        turn = R.turnRate * (kind == "swing" and tm.hitEarly or tm.shoveHitAt)
+    end
+    return math.cos(math.max(0, gap - turn)) >= Sim.cone(R, prof, kind, prone) - 1e-9
+end
+
+-- How far (radians) zombie z is off where the survivor looks at time t (default: now).
+function Sim.lookGap(w, z, t)
+    local me = w.me
+    local dx, dy = z.x - me.x, z.y - me.y
+    local d = sqrt(dx * dx + dy * dy)
+    if d < 1e-6 then return 0 end
+    local lx, ly = lookAt(w, t or w.t)
+    local c = (dx * lx + dy * ly) / d
+    return math.acos(c > 1 and 1 or (c < -1 and -1 or c))
+end
+
+-- Does a strike pressed at time t find zombie z where the engine looks for a target as it
+-- starts (CombatManager.calculateAttackVars): within `reach` then, and inside a cone `cone`
+-- of where the survivor looks then?
+local function pressFinds(w, z, t, reach, cone)
+    local me = w.me
+    local dx, dy = z.x - me.x, z.y - me.y
+    local d0 = sqrt(dx * dx + dy * dy)
+    if distAt(w, z, d0, t) > reach then return false end
+    if d0 < 1e-6 then return true end
+    local lx, ly = lookAt(w, t)
+    return (dx * lx + dy * ly) / d0 >= cone - 1e-9
+end
+
 -- Start action `a` now (or at time `at` within the current step: an action the engine
 -- answered late, pressed at `pressed`). A strike at a zombie that is gone becomes a short
 -- hold.
@@ -272,7 +353,25 @@ function Sim.act(w, a, at, pressed)
     if (w.jitter > 0 and w.rng) or w.latency > 0 then
         -- The engine answers late: the action only starts after a delay.
         local late = w.latency + ((w.jitter > 0 and w.rng) and w.rng() * w.jitter or 0)
-        if late > 1e-6 then w.late = { a = a, at = t + late, pressed = t }; me.till = t + late; return end
+        if late > 1e-6 then
+            -- A strike or an ambush stops the survivor and turns it to its zombie as it is
+            -- pressed (Motor.strike, Motor.face); the look follows from then, standing idle
+            -- until the engine starts the strike. Planning without dice, the look at its worst
+            -- whenever the engine answers: still for the wait a body come to stand takes before
+            -- it turns (while the engine has not answered), then at a strike's pace, the slower.
+            local z = a.target and w.zs[a.target] or nil
+            if (STRIKES[a.kind] or a.kind == "ambush") and z and not z.dead then
+                standAt(w, t); face(w, z, t)
+                if not w.rng and STRIKES[a.kind] then
+                    local c = me.lx * me.fx + me.ly * me.fy
+                    local about = math.acos(c > 1 and 1 or (c < -1 and -1 or c)) > R.turnAround
+                    local waitEnd = me.idleFrom + ((about and R.idleWaitAbout or R.idleWait) or 0)
+                    me.floorUntil = math.max(me.floorUntil, math.min(waitEnd, t + late))
+                    me.free = math.max(me.free, t + late)
+                end
+            end
+            w.late = { a = a, at = t + late, pressed = t }; me.till = t + late; return
+        end
     end
     pressed = pressed or t
     w.ambush = nil
@@ -281,9 +380,23 @@ function Sim.act(w, a, at, pressed)
         and (not z or z.dead) then
         a = { kind = "wait", dur = 0.2 }
     end
+    -- A press that finds zombie z within `reach` and `cone` as the engine starts the strike:
+    -- planning without dice, also had it answered at once (the look turned least).
+    local function finds(reach, cone)
+        return pressFinds(w, z, t, reach, cone) and (w.rng ~= nil or pressFinds(w, z, pressed, reach, cone))
+    end
+    -- Bare hands stomp only on a zombie on the floor that the press finds within the stomp's
+    -- reach and the look's cone; otherwise they shove, standing (calculateAttackVars).
+    if a.kind == "stomp" and not ((z.down > 0 or z.crawling) and finds(R.stompReach, Sim.cone(R, prof, "stomp", true))) then
+        a = { kind = "shove", target = a.target, triggered = a.triggered }
+    end
     if a.kind == "swing" then
-        halt(w, t); face(w, z, t)
-        local floor = z.down > 0 or z.crawling
+        -- The press aims the blow at the floor only at a zombie on it that it finds there: in
+        -- reach and in the cone of where the survivor looks as it starts (the facing turns to
+        -- the zombie at once, the look after it). Otherwise the blow is a standing one, which
+        -- no zombie on the floor takes.
+        local floor = (z.down > 0 or z.crawling) and finds(Sim.floorReach(prof, R), Sim.cone(R, prof, "swing", true))
+        standAt(w, t); face(w, z, t)
         local hitAt = floor and prof.floorHitAt or prof.hitAt
         if w.rng and not floor and prof.hitEarly < hitAt then
             -- The engine rolls each swing's speed: the blow lands somewhere in its window.
@@ -306,22 +419,26 @@ function Sim.act(w, a, at, pressed)
         -- A shove guards as a swing does (by the shove flag), and voids a share of side bites
         -- too. Turned toward its zombie, it hits whatever is in its cone and reach when it
         -- lands (see resolve).
-        halt(w, t); face(w, z, t)
+        standAt(w, t); face(w, z, t)
         me.free, me.floor, me.shoving = t + prof.shove, false, true
         me.guard, me.idleFrom = me.free, me.free
         me.till = me.free
-        w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z, slow = not a.triggered and Sim.slowAt(w) or nil }
+        -- `early`: when it would have landed answered at once; planning without dice, the look
+        -- must have come round by then too.
+        w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z, slow = not a.triggered and Sim.slowAt(w) or nil,
+            early = (not w.rng) and pressed + prof.shoveHitAt or nil }
         out.effort = out.effort + (prof.endurance or 0.01) * 0.5
     elseif a.kind == "stomp" then
-        halt(w, t); face(w, z, t)
+        standAt(w, t); face(w, z, t)
         me.free, me.guard, me.floor, me.shoving = t + R.stompTime, 0, true, false
         me.floorUntil, me.idleFrom = me.free, me.free
         me.till = me.free
         w.pending = { t = t + R.stompHit, kind = "stomp", z = z }
         out.effort = out.effort + (prof.endurance or 0.01)
     elseif a.kind == "ambush" then
-        -- Hold still facing it; the blow starts the moment it would land inside reach.
-        halt(w, t); face(w, z, t)
+        -- Hold still facing it; the blow starts the moment it would land inside reach and the
+        -- cone of where the survivor looks (see the trigger in Sim.step).
+        standAt(w, t); face(w, z, t)
         w.ambush = z
         me.till = t + (a.dur or 1.2)
     elseif a.kind == "engage" then
@@ -345,7 +462,7 @@ function Sim.act(w, a, at, pressed)
         me.till = t + (a.dur or w.H)
         if a.speed > me.run * 0.9 then out.effort = out.effort + 0.02 * math.min(a.dur or w.H, 2) end
     else
-        halt(w, t)
+        standAt(w, t)
         local n = Sim.nearestStanding(w, 6)
         if n then face(w, n, t) end
         me.till = t + (a.dur or 0.2)
@@ -395,22 +512,6 @@ local function hit(w, z, dmg, standingHit, at)
     end
 end
 
--- Where zombie z is (its distance d from us now) at time `at` within the current step: one
--- that is closing in keeps closing at its pace, up to a body's width (positions are kept at
--- the step's start, and a lunging zombie covers a quarter tile in a step). One that will stop
--- at the step's start instead, to bite (in reach, having watched us long enough) or to find
--- its way round, stays where it is, as the zombies' own step below keeps it.
-local function distAt(w, z, d, at)
-    local R = w.R
-    if z.dead or z.biteT0 or z.stagger > 0 or z.notice > 0 or z.pause > 0 or z.climb > 0 or (z.down > 0 and not z.crawling) then return d end
-    if d <= (z.crawling and R.crawlerReach or R.biteReach) and z.seen >= R.seenToBite then return d end
-    if z.pauseAt and not z.paused and d <= z.pauseAt then return d end
-    local v = z.speed
-    if not z.crawling and d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
-    local closer = d - v * (at - w.t)
-    return closer > R.bodyGap and closer or (d < R.bodyGap and d or R.bodyGap)
-end
-
 -- Planning (no dice), each zombie with a slow end to how it comes on (slowPace) as a strike
 -- starts: a blow counts on one only if it would be in reach coming that slowly too (at none,
 -- if it was in reach then), as a plan must work at both ends. Not kept for a strike an ambush
@@ -438,18 +539,27 @@ local function resolve(w, p)
     local R, me, prof, out = w.R, w.me, w.prof, w.out
     if p.kind == "swing" then
         if p.floor then
+            -- Its zombie still on the floor, in reach and in the look's cone (which has not
+            -- turned since the press) as the blow lands.
             local z = p.z
-            if not z.dead and (z.down > 0 or z.crawling)
-                and distAt(w, z, dist(z.x, z.y, me.x, me.y), p.t) <= prof.range - R.rangeMargin + 0.1 then
+            local dx, dy = z.x - me.x, z.y - me.y
+            local d0 = math.sqrt(dx * dx + dy * dy)
+            local lx, ly = lookAt(w, p.t)
+            if not z.dead and (z.down > 0 or z.crawling) and distAt(w, z, d0, p.t) <= Sim.floorReach(prof, R)
+                and (d0 < 1e-6 or (dx * lx + dy * ly) / d0 >= Sim.cone(R, prof, "swing", true) - 1e-9) then
                 hit(w, z, prof.damage * R.damage * R.floorBonus, false, p.t)
             end
             return
         end
-        -- Every standing zombie in the weapon's cone between MinRange and MaxRange when the
-        -- blow lands, nearest first, up to MaxHitcount; planning, also when it could have
-        -- landed soonest.
+        -- Every standing zombie in the weapon's cone around where the survivor looks, between
+        -- MinRange and MaxRange when the blow lands, nearest first, up to MaxHitcount;
+        -- planning, also when it could have landed soonest (the look turned less by then).
         local list = {}
         local reach = prof.range - R.rangeMargin
+        local cone = Sim.cone(R, prof, "swing", false)
+        local lx, ly = lookAt(w, p.t)
+        local ex, ey = lx, ly
+        if p.early then ex, ey = lookAt(w, p.early) end
         for _, z in ipairs(w.zs) do
             if standing(z) then
                 local dx, dy = z.x - me.x, z.y - me.y
@@ -458,7 +568,8 @@ local function resolve(w, p)
                 local dEarly = p.early and distAt(w, z, d0, p.early) or d
                 local slow = p.slow and p.slow[z]
                 if d0 > 1e-6 and d >= R.swingMinReach and d <= reach and dEarly >= R.swingMinReach and dEarly <= reach
-                    and slowReaches(slow, p.slow and p.slow.t, p.t, reach) and (dx * me.fx + dy * me.fy) / d0 >= (prof.angle or 0.7) then
+                    and slowReaches(slow, p.slow and p.slow.t, p.t, reach)
+                    and (dx * lx + dy * ly) / d0 >= cone - 1e-9 and (dx * ex + dy * ey) / d0 >= cone - 1e-9 then
                     list[#list + 1] = { z = z, d = d }
                 end
             end
@@ -469,8 +580,12 @@ local function resolve(w, p)
         local maxHits = (w.rng or R.multiHit) and (prof.hits or 1) or 1
         for k = 1, math.min(#list, maxHits) do hit(w, list[k].z, prof.damage * R.damage, true, p.t) end
     elseif p.kind == "shove" then
-        -- The nearest standing zombie in the shove's cone and reach as it lands.
+        -- The nearest standing zombie in the shove's cone (around where the survivor looks)
+        -- and reach as it lands; planning, the look also as it could have landed soonest.
         local best, bestD
+        local lx, ly = lookAt(w, p.t)
+        local ex, ey = lx, ly
+        if p.early then ex, ey = lookAt(w, p.early) end
         for _, o in ipairs(w.zs) do
             if standing(o) then
                 local dx, dy = o.x - me.x, o.y - me.y
@@ -478,7 +593,7 @@ local function resolve(w, p)
                 local d = distAt(w, o, d0, p.t)
                 local slow = p.slow and p.slow[o]
                 if d >= R.shoveTooClose and d <= R.shoveReach and slowReaches(slow, p.slow and p.slow.t, p.t, R.shoveReach)
-                    and (d0 < 1e-6 or (dx * me.fx + dy * me.fy) / d0 >= R.shoveCone)
+                    and (d0 < 1e-6 or ((dx * lx + dy * ly) / d0 >= R.shoveCone - 1e-9 and (dx * ex + dy * ey) / d0 >= R.shoveCone - 1e-9))
                     and (not bestD or d < bestD) then
                     best, bestD = o, d0
                 end
@@ -609,20 +724,25 @@ function Sim.step(w)
         Sim.act(w, a, at, pressed)
         w.jitter, w.latency = j, l
     end
-    -- An ambush (or engage) strikes the moment the blow would land inside reach: as the game
-    -- checks every frame, at that moment within the step, not at the step's start.
+    -- An ambush (or engage) strikes the moment the blow would land inside reach, and inside the
+    -- cone of where the survivor looks (Sim.inCone): as the game checks every frame, at that
+    -- moment within the step, not at the step's start.
     local amb = w.ambush
     if amb and not amb.dead and t < me.till and Sim.isFree(w) then
         local d = dist(amb.x, amb.y, me.x, me.y)
         if amb.down > 0 or amb.crawling then
             -- A floor blow reaches a little further than a standing one (see resolve). We close
-            -- in on it (engaging) and a crawler crawls at us: strike the moment it is in reach.
-            local reach = prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1
+            -- in on it (engaging) and a crawler crawls at us: strike the moment it is in reach,
+            -- and in the cone of where the survivor looks (the press must find it there).
+            local kind = prof.unarmed and "stomp" or "swing"
+            local reach = prof.unarmed and R.stompReach or Sim.floorReach(prof, R)
             local closing = (me.engage == amb and me.moving and t1 > me.go) and me.engageSpeed or 0
             if amb.crawling and amb.stagger <= 0 and amb.notice <= 0 and amb.pause <= 0 and not amb.biteT0 then closing = closing + amb.speed end
             local tau
             if d <= reach then tau = 0 elseif closing > 0 then tau = (d - reach) / closing end
-            if tau and tau < dt then Sim.act(w, { kind = prof.unarmed and "stomp" or "swing", target = amb.i }, t + tau) end
+            if tau and tau < dt and Sim.inCone(R, prof, kind, true, Sim.lookGap(w, amb, t + tau)) then
+                Sim.act(w, { kind = kind, target = amb.i }, t + tau)
+            end
         elseif prof.unarmed then
             -- Bare hands: shove so that it lands as the zombie comes into reach.
             local v = amb.speed
@@ -633,7 +753,8 @@ function Sim.step(w)
             local tau
             if closing > 0 then tau = math.max(0, (d - closing * lead - hi) / closing)
             elseif d <= hi then tau = 0 end
-            if tau and tau < dt and d - closing * tau >= R.shoveTooClose then
+            if tau and tau < dt and d - closing * tau >= R.shoveTooClose
+                and Sim.inCone(R, prof, "shove", false, Sim.lookGap(w, amb, t + tau)) then
                 Sim.act(w, { kind = "shove", target = amb.i, triggered = true }, t + tau)
             end
         else
@@ -651,7 +772,9 @@ function Sim.step(w)
             elseif d <= hi then tau = 0 end
             if tau and tau < dt then
                 local at = d - closing * tau
-                if at - closing * tp.hitEarly <= hi + 1e-9 and at - closing * latest >= lo then
+                -- ... and the look come round far enough that the blow lands in its cone.
+                if at - closing * tp.hitEarly <= hi + 1e-9 and at - closing * latest >= lo
+                    and Sim.inCone(R, prof, "swing", false, Sim.lookGap(w, amb, t + tau)) then
                     Sim.act(w, { kind = "swing", target = amb.i, triggered = true }, t + tau)
                 end
             end

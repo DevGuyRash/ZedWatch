@@ -241,7 +241,8 @@ local function profileOf(player, item, name, unarmed)
         -- and Strength's (IsoGameCharacter.getHittingMod).
         level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level, Sense.damageRules()) * Sense.damageMods(player, item),
         hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
-        -- A blow hits zombies within this dot of the facing (MinAngle: 0.72 is about 44 degrees).
+        -- A blow hits zombies within this dot of where the survivor looks (MinAngle: 0.72 is
+        -- about 44 degrees; a zombie on the floor within 0.72 / 1.5, Rules.engine.proneCone).
         angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
         condition = item:getCondition(), conditionMax = item:getConditionMax(),
     }
@@ -305,11 +306,20 @@ function Sense.activity(player, ctl, t)
     return "idle"
 end
 
+-- Where the survivor looks this frame, a unit vector: its animated body and twist
+-- (getLookAngleRadians), which turn after the facing. A bite from the front of it does
+-- nothing while we swing or shove (Rules.engine.guardDot), and a blow lands only in its cone
+-- around it (Rules.engine.proneCone).
+function Sense.look(player)
+    local look = player:getLookAngleRadians()
+    return math.cos(look), math.sin(look)
+end
+
 -- Snapshot: player state plus every relevant zombie with velocity from the previous sample.
 function Sense.snapshot(player, ctl)
     local t = now()
     local stats = player:getStats()
-    local look = player:getLookAngleRadians()
+    local lx, ly = Sense.look(player)
     local me = {
         x = player:getX(), y = player:getY(), z = math.floor(player:getZ()),
         endurance = stats:get(CharacterStat.ENDURANCE),
@@ -326,11 +336,9 @@ function Sense.snapshot(player, ctl)
         strength = player:getPerkLevel(Perks.Strength),
         sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,
-        -- Facing, and where the survivor looks: its animated body and twist, which turn after
-        -- the facing. A bite from the front of the look does nothing while we swing or shove
-        -- (Rules.engine.guardDot).
+        -- Facing, and where the survivor looks (Sense.look).
         fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(),
-        lx = math.cos(look), ly = math.sin(look),
+        lx = lx, ly = ly,
         building = player:getCurrentBuilding(),
     }
     local prev = ctl.prevZeds or {}

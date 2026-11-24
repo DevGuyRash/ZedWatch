@@ -160,6 +160,23 @@ T.case("the reflex swings at a lone zombie at hand and shoves when another is ne
     T.eq((Brain.reflex(me, { { x = 1.0, y = 0 } }, axe)), nil, "not at hand")
 end)
 
+T.case("the reflex strikes only a zombie the look can come round to in time", function()
+    -- A blow or a shove lands only in its cone around where the survivor looks, which closes
+    -- on the facing at 2.19 radians a second during a strike under doom: from straight behind
+    -- it comes at most 2.19 x 0.5 = 1.1 radians round in the half second any of them takes to
+    -- land, still over 2 radians off, outside the axe's cone (acos 0.72 = 0.77) and a
+    -- shove's (acos 0.5 = 1.05). Turning the facing is not enough: the moment is the
+    -- planner's (which turns to it first). Looking its way, the reflex swings.
+    local tm = Sim.timed(axe, D)
+    T.truthy(tm.hitEarly < 0.5 and tm.shoveHitAt < 0.5, "blows and shoves land within half a second")
+    local away = { x = 0, y = 0, fx = 1, fy = 0, lx = 1, ly = 0 }
+    local kind, why = Brain.reflex(away, { pursuer(-0.8, 0) }, axe)
+    T.eq(kind, nil, "behind the look: no strike")
+    T.eq(why, "plan", "behind the look: the planner's")
+    local toward = { x = 0, y = 0, fx = -1, fy = 0, lx = -1, ly = 0 }
+    T.eq((Brain.reflex(toward, { pursuer(-0.8, 0) }, axe)), "swing", "looking its way")
+end)
+
 T.case("the reflex answers another zombie later the farther round it is", function()
     -- Doom. Another lunging zombie 2 tiles out could bite after 1.28 / 2.7 + 0.5128 = 0.987 s.
     -- In line with the target the guard needs no turn: a swing (1.09 s) is not clear, a shove

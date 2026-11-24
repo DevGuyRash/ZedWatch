@@ -17,6 +17,11 @@ local Brain = require "ZedWatch/Brain"
 
 local N, D = Rules.normal, Rules.doom
 
+-- The normal profile with the look's paces pinned near the measured medians (Measured.turn
+-- and turnIdle, which recalibration moves): 3.4 radians a second during a strike, 4.7
+-- standing idle, no wait to turn.
+local L = Rules.with("normal", { turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0 })
+
 -- The axe (Base.Axe script: MaxRange 1.2, MinRange 0.61, MinAngle 0.72, MaxHitcount 2;
 -- a swing measured at 0.95 s; about 0.35 damage a hit against health 1.0).
 local axe = { range = 1.2, minRange = 0.61, swing = 0.95, damage = 0.35, hits = 2, angle = 0.72, endurance = 0.01 }
@@ -70,14 +75,145 @@ T.case("the guard covers only the front", function()
     T.near(out.firstBite, 0.1 + LAND, 1e-6, "when")
 end)
 
-T.case("a swing turned on a biter behind stops it with its blow", function()
-    -- A zombie 0.7 tiles behind starts a bite at once (landing at 0.5128 s). The reflex turns
-    -- and swings at it: the blow follows the facing at once and lands at 0.04 + 0.316 s, over
-    -- 0.08 s before the bite, and stops it; the look would cover it only after turning
-    -- (pi - acos 0.7) / turnRate, about 0.7 s, too late to guard.
-    local out = play(state({ zed(-0.7, 0) }), { { kind = "wait", dur = 2.0 } })
+T.case("a strike turned on a biter behind lands nothing: its cone is around the look", function()
+    -- The engine measures a blow's cone from where the survivor looks (getDotWithForwardDirection
+    -- takes getLookVector: the body and twist, not the facing). A zombie 0.7 tiles behind
+    -- starts a bite at once (landing at 0.5128 s). Turned to it, the look would close on it at
+    -- 3.4 radians a second, coming 3.4 x 0.294 = 1.0 of pi radians round by the soonest the
+    -- axe's blow lands: still 2.14 radians off, far outside its cone (acos 0.72 = 0.77); a
+    -- shove's (acos 0.5 = 1.05), sooner, is no nearer. So the reflex strikes at nothing, and
+    -- both bites land (at 0.5128 s, and from 1.3 s at 1.8128 s).
+    local out = play(state({ zed(-0.7, 0) }), { { kind = "wait", dur = 2.0 } }, L)
+    T.eq(out.bites, 2, "bites")
+    T.eq(out.damage, 0, "no blow landed")
+end)
+
+T.case("a strike lands in its cone if the look comes round in time, a floor blow only if it is there", function()
+    -- With the look closing at 2.0 radians a second and a blow landing 0.3 s after the press
+    -- at the soonest (a shove 0.2 s), the look comes 0.6 (0.4) radians nearer by then. A
+    -- swing's cone is acos 0.72 = 0.7670 radians, a shove's acos 0.5 = 1.0472; on the floor
+    -- (MinAngle divided by 1.5, and the body not turning) acos 0.48 = 1.0701 and acos 0.3333
+    -- = 1.2310.
+    local R = {}
+    for k, v in pairs(N) do R[k] = v end
+    R.turnRate = 2.0
+    local prof = { range = 1.2, angle = 0.72, swing = 0.95, hitAt = 0.4, hitEarly = 0.3, floorSwing = 1.0, floorHitAt = 0.5,
+        shove = 0.5, shoveHitAt = 0.2 }
+    T.truthy(Sim.inCone(R, prof, "swing", false, 1.36), "a swing 1.36 radians off")
+    T.truthy(not Sim.inCone(R, prof, "swing", false, 1.38), "a swing 1.38 radians off")
+    T.truthy(Sim.inCone(R, prof, "shove", false, 1.44), "a shove 1.44 radians off")
+    T.truthy(not Sim.inCone(R, prof, "shove", false, 1.46), "a shove 1.46 radians off")
+    T.truthy(Sim.inCone(R, prof, "swing", true, 1.06), "a floor blow 1.06 radians off")
+    T.truthy(not Sim.inCone(R, prof, "swing", true, 1.08), "a floor blow 1.08 radians off")
+    T.truthy(Sim.inCone(R, prof, "stomp", true, 1.22), "a stomp 1.22 radians off")
+    T.truthy(not Sim.inCone(R, prof, "stomp", true, 1.24), "a stomp 1.24 radians off")
+end)
+
+T.case("a blow lands only in its cone around where the survivor looks", function()
+    -- An idle zombie 1.0 tiles off (out of a bite's 0.72). Swung at, the survivor turns to it
+    -- as the strike is pressed, and planning closes the look on it from then at a strike's 3.4
+    -- radians a second; the blow lands at 0.356 s (answered at the latest), or at the soonest
+    -- 0.294 s (planning counts both). From 30 degrees off the look has come round by then;
+    -- from 120 (2.094 radians) it is still 2.094 - 3.4 x 0.294 = 1.094 radians off at the
+    -- soonest (and 0.884 at 0.356 s), outside the axe's cone (acos 0.72 = 0.767): no hit. (No
+    -- reflex.)
+    local function at(deg)
+        local a = math.rad(deg)
+        return Sim.play(state({ zed(math.cos(a), math.sin(a), { noticeIn = 10 }) }), { { kind = "swing", target = 1 } }, { rules = L })
+    end
+    T.near(at(30).damage, 0.35, 1e-6, "30 degrees off")
+    T.eq(at(120).damage, 0, "120 degrees off")
+end)
+
+T.case("a blow at a crawler aims at the floor only if the press finds it in reach", function()
+    -- The press looks for a target as the swing starts (calculateAttackVars): a crawler within
+    -- the floor blow's 1.2 + 0.1 tiles and in the look's cone makes it a floor blow. One 1.25
+    -- tiles off is 1.236 off at the press (0.04 s, crawling at 0.35 tiles/s): the floor blow
+    -- lands at 0.356 s and kills it (0.35 x 5) before its bite, started at once, lands at
+    -- 0.5128 s. One 1.4 tiles off is 1.386 off at the press, out of reach: the blow is a
+    -- standing one, which no zombie on the floor takes, though by the time it lands the
+    -- crawler (stopped to bite at 1.3 tiles) is in reach. (No reflex.)
+    local crawler = { crawling = true, speed = 0.35 }
+    local near = Sim.play(state({ zed(1.25, 0, crawler) }), { { kind = "swing", target = 1 } }, { rules = N })
+    T.eq(near.kills, 1, "in reach at the press")
+    T.eq(near.bites, 0, "in reach at the press: no bite")
+    local far = Sim.play(state({ zed(1.4, 0, crawler) }), { { kind = "swing", target = 1 } }, { rules = N })
+    T.eq(far.damage, 0, "out of reach at the press")
+end)
+
+T.case("a blow at a zombie on the floor must find it in the look's cone as it is pressed", function()
+    -- A floor blow's cone is the weapon's MinAngle divided by 1.5 (0.72 / 1.5 = 0.48: 61.3
+    -- degrees either side of the look), and the press must find the zombie inside it: the body
+    -- does not turn during a floor blow. A downed zombie 0.9 tiles off 50 degrees from the look
+    -- is killed (0.35 x 5); one 75 degrees off is not, the blow being a standing one.
+    local function at(deg)
+        local a = math.rad(deg)
+        return Sim.play(state({ zed(0.9 * math.cos(a), 0.9 * math.sin(a), { downLeft = 3.0 }) }), { { kind = "swing", target = 1 } }, { rules = N })
+    end
+    T.eq(at(50).kills, 1, "50 degrees off")
+    T.eq(at(75).damage, 0, "75 degrees off")
+end)
+
+T.case("bare hands stomp only a zombie on the floor the press finds in reach and in the look's cone", function()
+    -- A stomp's cone is bare hands' MinAngle divided by 1.5 (0.5 / 1.5: 70.5 degrees either
+    -- side of the look) and its reach 0.6 tiles. A downed zombie 0.5 tiles off 45 degrees from
+    -- the look is stomped (0.25 damage); one 80 degrees off is shoved at instead, which no
+    -- zombie on the floor takes.
+    local hands = { unarmed = true, range = 1.1, minRange = 0, swing = 0.83, damage = 0, hits = 1, angle = 0.5, endurance = 0.006 }
+    local function at(deg)
+        local a = math.rad(deg)
+        return Sim.play(state({ zed(0.5 * math.cos(a), 0.5 * math.sin(a), { downLeft = 3.0 }) }, nil, hands),
+            { { kind = "stomp", target = 1 } }, { rules = N })
+    end
+    T.near(at(45).damage, Rules.engine.stompDamage, 1e-6, "45 degrees off")
+    T.eq(at(80).damage, 0, "80 degrees off")
+end)
+
+T.case("an ambush swings only once the look will have come round", function()
+    -- A shambler 2.5 tiles straight behind lunges in at 2.5 tiles/s. The ambush turns the
+    -- survivor to it as it is pressed, and the look follows standing idle at 4.7 radians a
+    -- second. A blow pressed as the zombie arrives must land inside the axe's cone, so the
+    -- look must be within acos 0.72 + 3.4 x 0.294 = 1.767 radians of it at the press (turning
+    -- at a strike's 3.4 until the soonest landing): from pi, not before 1.375 / 4.7 = 0.293 s.
+    -- Pressed by the zombie's arrival alone (0.246 s), the look still 1.985 radians off, the
+    -- blow would land outside the cone and the bite (started at 0.712 s, 0.72 tiles off)
+    -- after the swing's guard. Waiting, the step from 0.3 s presses it (the zombie 1.75 tiles
+    -- off), and the blow lands by 0.656 s on target, before the bite.
+    local out = play(state({ zed(-2.5, 0) }), { { kind = "ambush", target = 1, dur = 1.5 } }, L)
+    T.truthy(out.damage >= 0.35 - 1e-6, "the blow landed")
     T.eq(out.bites, 0, "bites")
-    T.truthy(out.damage > 0, "the blow landed")
+end)
+
+T.case("a strike stops the survivor and turns it to its zombie as it is pressed", function()
+    -- Motor.strike stops the survivor and faces the zombie at the press; the engine starts the
+    -- swing 0.04 s later. Planning without dice, the look closes on the zombie at a strike's
+    -- pace (3.4 radians a second) from the press, as if the engine had answered at once: one
+    -- 90 degrees off is pi/2 - 3.4 x 0.04 = 1.4348 radians off the look as the swing starts.
+    local w = Sim.world(state({ zed(0, 1.0, { noticeIn = 10 }) }), L, { latency = 0.04 })
+    Sim.act(w, { kind = "swing", target = 1 })
+    T.near(w.me.fx, 0, 1e-9, "faced at the press (x)")
+    T.near(w.me.fy, 1, 1e-9, "faced at the press (y)")
+    T.near(Sim.lookGap(w, w.zs[1], 0.04), math.pi / 2 - 3.4 * 0.04, 1e-6, "the look at a strike's pace from the press")
+    -- Walking at 1.9 tiles a second, a strike pressed 0.05 s into a step stops the survivor
+    -- where it has got to, 0.095 tiles on, not back where the step started.
+    local walking = Sim.world(state({ zed(3, 0, { noticeIn = 10 }) }, { moving = true }), L, { latency = 0 })
+    Sim.act(walking, { kind = "move", x = 3, y = 0, speed = 1.9, dur = 0.6 })
+    walking.latency = 0.04
+    Sim.act(walking, { kind = "swing", target = 1 }, 0.05)
+    T.near(walking.me.x, 1.9 * 0.05, 1e-9, "stopped where it had got to")
+    T.truthy(not walking.me.moving, "stopped")
+    -- Just come to stand (it was walking) with a zombie 150 degrees off, past a turn-about's
+    -- 110: under doom (paces pinned at the measured 2.19 radians a second and 0.119 s) the
+    -- body waits 0.119 s before it turns about, longer than the engine may take to answer
+    -- (0.05 + 0.02 s). Planning holds the look still until the swing starts at 0.07 s, then
+    -- turns it at a strike's 2.19 radians a second: 2.618 - 2.19 x 0.03 = 2.5523 radians off
+    -- at 0.1 s.
+    local doom = Rules.with("doom", { turnRate = 2.19, idleWait = 0.05, idleWaitAbout = 0.119 })
+    local a150 = math.rad(150)
+    local about = Sim.world(state({ zed(math.cos(a150), math.sin(a150), { noticeIn = 10 }) }, { moving = true }), doom, { latency = 0.07 })
+    Sim.act(about, { kind = "swing", target = 1 })
+    Sim.step(about)
+    T.near(Sim.lookGap(about, about.zs[1], 0.1), a150 - 2.19 * 0.03, 1e-6, "still until the answer, then a strike's pace")
 end)
 
 T.case("a turned strike guards a bite only once the look has come round", function()
@@ -114,9 +250,10 @@ T.case("the look turns at the pace of what the survivor does, and not at all in 
     -- zombie behind (pi radians round) and holding, idle, the look is 1.0266 radians off the
     -- facing at 0.45 s (pi - 4.7 x 0.45), outside the guard's 0.7954, and 0.5566 at 0.55 s,
     -- inside. A swing turned on a zombie behind, standing, turns it at 3.4: 0.0816 radians off
-    -- at 0.9 s. One turned on a crawler behind is aimed at the floor: the body does not turn
-    -- until it is over at 1.0 s, so the look is still pi off at 0.9 s, and then turns at the
-    -- idle pace: pi - 4.7 x 0.2 = 2.2016 radians off at 1.2 s (no wait to come to stand).
+    -- at 0.9 s. One turned on a crawler 60 degrees off (1.0472 radians: inside the floor blow's
+    -- cone, acos(0.72 / 1.5) = 1.0701) is aimed at the floor: the body does not turn until it
+    -- is over at 1.0 s, so the look is still 1.0472 off at 0.9 s, and then turns at the idle
+    -- pace: 1.0472 - 4.7 x 0.2 = 0.1072 radians off at 1.2 s (no wait to come to stand).
     local R = Rules.with("normal", { turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0 })
     local prof = { range = 1.2, minRange = 0.61, swing = 0.95, hitAt = 0.3, hitEarly = 0.29, floorSwing = 1.0, floorHitAt = 0.3,
         shove = 0.7, shoveHitAt = 0.15, damage = 0.35, hits = 1, angle = 0.72 }
@@ -133,20 +270,21 @@ T.case("the look turns at the pace of what the survivor does, and not at all in 
     local swung = Sim.world(state({ zed(-0.5, 0) }, nil, prof), R, { latency = 0 })
     Sim.act(swung, { kind = "swing", target = 1 })
     T.near(off(swung, 0.9), math.pi - 3.4 * 0.9, 1e-6, "a standing strike's pace")
-    local floored = Sim.world(state({ zed(-0.5, 0, { crawling = true }) }, nil, prof), R, { latency = 0 })
+    local a = math.rad(60)
+    local floored = Sim.world(state({ zed(0.5 * math.cos(a), 0.5 * math.sin(a), { crawling = true }) }, nil, prof), R, { latency = 0 })
     Sim.act(floored, { kind = "swing", target = 1 })
-    T.near(off(floored, 0.9), math.pi, 1e-6, "frozen in a floor strike")
-    T.near(off(floored, 1.2), math.pi - 4.7 * 0.2, 1e-6, "then the idle pace")
+    T.near(off(floored, 0.9), a, 1e-6, "frozen in a floor strike")
+    T.near(off(floored, 1.2), a - 4.7 * 0.2, 1e-6, "then the idle pace")
     -- A body just come to stand waits before it turns: pinned at 0.1 s, or 0.25 s when it must
-    -- turn about (over 110 degrees off). The floor strike behind over at 1.0 s, the look is still
-    -- pi off at 1.2 s and pi - 4.7 x 0.15 = 2.4366 radians at 1.4. One on a crawler 60 degrees
-    -- off (1.0472 radians) waits 0.1 s: 1.0472 - 4.7 x 0.1 = 0.5772 radians off at 1.2 s.
+    -- turn about (over 110 degrees off). Its facing turned to a zombie behind while a floor
+    -- strike is under way until 1.0 s, the look is still pi off at 1.2 s and pi - 4.7 x 0.15 =
+    -- 2.4366 radians at 1.4. A floor strike at a crawler 60 degrees off waits 0.1 s: 1.0472 -
+    -- 4.7 x 0.1 = 0.5772 radians off at 1.2 s.
     local W = Rules.with("normal", { turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0.1, idleWaitAbout = 0.25 })
-    local waiting = Sim.world(state({ zed(-0.5, 0, { crawling = true }) }, nil, prof), W, { latency = 0 })
-    Sim.act(waiting, { kind = "swing", target = 1 })
+    local waiting = Sim.world(state({ zed(-3, 0) }, { busy = 1.0, floorUntil = 1.0 }, prof), W, { latency = 0 })
+    Sim.act(waiting, { kind = "ambush", target = 1, dur = 2 })
     T.near(off(waiting, 1.2), math.pi, 1e-6, "waiting to turn about")
     T.near(off(waiting, 1.4), math.pi - 4.7 * 0.15, 1e-6, "then turning at the idle pace")
-    local a = math.rad(60)
     local aside = Sim.world(state({ zed(0.5 * math.cos(a), 0.5 * math.sin(a), { crawling = true }) }, nil, prof), W, { latency = 0 })
     Sim.act(aside, { kind = "swing", target = 1 })
     T.near(off(aside, 1.05), a, 1e-6, "waiting a shorter while")
@@ -283,21 +421,26 @@ T.case("a shambler walking in is met by an ambush swing", function()
     T.eq(out.bites, 0, "bites")
 end)
 
-T.case("two fast zombies from opposite sides: a swing leaves the back open, shoves do not", function()
-    -- One 0.6 tiles ahead (biting at once), one 2.0 tiles behind (0.5 tiles off by 0.6 s, its
-    -- bite landing at 1.11 s). Swinging at the first (from 0.04 s, 0.95 s long) leaves the
-    -- reflex free only at 1.0 s, too late for any strike to stop that bite: its swing at it
-    -- starts at 1.04 s and lands at 1.356 s, and its guard covers it only once the look has
-    -- turned about, (pi - acos 0.7) / turnRate later.
+T.case("two fast zombies, ahead and to a side: a swing leaves the side open, shoves do not", function()
+    -- One 0.6 tiles ahead (biting at once), one 2.0 tiles off 75 degrees (1.309 radians) to a
+    -- side (stopped 0.72 tiles off to bite at 0.6 s, landing at 1.11 s). Swinging at the first
+    -- (from 0.04 s, 0.95 s long) leaves the reflex free only at 1.0 s, too late for any strike
+    -- to stop that bite: a strike at it starts at 1.04 s, a blow lands at 1.356 s, and a guard
+    -- covers it only once the look has come (1.309 - acos 0.7) / 3.4 = 0.151 s round.
     -- Shoving the first instead frees us at 0.72 s (0.04 latency, 0.82 of the 0.83 s shove);
-    -- at the next step, 0.8 s, the reflex shoves the second, landing at 0.99 s, before its
-    -- bite. Played for 1.5 s: the first, reeling until about 0.88 s (the measured median
-    -- stagger) and pushed a tile back, cannot land its next bite before about 1.7 s.
+    -- at the next step, 0.8 s, the reflex strikes the second, which the look can come round
+    -- to in time (a shove lands 0.15 s after its press, the look 1.309 - 3.4 x 0.15 = 0.80
+    -- radians off it, inside the shove's acos 0.5 = 1.05; a swing's guard is up from the
+    -- front by 1.0 s), before its bite. Played for 1.5 s: the first, reeling until about
+    -- 0.88 s (the measured median stagger) and pushed a tile back, cannot land its next bite
+    -- before about 1.7 s.
     local fast = { speed = 1.3 }
-    local swung = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "swing", target = 1 } }, N, { horizon = 1.5 })
-    T.truthy(swung.bites >= 1, "swing leaves the back open")
-    local shoved = play(state({ zed(0.6, 0, fast), zed(-2.0, 0, fast) }), { { kind = "shove", target = 1 } }, N, { horizon = 1.5 })
-    T.eq(shoved.bites, 0, "shove then shove")
+    local a = math.rad(75)
+    local function zeds() return { zed(0.6, 0, fast), zed(2.0 * math.cos(a), 2.0 * math.sin(a), fast) } end
+    local swung = play(state(zeds()), { { kind = "swing", target = 1 } }, L, { horizon = 1.5 })
+    T.truthy(swung.bites >= 1, "swing leaves the side open")
+    local shoved = play(state(zeds()), { { kind = "shove", target = 1 } }, L, { horizon = 1.5 })
+    T.eq(shoved.bites, 0, "shove then strike")
 end)
 
 T.case("a zombie climbing in through a window can lunge at anyone near", function()

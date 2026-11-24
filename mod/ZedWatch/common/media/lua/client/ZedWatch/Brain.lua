@@ -301,19 +301,27 @@ end
 -- the front of the look does nothing during either) and a bare-handed one does not strike at
 -- all. Too close for a blow to land (Rules.swingMinReach), a shove makes room where a swing
 -- would only guard, if it is clear. With another zombie able to bite before a strike is over
--- and answered, the reflex does not commit to it blindly: the planner weighs the moment.
+-- and answered, the reflex does not commit to it blindly: the planner weighs the moment. A
+-- strike lands only in its cone around where the survivor looks, which turns after the
+-- facing (Sim.inCone): one the look cannot come round for in time is the planner's too (it
+-- turns to the zombie first).
 function Brain.reflexKind(w, n, onlyShove)
     local R, me, prof = w.R, w.me, w.prof
     local d = dist(n.x, n.y, me.x, me.y)
-    local shoveOk = d >= R.shoveTooClose and d <= R.shoveReach
-    if prof.unarmed or onlyShove then return shoveOk and "shove" or nil end
+    local gap = Sim.lookGap(w, n)
+    local shoveReach = d >= R.shoveTooClose and d <= R.shoveReach
+    local shoveOk = shoveReach and Sim.inCone(R, prof, "shove", false, gap)
+    if prof.unarmed or onlyShove then
+        if shoveOk then return "shove" end
+        return nil, shoveReach and "plan" or nil
+    end
     if shoveOk and d < R.swingMinReach + Brain.REFLEX_INSIDE then
         -- Unless another could bite before the shove is over and answered: then the planner
         -- weighs it (a swing that only guards guards longer).
         if Brain.clearFor(w, n, "shove") then return "shove" end
         return nil, "plan"
     end
-    if Brain.clearFor(w, n, "swing") then return "swing" end
+    if Sim.inCone(R, prof, "swing", false, gap) and Brain.clearFor(w, n, "swing") then return "swing" end
     -- Another could bite before a swing is over and answered: a shove frees us sooner.
     if shoveOk and (d <= Brain.REFLEX_SHOVE or Brain.clearFor(w, n, "shove")) then return "shove" end
     return nil, "plan"
@@ -357,11 +365,16 @@ function Brain.candidates(state, opts)
         local floor = (z.downLeft or 0) > 0 or z.crawling
         if (z.climbLeft or 0) <= 0 then
             if floor then
-                if not prof.unarmed and d <= prof.range - R.rangeMargin + 0.1 and allow("swing", d) then out[#out + 1] = { { kind = "swing", target = i } } end
-                if prof.unarmed and d <= R.stompReach and allow("stomp", d) then out[#out + 1] = { { kind = "stomp", target = i } } end
+                local reach = prof.unarmed and R.stompReach or Sim.floorReach(prof, R)
+                if not prof.unarmed and d <= reach and allow("swing", d) then out[#out + 1] = { { kind = "swing", target = i } } end
+                if prof.unarmed and d <= reach and allow("stomp", d) then out[#out + 1] = { { kind = "stomp", target = i } } end
+                -- Face it and strike it on the floor once the look has come round to it (the
+                -- press must find it in the look's cone) and a crawler has come into reach.
+                if (d <= reach or z.crawling) and d <= 4.5 and allow("ambush", d) then
+                    out[#out + 1] = { { kind = "ambush", target = i, dur = 1.5 } }
+                end
                 -- Close in on a crawler or a downed zombie and strike it on the floor the
                 -- moment it is in reach (a crawler bites from 1.3 tiles: met, not waited for).
-                local reach = prof.unarmed and R.stompReach or prof.range - R.rangeMargin + 0.1
                 if d > reach and d <= 4.5 and allow(prof.unarmed and "stomp" or "swing", reach)
                     and (not opts.canMove or opts.canMove(me.x, me.y, z.x, z.y, walk)) then
                     out[#out + 1] = { { kind = "engage", target = i, speed = walk } }
