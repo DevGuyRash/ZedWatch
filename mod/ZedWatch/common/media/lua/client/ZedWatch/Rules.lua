@@ -54,6 +54,19 @@ Rules.speed = SPEED
 -- crawler's value in a branch crawlers have already left.
 local attack = Facts.formulas["IsoZombie.getShouldAttack"]
 
+-- Where a bite comes from (IsoGameCharacter.testDotSideEnum's constants): against where the
+-- survivor looks, a zombie is in front over the first (0.7: within 45.6 degrees), behind under
+-- the third (-0.5), else on a side. Where it looks is its animated body and twist
+-- (getLookAngleRadians), which turn after its facing: during a strike at the pace measured
+-- in game (Measured.turn: the profiles' turnRate).
+local sides = Facts.formulas["IsoGameCharacter.testDotSideEnum"]
+
+-- A bite that got through, as it lands (AttackState.triggerPlayerReaction's constants): a
+-- standing zombie farther than the first (1.0 tiles) or a crawler farther than the second
+-- (1.3) misses; a shove voids one from the front, and one from a side when the engine's
+-- Rand.Next(fourth: 100) comes out over the fifth (75): 24 times in 100.
+local landing = Facts.formulas["AttackState.triggerPlayerReaction"]
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
@@ -64,11 +77,17 @@ Rules.engine = {
     biteDone = played(bite.start) + played(bite.success),              -- a bite that got through is over
     biteFailDone = played(bite.start) + played(bite.fail),             -- one that missed is over
     seenToBite = bite.seen,  -- the start node needs the target seen this long (targetSeenTime)
-    -- The guard (AttackState AttackCollisionCheck, IsoGameCharacter.testDotSideEnum): a bite
-    -- landing from within acos(0.7) = 45.6 degrees of the survivor's facing does nothing while
-    -- a weapon swing is under way, unless it is aimed at the floor. A shove leaves the attack
-    -- type empty and does not guard (measured: bites landed during shoves).
-    guardDot = 0.7,
+    -- The guards (AttackState: the AttackCollisionCheck event and triggerPlayerReaction): a
+    -- bite landing from the front of where the survivor looks does nothing while a strike not
+    -- aimed at the floor is under way. A weapon's guards from its press, when the attack type
+    -- is set (CombatManager.pressedAttack), until its swing state ends and clears it; a
+    -- shove's (bare hands' attack type is none: WeaponType) by the shove flag, over the same
+    -- span, and it also voids a share of the bites from a side.
+    guardDot = sides[1],
+    behindDot = sides[3],
+    shoveSide = (landing[4] - 1 - landing[5]) / landing[4], -- share of side bites a shove voids
+    landReach = landing[1],        -- a standing zombie's bite misses from farther than this as it lands
+    crawlerLandReach = landing[2], -- a crawler's
     -- Lunges (IsoZombie: within 3.5 tiles, same floor, a clear line). Measured about 2.5-2.6 tiles/s.
     lungeRange = 3.5,
     -- A zombie climbing in through a window can lunge through it and knock the survivor
@@ -114,7 +133,11 @@ Rules.profiles = {
         release = 0.85,          -- share of the clip after which the survivor can act again (measured
                                  -- 0.80-0.83: axe 0.98 of 1.18 s, bat 0.78 of 0.97, shove 0.69 of 0.83)
         moveStart = 0.2,         -- s from standing to moving
-        turn = 0.15,             -- s before the guard covers a direction just turned to
+        turnRate = 2.9,          -- radians a second the look closes on a new facing during a strike
+                                 -- (measured: Rules.MEASURED)
+        biteLate = 0.18,         -- s a bite lands after its clips say (measured: Rules.MEASURED);
+                                 -- a guard must last this much longer to cover it
+        shoveSideShare = 0,      -- share of the engine's chance that a shove voids a side bite
         latency = 0.05,          -- s from a decision to the engine acting on it ...
         jitter = 0.02,           -- ... and up to this much more (the frame it lands in; the attack
                                  -- event fires in the frame of the request, measured): plans assume
@@ -140,14 +163,16 @@ Rules.profiles = {
     },
     normal = {
         lungeSpeed = 2.5, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 1.0, hitPush = 0.2,
-        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turn = 0.1, latency = 0.02, jitter = 0.02,
+        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turnRate = 3.4, biteLate = 0.08, shoveSideShare = 1,
+        latency = 0.02, jitter = 0.02,
         knockdown = 1, multiHit = true, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
         recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
         shoveReach = 1.0, swingMinReach = 0.4,
     },
     happy = {
         lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
-        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turn = 0.05, latency = 0, jitter = 0,
+        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turnRate = 4.4, biteLate = 0, shoveSideShare = 1,
+        latency = 0, jitter = 0,
         knockdown = 1, multiHit = true, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
         recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
         shoveReach = 1.1, swingMinReach = 0.3,
@@ -156,22 +181,27 @@ Rules.profiles = {
 
 -- Measured in game (Measured.lua, written from the lab's combat traces by `zw-lab calibrate`):
 -- doom takes the worst reading the game has shown, normal the median, happy the best; which
--- end is worse for the survivor is given here. With fewer than MIN_MEASURED readings, a
--- profile keeps its own value above.
+-- end is worse for the survivor is given here, and what part of a reading the engine's own
+-- facts already account for (taken off, never below none). With fewer than MIN_MEASURED
+-- readings, a profile keeps its own value above.
 Rules.MIN_MEASURED = 20
-Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse }
+Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse, accounted for }
     hitReaction = { "hitReaction", "shorter" },   -- a zombie reeling from a blow comes on again sooner
     shoveStagger = { "shoveStagger", "shorter" }, -- a shoved zombie comes on again sooner
     recoil = { "recoil", "longer" },              -- the survivor reels longer after a bite
     bumpTime = { "bump", "longer" },              -- a bump halts the survivor longer
     fallTime = { "fall", "longer" },              -- a fall keeps it down longer (the fall and getting up)
+    turnRate = { "turn", "slower" },              -- the look turns to a new facing slower
+    biteLate = { "biteLand", "longer", Rules.engine.biteLand }, -- a bite lands later than its clips say
 }
 for name, how in pairs(Rules.MEASURED) do
     local m = Measured[how[1]]
     if m and (m.n or 0) >= Rules.MIN_MEASURED then
         local worst, best = m.min, m.max
         if how[2] == "longer" then worst, best = m.max, m.min end
-        Rules.profiles.doom[name], Rules.profiles.normal[name], Rules.profiles.happy[name] = worst, m.median, best
+        local less = how[3]
+        local function value(v) return less and math.max(0, v - less) or v end
+        Rules.profiles.doom[name], Rules.profiles.normal[name], Rules.profiles.happy[name] = value(worst), value(m.median), value(best)
     end
 end
 Rules.measured = Measured

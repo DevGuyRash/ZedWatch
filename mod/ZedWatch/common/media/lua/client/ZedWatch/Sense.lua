@@ -115,6 +115,17 @@ function Sense.canStrike(player)
         and not player:isSitOnGround() and Sense.recoilLeft(player) == nil
 end
 
+-- Is a guard up (the engine's tests as a bite lands, AttackState): a strike not aimed at the
+-- floor under way, a weapon's by its attack type (set at the press, cleared as its swing
+-- state ends), a shove's by the shove flag (bare hands' attack type is none). Returns up and
+-- whether it is a shove's.
+function Sense.guarding(player)
+    if player:isAimAtFloor() then return false, false end
+    local shoving = player:isDoShove()
+    local attack = player:getVariableString("AttackType")
+    return shoving or (attack ~= nil and attack ~= ""), shoving
+end
+
 -- Seconds a recoil still keeps the survivor from acting, or nil when there is none. The
 -- engine ignores attacks during them (measured in the lab: a bite's hit reaction lasts
 -- 1.5-2.9 s, a bump about 0.5 s, getting up after a fall about 1.1 s).
@@ -283,6 +294,7 @@ end
 function Sense.snapshot(player, ctl)
     local t = now()
     local stats = player:getStats()
+    local look = player:getLookAngleRadians()
     local me = {
         x = player:getX(), y = player:getY(), z = math.floor(player:getZ()),
         endurance = stats:get(CharacterStat.ENDURANCE),
@@ -299,8 +311,11 @@ function Sense.snapshot(player, ctl)
         strength = player:getPerkLevel(Perks.Strength),
         sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
         indoors = player:getCurrentBuilding() ~= nil,
-        -- Facing: a bite from within about 45 degrees of it does nothing while we swing or shove.
+        -- Facing, and where the survivor looks: its animated body and twist, which turn after
+        -- the facing. A bite from the front of the look does nothing while we swing or shove
+        -- (Rules.engine.guardDot).
         fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(),
+        lx = math.cos(look), ly = math.sin(look),
         building = player:getCurrentBuilding(),
     }
     local prev = ctl.prevZeds or {}

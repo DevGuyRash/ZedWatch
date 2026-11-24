@@ -290,7 +290,9 @@ function Arena.run(sc)
         -- planner is thought about at once, half a think step after the last at the soonest,
         -- as the game's controller does.
         if Sim.isFree(w) and not w.me.moving then
-            local kind, target = Brain.reflex(w.me, Sim.observe(w), weapon, { onlyShove = onlyShove })
+            local lx, ly = Sim.lookAt(w, w.t)
+            local now = { x = w.me.x, y = w.me.y, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly }
+            local kind, target = Brain.reflex(now, Sim.observe(w), weapon, { onlyShove = onlyShove })
             if kind then
                 apply({ kind = kind, entry = target }, "reflex")
             elseif target == "plan" then
@@ -305,12 +307,14 @@ function Arena.run(sc)
             local mx, my = w.me.x, w.me.y
             local snap = { t = w.t, me = { x = mx, y = my, z = 0 }, zeds = entries }
             local s = Threat.assess(snap, model, memory)
-            local me = { x = mx, y = my, z = 0, fx = w.me.fx, fy = w.me.fy, endurance = endurance,
+            local lx, ly = Sim.lookAt(w, w.t)
+            local me = { x = mx, y = my, z = 0, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly, endurance = endurance,
                 strength = char.strength, heavyLoad = char.heavy, canStomp = true }
             local view = {
                 me = me, summary = s, prof = weapon, character = char, level = level,
                 cornered = (s.coverage or 0) > 0.75 or trappedT > w.t - 2, fighting = tactic == "fight",
-                free = Sim.isFree(w), busy = math.max(0, w.me.free - w.t), moving = w.me.moving,
+                free = Sim.isFree(w), busy = math.max(0, w.me.free - w.t), guard = math.max(0, w.me.guard - w.t),
+                shoving = w.me.shoving, moving = w.me.moving,
                 walk = me0.walk, run = me0.run, sprint = me0.sprint, routeGoal = routeGoal, rules = planRules,
                 explain = trace == "explain",
             }

@@ -7,8 +7,9 @@ local Brain = require "ZedWatch/Brain"
 -- the normal profile (the measured medians): a bite starts within 0.72 tiles once the zombie
 -- has watched its target 0.5 s, is decided at the end of its 0.3333 s start clip played at
 -- 1.04 (0.3205 s) and lands a fifth into the 1.0 s success clip at 1.04, 0.5128 s after its
--- start (GameFacts.bites, from the game's zombie attack animations); a
--- bite from the front does nothing during our swing (not our shove); pursuers within 3.5
+-- start (GameFacts.bites, from the game's zombie attack animations), and misses a survivor
+-- more than 1.0 tiles off by then; a bite from the front of where we look does nothing during
+-- our swing or shove (the look turns after the facing); pursuers within 3.5
 -- tiles lunge at 2.5 tiles/s; a swing's blow is checked a quarter of the way into its
 -- animation clip (GameFacts) and lands 0.025 s later: for the axe below, whose 0.95 s swing
 -- is 0.82 of its clip, 0.316 s after the engine starts it, and at the soonest (the engine's
@@ -69,11 +70,36 @@ T.case("the guard covers only the front", function()
     T.near(out.firstBite, 0.1 + LAND, 1e-6, "when")
 end)
 
-T.case("a swing turned on a biter guards it once we face it", function()
+T.case("a swing turned on a biter behind stops it with its blow", function()
     -- A zombie 0.7 tiles behind starts a bite at once (landing at 0.5128 s). The reflex turns
-    -- and swings at it; after 0.1 s of turning the guard covers it, before the bite lands.
+    -- and swings at it: the blow follows the facing at once and lands at 0.04 + 0.316 s, over
+    -- 0.08 s before the bite, and stops it; the look would cover it only after turning
+    -- (pi - acos 0.7) / turnRate, about 0.7 s, too late to guard.
     local out = play(state({ zed(-0.7, 0) }), { { kind = "wait", dur = 2.0 } })
     T.eq(out.bites, 0, "bites")
+    T.truthy(out.damage > 0, "the blow landed")
+end)
+
+T.case("a turned strike guards a bite only once the look has come round", function()
+    -- The look closes on a new facing at 3.4 radians a second (pinned here), and the guard
+    -- covers a zombie once it is within acos(0.7) = 0.7954 radians of it. A swing at a zombie
+    -- 0.38 tiles behind (inside the blow's 0.4-tile least reach: it misses) starts at 0.04 s
+    -- (answered at the latest) and covers it only from 0.04 + (pi - 0.7954) / 3.4 = 0.730 s,
+    -- after the bite lands at 0.5128 s: bitten. One 60 degrees off is covered from 0.04 +
+    -- (1.0472 - 0.7954) / 3.4 = 0.114 s and until the swing ends at 0.99 s, past the bite
+    -- landing and its 0.08 s of lateness: guarded. (No reflex.)
+    local R = Rules.with("normal", { turnRate = 3.4, biteLate = 0.08 })
+    local behind = Sim.play(state({ zed(-0.38, 0) }), { { kind = "swing", target = 1 } }, { rules = R, horizon = 0.9 })
+    T.eq(behind.bites, 1, "bitten from behind while the look turns")
+    T.near(behind.firstBite, LAND, 1e-6, "when")
+    local a = math.rad(60)
+    local aside = Sim.play(state({ zed(0.38 * math.cos(a), 0.38 * math.sin(a)) }), { { kind = "swing", target = 1 } },
+        { rules = R, horizon = 0.9 })
+    T.eq(aside.bites, 0, "guarded 60 degrees off")
+    -- The same 60 degrees off with a shove: it guards as a swing does.
+    local shoved = Sim.play(state({ zed(0.3 * math.cos(a), 0.3 * math.sin(a)) }), { { kind = "shove", target = 1 } },
+        { rules = R, horizon = 0.9 })
+    T.eq(shoved.bites, 0, "a shove guards too")
 end)
 
 T.case("a survivor already running outruns a zombie at its heels", function()
@@ -83,24 +109,49 @@ T.case("a survivor already running outruns a zombie at its heels", function()
     T.eq(out.bites, 0, "bites")
 end)
 
-T.case("a bite already under way is not outrun from a standstill", function()
-    -- The bite started 0.2 s ago: it is decided 0.1205 s from now, before we are moving
-    -- (0.15 s to get going), so it succeeds and lands at 0.3128 s.
-    local out = Sim.play(state({ zed(-0.7, 0, { biteAt = 0.2, outcome = "start" }) }),
-        { { kind = "move", x = 20, y = 0, speed = 3.7 } }, { rules = N, stopOnBite = true })
-    T.eq(out.bites, 1, "bites")
-    T.near(out.firstBite, LAND - 0.2, 1e-6, "when")
+T.case("a shove voids a bite from a side only when the engine's roll does", function()
+    -- Shoving a zombie 0.6 tiles ahead (from 0.04 s) while another, 0.5 tiles off square to
+    -- the side (a dot of 0: neither in front, over 0.7, nor behind, under -0.5), bites at once:
+    -- its bite lands at 0.5128 s inside the shove, which voids it on 24 rolls in 100 (normal:
+    -- the whole chance; doom: none of it). The one ahead is shoved at 0.19 s, before its own
+    -- bite.
+    local function aside(R, roll)
+        local w = Sim.world(state({ zed(0.6, 0), zed(0, 0.5) }), R, { rng = function() return roll end, latency = 0.04 })
+        Sim.act(w, { kind = "shove", target = 1 })
+        while w.t < 0.7 do Sim.step(w) end
+        return w.out.bites
+    end
+    T.eq(aside(N, 0.1), 0, "the roll comes out")
+    T.eq(aside(N, 0.5), 1, "the roll does not")
+    T.eq(aside(D, 0.1), 1, "doom counts on no roll")
 end)
 
-T.case("a shove too late to stop a bite neither stops nor delays it", function()
+T.case("a bite under way is outrun only out of its reach as it lands", function()
+    -- Running from 0.7 tiles at 3.7 tiles/s, moving 0.15 s after starting. A bite started
+    -- 0.3 s ago is decided 0.0205 s from now (still in reach: it succeeds) and lands at
+    -- 0.2128 s, when we are 0.7 + 3.7 x 0.0628 = 0.932 tiles off, within 1.0: bitten. One
+    -- started 0.2 s ago is decided at 0.1205 s, before we move, but lands at 0.3128 s, when
+    -- we are 0.7 + 3.7 x 0.1628 = 1.302 tiles off: it misses.
+    local caught = Sim.play(state({ zed(-0.7, 0, { biteAt = 0.3, outcome = "start" }) }),
+        { { kind = "move", x = 20, y = 0, speed = 3.7 } }, { rules = N, stopOnBite = true })
+    T.eq(caught.bites, 1, "bitten within reach")
+    T.near(caught.firstBite, LAND - 0.3, 1e-6, "when")
+    local away = Sim.play(state({ zed(-0.7, 0, { biteAt = 0.2, outcome = "start" }) }),
+        { { kind = "move", x = 20, y = 0, speed = 3.7 } }, { rules = N, stopOnBite = true, horizon = 1.0 })
+    T.eq(away.bites, 0, "outrun")
+end)
+
+T.case("a shove too late to stop a bite from the front still guards it", function()
     -- The bite started 0.3 s ago, 0.5 tiles ahead: it is decided at 0.0205 s (in reach) and
-    -- lands at 0.2128 s. The shove, answered at 0.04 s (the latest), lands at 0.19 s: under 0.08 s
-    -- before the bite, too late to stop it. The zombie reels back, and its bite lands on time.
+    -- lands at 0.2128 s. The shove, answered at 0.04 s (the latest), lands at 0.19 s: under
+    -- 0.08 s before the bite, too late to stop it, but under way from 0.04 s with the zombie in
+    -- front, it voids the bite. Its clip over at 0.982 s, the zombie (pushed to 1.5 tiles, its stagger
+    -- over) lunges back at 2.5 tiles/s, is in reach by the step ending at 1.3 s, and lands its
+    -- next bite at 1.3 + 0.5128 s.
     local out = Sim.play(state({ zed(0.5, 0, { biteAt = 0.3, outcome = "start" }) }),
         { { kind = "shove", target = 1 } }, { rules = N, stopOnBite = true })
     T.eq(out.stun, 1, "shoved")
-    T.eq(out.bites, 1, "bites")
-    T.near(out.firstBite, LAND - 0.3, 1e-6, "when")
+    T.near(out.firstBite, 1.3 + LAND, 1e-6, "only the next bite lands")
 end)
 
 T.case("a shove buys the time a bite needs, and hits what is in reach when it lands", function()
@@ -144,8 +195,9 @@ end)
 T.case("two fast zombies from opposite sides: a swing leaves the back open, shoves do not", function()
     -- One 0.6 tiles ahead (biting at once), one 2.0 tiles behind (0.5 tiles off by 0.6 s, its
     -- bite landing at 1.11 s). Swinging at the first (from 0.04 s, 0.95 s long) leaves the
-    -- reflex free only at 1.0 s, too late for a shove to stop that bite, so it swings to guard:
-    -- started at 1.04 s and turning about, it guards from 1.14 s, after the bite lands.
+    -- reflex free only at 1.0 s, too late for any strike to stop that bite: its swing at it
+    -- starts at 1.04 s and lands at 1.356 s, and its guard covers it only once the look has
+    -- turned about, (pi - acos 0.7) / turnRate later.
     -- Shoving the first instead frees us at 0.72 s (0.04 latency, 0.82 of the 0.83 s shove);
     -- at the next step, 0.8 s, the reflex shoves the second, landing at 0.99 s, before its
     -- bite. Played for 1.5 s: the first, reeling until about 0.88 s (the measured median

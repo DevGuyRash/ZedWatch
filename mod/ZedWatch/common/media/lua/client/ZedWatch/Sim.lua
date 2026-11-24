@@ -15,8 +15,10 @@
 -- late. Without one, chance resolves to the profile's own worst case.
 --
 -- State (built by Brain.state from what Sense or the arena sees):
---   me   = { x, y, fx, fy (facing), busy (s until free), guard (s of a guarding swing left),
---            moving, walk, run, sprint (tiles/s) }
+--   me   = { x, y, fx, fy (facing), lx, ly (where it looks: its body follows the facing at the
+--            profile's turnRate; default the facing), busy (s until free), guard (s of a
+--            guarding strike left), shoving (that strike is a shove), moving, walk, run,
+--            sprint (tiles/s) }
 --   zeds = { { x, y, speed, crawling, downLeft, staggerLeft, staggerKind, climbLeft, noticeIn,
 --              seen, health, biteAt (s since its bite started), outcome, pauseAt, pauseFor } }
 --          pauseAt/pauseFor/pauseAround (tests): the first time it comes within pauseAt tiles
@@ -59,7 +61,9 @@ function Sim.world(state, R, opts)
             x = m0.x, y = m0.y, fx = m0.fx or 1, fy = m0.fy or 0,
             -- `free`: committed until then (a strike, a shove, a stomp, recoiling, falling);
             -- `till`: the current action's own end (moves, holds, ambushes are interruptible).
-            free = m0.busy or 0, till = m0.busy or 0, guard = m0.guard or 0, guardFrom = 0, floor = false,
+            free = m0.busy or 0, till = m0.busy or 0, guard = m0.guard or 0, shoving = m0.shoving or false, floor = false,
+            -- Where it looks (lx, ly) as of lookT: from there it turns after the facing.
+            lx = m0.lx or m0.fx or 1, ly = m0.ly or m0.fy or 0, lookT = 0,
             moving = m0.moving or false, vx = 0, vy = 0, go = 0, stopAt = 0,
             walk = m0.walk or 1.9, run = m0.run or 3.7, sprint = m0.sprint or 4.6,
         },
@@ -131,16 +135,42 @@ function Sim.nearestStanding(w, maxD, x, y)
     return best, bestD
 end
 
+-- Where the survivor looks at time t: its animated body and twist (the engine's look, which
+-- decides the guard and the side a bite comes from) close on the facing at the profile's
+-- turnRate, from where they were at lookT.
+local function lookAt(w, t)
+    local me = w.me
+    local fx, fy, lx, ly = me.fx, me.fy, me.lx, me.ly
+    local c = lx * fx + ly * fy
+    local gap = math.acos(c > 1 and 1 or (c < -1 and -1 or c))
+    local left = gap - w.R.turnRate * math.max(0, t - me.lookT)
+    if left <= 0 then return fx, fy end
+    -- The facing turned back by what is left, toward the side the look is on.
+    local s = (fx * ly - fy * lx) >= 0 and 1 or -1
+    local cs, sn = math.cos(left), s * math.sin(left)
+    return fx * cs - fy * sn, fx * sn + fy * cs
+end
+Sim.lookAt = lookAt
+
+-- Seconds until the guard covers a zombie `angle` radians off where the survivor looks: the
+-- look closes on it at the profile's turnRate until it is inside the guard's cone.
+function Sim.turnTime(R, angle)
+    return math.max(0, angle - math.acos(R.guardDot)) / R.turnRate
+end
+
+-- Turn to face (nx, ny) at time t: the look goes on from where it has got to.
+local function setFacing(w, nx, ny, t)
+    local me = w.me
+    me.lx, me.ly = lookAt(w, t)
+    me.lookT = t
+    me.fx, me.fy = nx, ny
+end
+
 local function face(w, z, t)
     local me = w.me
     local dx, dy = z.x - me.x, z.y - me.y
     local d = math.sqrt(dx * dx + dy * dy)
-    if d > 1e-6 then
-        local nx, ny = dx / d, dy / d
-        -- The guard covers a direction only once we have turned to it.
-        if nx * me.fx + ny * me.fy < w.R.guardDot then me.guardFrom = (t or w.t) + w.R.turn end
-        me.fx, me.fy = nx, ny
-    end
+    if d > 1e-6 then setFacing(w, dx / d, dy / d, t or w.t) end
 end
 
 local function halt(w)
@@ -214,24 +244,27 @@ function Sim.act(w, a, at, pressed)
         end
         me.free = t + (floor and prof.floorSwing or prof.swing)
         me.till = me.free
+        -- It guards from the press until the swing is over, unless aimed at the floor.
         me.guard = floor and 0 or me.free
-        me.floor = floor
+        me.floor, me.shoving = floor, false
         -- `early`: the soonest the blow could have landed (pressed and answered at once, the
         -- fastest roll). Planning without dice, a blow counts only if it reaches then too.
         w.pending = { t = t + hitAt, kind = "swing", z = z, floor = floor,
             early = (not w.rng and not floor) and math.min(t + hitAt, pressed + prof.hitEarly) or nil }
         out.effort = out.effort + (prof.endurance or 0.01)
     elseif a.kind == "shove" then
-        -- A shove does not guard (it leaves the attack type empty). Turned toward its zombie, it
-        -- hits whatever is in its cone and reach when it lands (see resolve).
+        -- A shove guards as a swing does (by the shove flag), and voids a share of side bites
+        -- too. Turned toward its zombie, it hits whatever is in its cone and reach when it
+        -- lands (see resolve).
         halt(w); face(w, z, t)
-        me.free, me.guard, me.floor = t + prof.shove, 0, false
+        me.free, me.floor, me.shoving = t + prof.shove, false, true
+        me.guard = me.free
         me.till = me.free
         w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z }
         out.effort = out.effort + (prof.endurance or 0.01) * 0.5
     elseif a.kind == "stomp" then
         halt(w); face(w, z, t)
-        me.free, me.guard, me.floor = t + R.stompTime, 0, true
+        me.free, me.guard, me.floor, me.shoving = t + R.stompTime, 0, true, false
         me.till = me.free
         w.pending = { t = t + R.stompHit, kind = "stomp", z = z }
         out.effort = out.effort + (prof.endurance or 0.01)
@@ -252,7 +285,7 @@ function Sim.act(w, a, at, pressed)
         me.guard, me.engage = 0, nil
         if d > 1e-6 then
             me.vx, me.vy = dx / d * a.speed, dy / d * a.speed
-            me.fx, me.fy = dx / d, dy / d
+            setFacing(w, dx / d, dy / d, t)
             me.go = me.moving and t or t + R.moveStart
             me.stopAt = me.go + d / a.speed
             me.moving = true
@@ -368,6 +401,11 @@ local function resolve(w, p)
             end
         end
         if best then
+            -- A bite it is too late to stop lands first, from where the zombie stood (as for
+            -- blows): the push comes after.
+            if best.biteT0 and not best.landed and not interrupts(w, best, p.t) then
+                biteStep(w, best, w.t, best.biteT0 + R.biteLand + 1e-6)
+            end
             local knock = w.shoveKnock * R.knockdown
             out.stun = out.stun + 1
             if w.rng then
@@ -390,12 +428,29 @@ local function resolve(w, p)
     end
 end
 
-local function guarded(w, z, at)
-    local me = w.me
-    if me.guard <= at or me.floor or at < me.guardFrom then return false end
+-- What covers zombie z's bite landing at time `at` (AttackState): "front" when a strike not
+-- aimed at the floor is under way and z is in front of where the survivor looks then, "side"
+-- when that strike is a shove and z is on a side of it, else nil.
+local function covers(w, z, at)
+    local me, R = w.me, w.R
+    if me.guard <= at or me.floor then return nil end
     local dx, dy = z.x - me.x, z.y - me.y
     local d = math.sqrt(dx * dx + dy * dy)
-    return d < 1e-6 or (dx * me.fx + dy * me.fy) / d > w.R.guardDot
+    if d < 1e-6 then return "front" end
+    local lx, ly = lookAt(w, at)
+    local dot = (dx * lx + dy * ly) / d
+    if dot > R.guardDot then return "front" end
+    if me.shoving and dot >= R.behindDot then return "side" end
+    return nil
+end
+
+-- Does the guard void z's bite? It must cover the bite from when its clips say it lands
+-- (`land`) to the latest it may (the profile's biteLate on): from the front, or from a side
+-- of a shove when the engine's roll voids it (the profile's share of that chance).
+local function guarded(w, z, land)
+    local early, late = covers(w, z, land), covers(w, z, land + (w.R.biteLate or 0))
+    if early == "front" and late == "front" then return true end
+    return early ~= nil and late ~= nil and chance(w, w.R.shoveSide * (w.R.shoveSideShare or 0))
 end
 
 -- Our position at time tau inside the current step (positions are kept at its end).
@@ -434,7 +489,11 @@ function biteStep(w, z, t, t1)
     local land = z.biteT0 + R.biteLand
     if z.outcome == "success" and not z.landed and land < t1 then
         z.landed = true
-        if not guarded(w, z, land) then
+        -- It misses a survivor out of its reach as it lands (a standing zombie's is longer
+        -- than the one it decided from), and does nothing the guard covers.
+        local mx, my = meAt(w, math.max(land, t), t1)
+        local inReach = dist(z.x, z.y, mx, my) <= (z.crawling and R.crawlerLandReach or R.landReach)
+        if inReach and not guarded(w, z, land) then
             out.bites = out.bites + 1
             if not out.firstBite then out.firstBite = math.max(0, land) end
             if attackers(w) >= R.dragDown then out.dead = true end
@@ -442,7 +501,7 @@ function biteStep(w, z, t, t1)
             halt(w)
             w.pending, w.ambush = nil, nil
             me.free = math.max(me.free, land + R.recoil)
-            me.till, me.guard = me.free, 0
+            me.till, me.guard, me.shoving = me.free, 0, false
         end
     end
     local done = z.biteT0 + (z.outcome == "fail" and R.biteFailDone or R.biteDone)
@@ -526,7 +585,7 @@ function Sim.step(w)
             halt(w)
         else
             me.vx, me.vy = dx / d * me.engageSpeed, dy / d * me.engageSpeed
-            me.fx, me.fy = dx / d, dy / d
+            setFacing(w, dx / d, dy / d, t)
         end
     end
     if me.moving and t1 > me.go then
