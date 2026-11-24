@@ -153,6 +153,35 @@ T.case("the look turns at the pace of what the survivor does, and not at all in 
     T.near(off(aside, 1.2), a - 4.7 * 0.1, 1e-6, "then turning")
 end)
 
+T.case("a blow finds a zombie where it stops to bite, not where it would have come on to", function()
+    -- Doom paces pinned: a lunge at 2.7 tiles/s, a blow's least reach 0.5. A zombie 0.97 tiles
+    -- off comes 0.27 in the first step, to 0.70 at 0.1 s: in reach of a bite (0.72), it starts
+    -- one at the next step's start and comes no nearer. A swing pressed at once (no latency)
+    -- lands at 0.19 s, resolved as that step starts, before the zombie starts its bite: it is
+    -- at 0.70, inside the blow's reach (not at 0.70 - 2.7 x 0.09 = 0.457, inside the least
+    -- reach), so the blow lands, and 0.42 s before the bite would (0.1 + 0.5128 s), stops it.
+    local R = Rules.with("doom", { lungeSpeed = 2.7, swingMinReach = 0.5, rangeMargin = 0.05, timing = 0.1 })
+    local prof = { range = 1.2, minRange = 0.61, swing = 0.95, hitAt = 0.19, hitEarly = 0.19, floorSwing = 1.0, floorHitAt = 0.3,
+        shove = 0.7, shoveHitAt = 0.15, damage = 0.35, hits = 1, angle = 0.72 }
+    local out = Sim.play(state({ zed(0.97, 0, { speed = 1.3 }) }, nil, prof), { { kind = "swing", target = 1 } },
+        { rules = R, latency = 0, horizon = 1.0 })
+    T.near(out.damage, 0.35 * R.damage, 1e-6, "the blow landed")
+    T.eq(out.bites, 0, "and stopped the bite")
+end)
+
+T.case("a zombie reels from the blow's moment, not from the step it falls in", function()
+    -- Reeling pinned at 1.0 s. A blow landing 0.09 s into the step from 0.1 s leaves the zombie
+    -- reeling until 1.19 s: after eleven steps (at 1.1 s) it still has 0.09 s to go.
+    local R = Rules.with("normal", { hitReaction = 1.0 })
+    local prof = { range = 1.2, minRange = 0.61, swing = 0.95, hitAt = 0.19, hitEarly = 0.19, floorSwing = 1.0, floorHitAt = 0.3,
+        shove = 0.7, shoveHitAt = 0.15, damage = 0.1, hits = 1, angle = 0.72 }
+    local w = Sim.world(state({ zed(0.8, 0, { health = 5 }) }, nil, prof), R, { latency = 0 })
+    Sim.act(w, { kind = "swing", target = 1 })
+    for _ = 1, 11 do Sim.step(w) end
+    T.near(w.t, 1.1, 1e-9, "at 1.1 s")
+    T.near(w.zs[1].stagger, 0.09, 1e-6, "still reeling")
+end)
+
 T.case("a shove voids a bite from a side only when the engine's roll does", function()
     -- Shoving a zombie 0.6 tiles ahead (from 0.04 s) while another, 0.5 tiles off square to
     -- the side (a dot of 0: neither in front, over 0.7, nor behind, under -0.5), bites at once:

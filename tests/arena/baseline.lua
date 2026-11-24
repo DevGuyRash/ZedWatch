@@ -4,15 +4,16 @@
 -- The record guards decisions under one model of the engine: when Rules or Sim is corrected,
 -- the world itself changes, and the record is measured again (as when shoves came to be
 -- judged where they land, strikes timed from the game's own animations, the guard taken
--- from where the survivor looks, a shove's guard and a bite's late landing, and the look's
--- own pace standing idle and in floor strikes).
+-- from where the survivor looks, a shove's guard and a bite's late landing, the look's own
+-- pace standing idle and in floor strikes, and blows judged where a zombie stops to bite and
+-- reeling timed from the blow).
 return {
     rounds = 10,
     survived = {
-        ["sprinter-behind"] = 9, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
-        ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10, ["sprinter-pair"] = 10,
-        ["window-breach"] = 6, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
-        ["hesitant-shambler"] = 10, ["hesitant-pair"] = 9,
+        ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
+        ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10, ["sprinter-pair"] = 9,
+        ["window-breach"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10,
         ["normal-lone-shambler"] = 10, ["happy-veteran-pair"] = 10,
     },
 }

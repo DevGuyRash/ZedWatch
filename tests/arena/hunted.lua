@@ -6,7 +6,7 @@ return {
     { scenario = "crawler-underfoot", round = 23, survived = true },
     { scenario = "shambler-file", round = 11, survived = true },
     { scenario = "sprinter-pair", round = 19, survived = true },
-    { scenario = "sprinter-pair", round = 27, survived = false },
+    { scenario = "sprinter-pair", round = 27, survived = true },
     { scenario = "window-breach", round = 10, survived = true },
     { scenario = "window-breach", round = 11, survived = true },
     { scenario = "window-breach", round = 12, survived = true },

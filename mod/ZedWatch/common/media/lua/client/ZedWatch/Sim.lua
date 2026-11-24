@@ -378,7 +378,9 @@ local function hit(w, z, dmg, standingHit, at)
         return
     end
     if standingHit then
-        z.stagger, z.staggerKind, z.stateT = math.max(z.stagger, w.R.hitReaction), "hit", at
+        -- It reels from the blow's moment: the zombies' step below takes the whole step off,
+        -- so what the blow is into the step is added back.
+        z.stagger, z.staggerKind, z.stateT = math.max(z.stagger, w.R.hitReaction + (at - w.t)), "hit", at
         if interrupts(w, z, at) then z.biteT0, z.outcome, z.landed = nil, nil, false end
         local d = dist(z.x, z.y, w.me.x, w.me.y)
         if d > 1e-6 then
@@ -391,10 +393,14 @@ end
 
 -- Where zombie z is (its distance d from us now) at time `at` within the current step: one
 -- that is closing in keeps closing at its pace, up to a body's width (positions are kept at
--- the step's start, and a lunging zombie covers a quarter tile in a step).
+-- the step's start, and a lunging zombie covers a quarter tile in a step). One that will stop
+-- at the step's start instead, to bite (in reach, having watched us long enough) or to find
+-- its way round, stays where it is, as the zombies' own step below keeps it.
 local function distAt(w, z, d, at)
     local R = w.R
     if z.dead or z.biteT0 or z.stagger > 0 or z.notice > 0 or z.pause > 0 or z.climb > 0 or (z.down > 0 and not z.crawling) then return d end
+    if d <= (z.crawling and R.crawlerReach or R.biteReach) and z.seen >= R.seenToBite then return d end
+    if z.pauseAt and not z.paused and d <= z.pauseAt then return d end
     local v = z.speed
     if not z.crawling and d <= R.lungeRange and v < R.lungeSpeed then v = R.lungeSpeed end
     local closer = d - v * (at - w.t)
@@ -457,11 +463,11 @@ local function resolve(w, p)
             local knock = w.shoveKnock * R.knockdown
             out.stun = out.stun + 1
             if w.rng then
-                if chance(w, knock) then best.down, best.stateT = Sim.DOWN_SECONDS, p.t end
+                if chance(w, knock) then best.down, best.stateT = Sim.DOWN_SECONDS + (p.t - w.t), p.t end
             else
                 out.knock = out.knock + knock
             end
-            best.stagger, best.staggerKind, best.stateT = math.max(best.stagger, R.shoveStagger), "shove", p.t
+            best.stagger, best.staggerKind, best.stateT = math.max(best.stagger, R.shoveStagger + (p.t - w.t)), "shove", p.t
             if interrupts(w, best, p.t) then best.biteT0, best.outcome, best.landed = nil, nil, false end
             if bestD > 1e-6 then
                 best.x = best.x + (best.x - me.x) / bestD * R.shovePush
