@@ -468,7 +468,53 @@ The arena, on the recorded rounds and 20 unseen ones a scenario (rounds 10-29):
 
 The planning rule changed no arena round: the arena's zombies come on at exactly the lunge the Sim plans with, so the slow end is the fast one there; it guards against what only the game does. The two rounds still lost (`sprinter-pair` rounds 1 and 20) are escapes that relied on moving just out of a sprinter's landing reach, with the dice deciding by a hundredth of a second. The record is raised: every scenario survives all ten rounds except `sprinter-pair` (9), and all ten hunted rounds survive.
 
-Run m16 played the fight scenarios on this code with an earlier form of the planning rule (a zombie seen neither lunging nor closing counted only when in reach), stopped after seven fights; 3 of 7 passed. `fight-lone-shambler` found ten zombies about instead of the one it sets up, a lab fault, and ZedWatch rightly left. `fight-shambler-trio` took the two hits from the timed swing above, which led to the slow end. `fight-mixed-types` killed two of its three untouched, and `fight-all-four` took one hit. Swings pressed with no zombie in reach connected 5 times of 10 (m13: 19 of 39, m14: 8 of 15, m15: 7 of 10), and with one in reach 17 of 18. A run on the final code (m17) was stopped during its first fight while the machine was overloaded, so the slow end is checked in the arena and by hand, not yet in game.
+Run m16 played the fight scenarios on this code with an earlier form of the planning rule (a zombie seen neither lunging nor closing counted only when in reach), stopped after seven fights; 3 of 7 passed. `fight-lone-shambler` found ten zombies about instead of the one it sets up, a lab fault, and ZedWatch rightly left. `fight-shambler-trio` took the two hits from the timed swing above, which led to the slow end. `fight-mixed-types` killed two of its three untouched, and `fight-all-four` took one hit. Swings pressed with no zombie in reach connected 5 times of 10 (m13: 19 of 39, m14: 8 of 15, m15: 7 of 10), and with one in reach 17 of 18.
+
+### In the game (run m17)
+
+Run m17 played the fight scenarios twice on the final code: 8 of 14 passed. `fight-shambler-trio`, which m16 lost to the early timed swing, passed both rounds untouched, as did the lone and the unarmed shambler and the fast pair. `fight-crawlers` took one hit in round 1 and in round 2 met no zombies (a lab fault), `fight-mixed-types` took one hit and then killed two of its three, and `fight-all-four` killed one of its four both times. Swings pressed with no zombie in reach connected 11 times of 20, with one in reach 42 of 42. Both hits came after swings pressed while the survivor's look was far off its new facing. Two were at a crawler, the look 73 and about 112 degrees off: the engine played them standing, its press finding nothing ("miss"), and both missed before the crawler's bite landed. The third was an axe swing at a lunging fast shambler with the look 86 degrees off: it missed, and its guard ended 80 ms before the bite.
+
+### A blow's cone is around the look
+
+What the engine does, read from its bytecode:
+
+- `IsoGameCharacter.getDotWithForwardDirection`, despite its name, takes `getLookVector`: the animated body and twist, not the facing. Both where the press looks for a target (`CombatManager.calcValidTargets`) and where a blow or a shove lands (`getNearestMeleeTargetPosAndDot`, from `calculateHitListWeapon` and `calcHitListShove`) take a zombie's dot with it, from its nearest bone. The dot must reach the weapon's MinAngle, divided by 1.5 for a zombie on the floor (the method's constant, which `zw-lab facts` now reads), and `isMeleeAttackRange` must hold.
+- The press aims a blow at the floor (`calculateAttackVars`) only at a zombie on the floor that it finds, with no better standing one; bare hands stomp only within 0.6 tiles, and otherwise shove. A standing blow hits no zombie on the floor, and one aimed at the floor no standing one, except the zombie the press found. `IsoZombie.isProne` says which zombies are on the floor: down, crawling, eating, feigning death, or sitting against a wall.
+
+In game, the swings of runs m13-m17 by how far the look was off the facing as each was pressed:
+
+| The look off the facing | Pressed with no zombie in reach | With one in reach |
+|---|---|---|
+| Under 10 degrees | 32 of 41 connected | 179 of 179 |
+| 10-30 degrees | 2 of 3 | 8 of 9 |
+| 30-60 degrees | 8 of 10 | 3 of 3 |
+| 60-90 degrees | 5 of 10 | 0 of 2 |
+| 90-180 degrees | 3 of 30 | 1 of 3 |
+
+The Sim judged blows and shoves by the facing, which turns at once, so it counted on blows thrown before the body had come round: 33 of these 290 swings were pressed with the look 90 degrees or more off, and 4 of them connected. In the model now:
+
+- Blows, shoves and stomps land only in their cone around where the survivor looks as they land, and planning without dice, also as they could have landed soonest.
+- The press decides a floor blow: a zombie on the floor within the floor blow's reach and the look's cone then. Otherwise the blow is a standing one. Bare hands stomp under the same rule, or shove.
+- The press stops the survivor where it has got to and turns it to its zombie, as `Motor.strike` does, and the engine starts the strike up to 0.07 s later. Planning without dice holds the look at its worst for whenever the engine answers: still for the wait a body just come to stand takes before it turns (a turn-about's 0.119 s under doom), then at a strike's pace, slower than standing idle.
+- The Sim's ambush and close-in triggers, the game's per-frame trigger and the reflex press a strike only once the look can come round to its zombie in time (`Sim.inCone`: by the soonest the blow lands, at doom's turn rate). A zombie on the floor can be waited for, facing it, until the look is on it.
+
+The arena, on the recorded rounds and 20 unseen ones a scenario (rounds 10-29):
+
+| | Recorded | Hunted | Unseen | In all |
+|---|---|---|---|---|
+| Blows judged by the facing (as above) | 149 of 150 | 10 of 10 | 299 of 300 | 448 of 450 |
+| Judged by the look | 146 | 8 | 294 | 440 |
+| Shoves and floor presses at their soonest too | 147 | 9 | 295 | 442 |
+| The press stops and turns the survivor | 147 | 10 | 292 | 439 |
+| The look at its worst while the engine answers | 150 | 10 | 299 | 449 (99.8 %) |
+
+The rounds lost along the way were plans that counted on a strike or a guard by a few degrees of look. Planning took the engine's answer at its latest, which gave the look more time to turn than an earlier answer would, and none at all when the body waits before turning about. The record is raised: every scenario survives all ten recorded rounds, and all ten hunted rounds survive. The one unseen round lost is `shambler-file` round 26.
+
+### In the game (run m18)
+
+Run m18 played the fight scenarios twice on this code: 8 of 14 passed. Every second-round fight that met its zombies passed untouched, `fight-crawlers` and `fight-mixed-types` among them. Swings pressed with no zombie in reach connected 10 times of 12 (m17: 11 of 20), and with one in reach 38 of 38. Only 2 of 50 swings were pressed with the look 60 degrees or more off the facing (m13-m17: 45 of 290). One was a planned swing that turned the survivor to a zombie behind it for its guard, not its blow. The other, in `fight-all-four`, came before the run's one hit: the trigger pressed with the look 76 degrees off, counting on doom's slowest turn to bring it within the axe's cone by the blow, but the look first kept turning toward the facing of the step before, and the blow missed. The other failures were not strikes. In round 1 the lone and the unarmed shambler never noticed the survivor, who waited for them to walk into range until the scenario ended, and `fight-crawlers` and `fight-mixed-types` met no zombies (lab faults). In round 2 only two of `fight-all-four`'s zombies reached the client, and neither came on.
+
+Recalibrated with runs m17 and m18, the look's measured paces barely moved (medians 3.38 radians a second during a strike and 4.66 standing idle; the slowest unchanged), but a body just come to stand was seen to wait up to 0.088 s before it turns (doom's `idleWait`, 0 before). On these values the arena survives all 150 recorded rounds, all ten hunted ones and 298 of the 300 unseen ones (448 of 450; `shambler-file` rounds 12 and 14 are lost), and `calibrate --check` and `facts --check` pass.
 
 ## Limits of this evidence
 
