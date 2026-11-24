@@ -100,5 +100,9 @@ return {
         ["AttackState.triggerPlayerReaction"] = { 1, 1.3, 1, 100, 75, 0.2, 0, -1, 0, 1 },
         ["IsoGameCharacter.shouldBeTurningAround"] = { 45, 110 },
         ["CombatManager.getNearestMeleeTargetPosAndDot"] = { 1.5 },
+        ["CombatManager.getHitDamage"] = { 0.5, 0.1, 0.1, 0.1, 0.7, 0.2, 0.5, 0.5, 0.2, 0.1, 0.05, 0.5, 0.2, 0.1, 0.05 },
+        ["CombatManager.getDamage"] = { 10, 10, 30, 10, 10, 30 },
+        ["CombatManager.getRangeDel"] = { 1, 0.5, 2, 0.3, 1, 1, 0, 1000 },
+        ["IsoGameCharacter.processHitDamage"] = { 2.7, 1.4, 0.6, 0.5, 1.3, 0.4, 0.4, -0.3, 1.5, 5 },
     },
 }

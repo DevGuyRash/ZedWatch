@@ -56,6 +56,10 @@ public final class FactsProbe {
         { "zombie.ai.states.AttackState", "triggerPlayerReaction", "2", "all" },
         { "zombie.characters.IsoGameCharacter", "shouldBeTurningAround", "0", "float" },
         { "zombie.CombatManager", "getNearestMeleeTargetPosAndDot", "4", "float" },
+        { "zombie.CombatManager", "getHitDamage", "5", "float" },
+        { "zombie.CombatManager", "getDamage", "3", "float" },
+        { "zombie.CombatManager", "getRangeDel", "3", "all" },
+        { "zombie.characters.IsoGameCharacter", "processHitDamage", "5", "float" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
@@ -95,8 +99,12 @@ public final class FactsProbe {
         { "zombie.CombatManager", "calculateHitListWeapon", "a standing blow hits only standing zombies, one aimed at the floor only those on it (Sim)" },
         { "zombie.CombatManager", "calcHitListShove", "a shove hits standing zombies in the look's cone, a stomp those on the floor (Sim)" },
         { "zombie.CombatManager", "applyWeaponLevelDamageModifier", "damage per weapon level (Rules.damage, GameFacts.combat)" },
-        { "zombie.CombatManager", "getDamage", "a blow's damage roll (Rules.damage)" },
-        { "zombie.CombatManager", "getHitDamage", "a blow's damage split (not modelled yet)" },
+        { "zombie.CombatManager", "getDamage", "a blow's damage roll, times the weapon skill's and Strength's multipliers (read live: Sense.damageMods), less pain (Rules.damage)" },
+        { "zombie.CombatManager", "getHitDamage", "a blow's split: halved per later target, panic, stress, the endurance and tired moodles (GameFacts.formulas, Rules.damage, Sim)" },
+        { "zombie.CombatManager", "getRangeDel", "a blow does more the farther it lands: twice its distance over MaxRange (GameFacts.formulas, Rules.rangeDel)" },
+        { "zombie.CombatManager", "applyPlayerReceivedDamageModifier", "zombies take NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER of a blow (GameFacts.combat, Rules.damage)" },
+        { "zombie.characters.IsoGameCharacter", "processHitDamage", "a blow on one facing away does more; the weapon level's multiplier; a floor blow at least the second-last constant times (GameFacts.formulas, Rules.damage)" },
+        { "zombie.characters.IsoGameCharacter", "hitConsequences", "a melee blow is cut to GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER before it takes health (GameFacts.combat, Rules.damage)" },
     };
 
     public static void main(String[] args) throws Exception {

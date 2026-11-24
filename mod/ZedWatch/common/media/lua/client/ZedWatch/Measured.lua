@@ -15,6 +15,10 @@ return {
     biteLand = { n = 71, aside = 0, min = 0.482, median = 0.598, max = 0.688 }, -- s from a standing zombie's bite starting until the survivor is seen hurt by it
     turnCarry = { n = 48, aside = 0, min = 0.026, median = 0.041, max = 0.432 }, -- s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)
     turnCarryAngle = { n = 48, aside = 0, min = 0, median = 0, max = 0.796 }, -- radians the look got farther off its facing meanwhile
+    damage = { n = 54, aside = 1, min = 0.633, median = 1.003, max = 1.613 }, -- how much of the damage the engine's formula expects of its blows a zombie really takes, over the several blows it takes (a zombie in heavy clothes is set aside)
+    crawlerReact = { n = 37, aside = 0, min = 0.833, median = 0.854, max = 0.906 }, -- s from a crawler's attack starting until the survivor reels from it, whether or not it wounds
+    crawlerReel = { n = 37, aside = 0, min = 1.653, median = 1.692, max = 1.725 }, -- s the survivor reels from a crawler's attack
+    crawlerAgain = { n = 37, aside = 0, min = 1.189, median = 2.194, max = 2.269 }, -- s from a crawler's attack that takes hold starting until it starts its next one
     guard = { swing = { landed = 5, hurt = 0 }, shove = { landed = 5, hurt = 0 }, turned = { landed = 2, hurt = 1 }, side = { landed = 1, hurt = 0 }, open = { landed = 24, hurt = 18 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
     build = "42.22.2 3d39148846",
     runs = { "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m2", "m3", "m4", "m5", "m6", "m8", "m9", "r10", "r9" },
