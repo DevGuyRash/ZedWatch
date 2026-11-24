@@ -203,12 +203,18 @@ end
 -- (getCombatConfig: a server or mod may change it), or the shipped defaults (GameFacts.combat,
 -- already in Rules) when the game does not answer.
 function Sense.damageRules()
-    local ok, base, increment = pcall(function()
+    local ok, base, increment, received, reduction, oneHanded = pcall(function()
         local cfg = getCombatConfig()
-        return cfg:get(CombatConfigKey.BASE_WEAPON_DAMAGE_MULTIPLIER), cfg:get(CombatConfigKey.WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT)
+        return cfg:get(CombatConfigKey.BASE_WEAPON_DAMAGE_MULTIPLIER), cfg:get(CombatConfigKey.WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT),
+            cfg:get(CombatConfigKey.NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER), cfg:get(CombatConfigKey.GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER),
+            cfg:get(CombatConfigKey.DAMAGE_PENALTY_ONE_HANDED_TWO_HANDED_WEAPON_MULTIPLIER)
     end)
-    if not ok or type(base) ~= "number" or type(increment) ~= "number" then return Rules.doom end
-    return setmetatable({ damageBase = base, damageLevel = increment }, { __index = Rules.doom })
+    if not ok or type(base) ~= "number" or type(increment) ~= "number" or type(received) ~= "number" or type(reduction) ~= "number"
+        or type(oneHanded) ~= "number" then
+        return Rules.doom
+    end
+    return setmetatable({ damageBase = base, damageLevel = increment, zombiesReceive = received, meleeReduction = reduction,
+        oneHanded = oneHanded }, { __index = Rules.doom })
 end
 
 -- The engine's damage multipliers for this survivor and weapon (CombatManager.getDamage
@@ -217,6 +223,32 @@ function Sense.damageMods(player, item)
     local okW, weapon = pcall(function() return item:getDamageMod(player) end)
     local okH, hitting = pcall(function() return player:getHittingMod() end)
     return ((okW and type(weapon) == "number") and weapon or 1) * ((okH and type(hitting) == "number") and hitting or 1)
+end
+
+-- The body parts getDamage sums the pain of, as it counts them (a blow's hand, arm and
+-- shoulder on either side).
+local ARM_PARTS = { "Hand_L", "Hand_R", "ForeArm_L", "ForeArm_R", "UpperArm_L", "UpperArm_R" }
+
+-- The pain in the survivor's arms and hands (getDamage divides a blow by a tenth of it over
+-- ten: Rules.painDivide), 0 where the game does not tell.
+function Sense.armPain(player)
+    local ok, sum = pcall(function()
+        local body, total = player:getBodyDamage(), 0
+        for _, name in ipairs(ARM_PARTS) do total = total + body:getBodyPart(BodyPartType[name]):getPain() end
+        return total
+    end)
+    return (ok and type(sum) == "number") and sum or 0
+end
+
+-- What changes a blow for this survivor besides its weapon's and strength's multipliers and
+-- its endurance (Rules.damage's `mods`): `c` is Sense.character's table for the same weapon.
+function Sense.blowMods(player, item, c)
+    local okT, trait = pcall(function() return player:getCharacterTraits():getTraitDamageDealtReductionModifier() end)
+    return {
+        roll = Sense.damageMods(player, item), pain = Rules.painDivide(Sense.armPain(player)),
+        trait = (okT and type(trait) == "number") and trait or 1, oneHanded = c.oneHandedTwoHander or nil,
+        panic = c.panic, stress = c.stress, tired = c.tired,
+    }
 end
 
 local function profileOf(player, item, name, unarmed)
@@ -235,11 +267,17 @@ local function profileOf(player, item, name, unarmed)
         weaponType = (not unarmed) and Sense.weaponType(item) or nil,
         range = item:getMaxRange(player) * (item:getRangeMod(player) or 1), minRange = unarmed and 0 or item:getMinRange(),
         baseSpeed = speed, twoHanded = item:isTwoHandWeapon(), axe = item:isOfWeaponCategory(WeaponCategory.AXE),
-        -- Its blow's damage: the mean roll at the weapon level (Rules.damage, with the running
-        -- game's combat configuration), times the engine's
-        -- own multipliers for this survivor, read live: the weapon skill's (HandWeapon.getDamageMod)
-        -- and Strength's (IsoGameCharacter.getHittingMod).
-        level = level, damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level, Sense.damageRules()) * Sense.damageMods(player, item),
+        -- Its blow's damage: what the engine's formula does on average (Rules.damage, with the
+        -- running game's combat configuration) at the doom reach's edge (damageAt), where a
+        -- planned blow lands, with what the survivor brings to it read live (Sense.blowMods: the
+        -- weapon's and Strength's multipliers, the pain in its arms, its traits, its moodles, a
+        -- two-hander in one hand). A blow landing nearer does less (Rules.rangeDel over its
+        -- MaxRange, maxRange); one on a zombie on the floor the more of floorBonus and its own
+        -- critical multiplier times.
+        level = level, maxRange = item:getMaxRange(player), critMultiplier = item:getCriticalDamageMultiplier(),
+        damageAt = item:getMaxRange(player) * (item:getRangeMod(player) or 1) - Rules.doom.rangeMargin,
+        damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level, Sense.damageRules(), Sense.blowMods(player, item, c))
+            * Rules.rangeDel(item:getMaxRange(player) * (item:getRangeMod(player) or 1) - Rules.doom.rangeMargin, item:getMaxRange(player)),
         hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
         -- A blow hits zombies within this dot of where the survivor looks (MinAngle: 0.72 is
         -- about 44 degrees; a zombie on the floor within 0.72 / 1.5, Rules.engine.proneCone).
@@ -467,6 +505,8 @@ function Sense.character(player, item)
         weaponLevel = player:getWeaponLevel(),
         endurance = moodles:getMoodleLevel(MoodleType.ENDURANCE), drunk = moodles:getMoodleLevel(MoodleType.DRUNK),
         heavy = moodles:getMoodleLevel(MoodleType.HEAVY_LOAD), pain = moodles:getMoodleLevel(MoodleType.PAIN),
+        panic = moodles:getMoodleLevel(MoodleType.PANIC), stress = moodles:getMoodleLevel(MoodleType.STRESS),
+        tired = moodles:getMoodleLevel(MoodleType.TIRED),
         obese = trait(CharacterTrait.OBESE), overweight = trait(CharacterTrait.OVERWEIGHT),
         underweight = trait(CharacterTrait.UNDERWEIGHT), veryUnderweight = trait(CharacterTrait.VERY_UNDERWEIGHT),
         clumsy = trait(CharacterTrait.CLUMSY), graceful = trait(CharacterTrait.GRACEFUL),

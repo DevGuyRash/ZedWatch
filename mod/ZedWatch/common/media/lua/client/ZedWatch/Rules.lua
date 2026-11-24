@@ -76,6 +76,21 @@ local turnAround = Facts.formulas["IsoGameCharacter.shouldBeTurningAround"]
 -- wider cone) for a zombie on the floor.
 local prone = Facts.formulas["CombatManager.getNearestMeleeTargetPosAndDot"]
 
+-- What a blow does a zombie (CombatManager.getHitDamage, getRangeDel; IsoGameCharacter
+-- .processHitDamage, hitConsequences), each constant read from the method by `zw-lab facts`:
+-- the split per target in the hit list (getHitDamage's first: 0.5, the first target taking
+-- twice its roll), the endurance moodle's cuts (its eighth to eleventh: 0.5, 0.2, 0.1, 0.05)
+-- and the tired moodle's (its twelfth to fifteenth), what panic and stress take off a blow a
+-- level (its second and third, 0.1 each, never below the fourth, 0.1), the arm pain a blow is
+-- divided by (getDamage's third, 30 at most, of every tenth of a point over ten: its first and
+-- second), the reach factor (getRangeDel's third, 2, times the blow's distance over the
+-- weapon's MaxRange, or its fifth, 1, when that is under its fourth, 0.3), and the floor blow's
+-- least multiple (processHitDamage's tenth, 5).
+local hitDamage = Facts.formulas["CombatManager.getHitDamage"]
+local rangeDel = Facts.formulas["CombatManager.getRangeDel"]
+local processHit = Facts.formulas["IsoGameCharacter.processHitDamage"]
+local rawDamage = Facts.formulas["CombatManager.getDamage"]
+
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
     -- Bites (IsoZombie.getShouldAttack, AttackState, zombie/attack anim nodes).
@@ -108,7 +123,9 @@ Rules.engine = {
     -- over during the last part of its climb.
     windowLunge = 1.7, windowLungeLead = 0.6,
     -- Blows (CombatManager, weapon scripts).
-    floorBonus = 5,          -- a weapon blow on a zombie on the floor does at least five times the damage
+    -- A weapon blow on a zombie on the floor does this many times the damage at least, or the
+    -- weapon's own critical multiplier if more (processHitDamage).
+    floorBonus = processHit[10],
     -- A blow's cone is measured from where the survivor looks (getDotWithForwardDirection takes
     -- getLookVector: the animated body and twist, not the facing), both as the press looks for
     -- a target (calcValidTargets) and where the blow lands: the weapon's MinAngle, divided by
@@ -125,11 +142,27 @@ Rules.engine = {
     shoveTooClose = 0.35,    -- a zombie this close is missed (measured: 0.3 tiles missed)
     bodyGap = 0.3,           -- zombies close in this near, centre to centre (measured: bites started at 0.32)
     stompReach = 0.6, stompTime = 0.96, stompHit = 0.32, stompDamage = 0.25,
-    -- A blow's damage: the weapon's damage roll times the base multiplier, plus the increment
-    -- per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier, with the
-    -- combat configuration's defaults read from the game's code: GameFacts.combat).
+    -- A blow's damage (Rules.damage): the weapon's damage roll times the base multiplier, plus
+    -- the increment per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier,
+    -- with the combat configuration's defaults read from the game's code: GameFacts.combat),
+    -- split per target in the hit list, times what a zombie takes of a blow and the melee
+    -- reduction (the configuration's too), and the reach factor where it lands (Rules.rangeDel).
     damageBase = Facts.combat.BASE_WEAPON_DAMAGE_MULTIPLIER,
     damageLevel = Facts.combat.WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT,
+    zombiesReceive = Facts.combat.NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER,
+    meleeReduction = Facts.combat.GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER,
+    hitSplit = hitDamage[1],
+    rangeDelFactor = rangeDel[3], rangeDelLeast = rangeDel[4], rangeDelClose = rangeDel[5],
+    enduranceCuts = { hitDamage[8], hitDamage[9], hitDamage[10], hitDamage[11] },
+    -- What else lessens a blow (Rules.damage, Sense.blowMods): the tired moodle cuts it as
+    -- endurance does; a moodle of panic or stress over the first level takes panicCut or
+    -- stressCut off a level, never leaving less than cutFloor; a two-hander held in one hand
+    -- rolls MinDamage less and lands oneHanded times that; and pain in the arms divides it by
+    -- a tenth of it (painDivide) over painFrom, at most painMost.
+    tiredCuts = { hitDamage[12], hitDamage[13], hitDamage[14], hitDamage[15] },
+    panicCut = hitDamage[2], stressCut = hitDamage[3], cutFloor = hitDamage[4],
+    oneHanded = Facts.combat.DAMAGE_PENALTY_ONE_HANDED_TWO_HANDED_WEAPON_MULTIPLIER,
+    painFrom = rawDamage[1], painDivide = rawDamage[2], painMost = rawDamage[3],
     -- A heavy two-hander swings faster after the combat speed limits (calculateCombatSpeed),
     -- and a bag in the off hand slower.
     heavyBonus = SPEED.heavy, bagPenalty = SPEED.bag,
@@ -228,6 +261,7 @@ Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse,
     turnCarry = { "turnCarry", "longer" },         -- a body still turning carries on its turn longer
     turnCarryAngle = { "turnCarryAngle", "longer" }, -- ... and farther
     biteLate = { "biteLand", "longer", Rules.engine.biteLand }, -- a bite lands later than its clips say
+    damage = { "damage", "less" },                -- a blow does a zombie less of what the formula expects
 }
 for name, how in pairs(Rules.MEASURED) do
     local m = Measured[how[1]]
@@ -281,14 +315,11 @@ end
 -- graceful, obese, overweight, underweight, veryUnderweight, thickSkinned, axeman }, plus the
 -- held weapon's baseSpeed, axe, oneHandedTwoHander and the survivor's chopSpeed.
 
--- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1 left).
+-- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1 left):
+-- getHitDamage's cut for its level (Rules.engine.enduranceCuts).
 function Rules.enduranceDamage(endurance)
-    endurance = endurance or 1
-    if endurance > 0.75 then return 1 end
-    if endurance > 0.5 then return 0.5 end
-    if endurance > 0.25 then return 0.2 end
-    if endurance > 0.1 then return 0.1 end
-    return 0.05
+    local level = Rules.enduranceLevel(endurance)
+    return level > 0 and Rules.engine.enduranceCuts[level] or 1
 end
 
 -- The endurance moodle level (0-4) for an endurance value.
@@ -368,12 +399,48 @@ function Rules.swingSeconds(c, R)
     return Rules.timing(c, R).swing
 end
 
--- The damage one blow does on average: the weapon's mean damage roll times the engine's
--- weapon-skill multiplier.
-function Rules.damage(minDamage, maxDamage, level, R)
+-- The damage a blow does a zombie on average, as the first in its hit list and at reach
+-- factor 1 (Rules.rangeDel): the weapon's mean roll at its weapon level, split, times what a
+-- zombie takes of a blow and the melee reduction (CombatManager.getHitDamage,
+-- IsoGameCharacter.processHitDamage, hitConsequences). `mods` (Sense.blowMods), all optional,
+-- are what else changes it (getDamage, getHitDamage, applyOneHandedDamagePenalty): `roll`, the
+-- roll's multiplier (the weapon's skill's and the strength's), `pain` the arm pain it is divided
+-- by, `trait` the traits' multiplier, `oneHanded`, a two-hander held in one hand (its roll less
+-- MinDamage), the moodle levels `panic`, `stress` and `tired`. The endurance moodle's cut
+-- (Rules.enduranceDamage) is left to the caller, which knows the endurance.
+function Rules.damage(minDamage, maxDamage, level, R, mods)
     R = R or Rules.doom
+    mods = mods or {}
     level = math.max(0, math.min(10, level or 0))
-    return ((minDamage or 0) + (maxDamage or 0)) / 2 * (R.damageBase + R.damageLevel * level)
+    local lo, hi = minDamage or 0, maxDamage or 0
+    local blow = (lo + hi) / 2 * (mods.roll or 1)
+    if mods.oneHanded and hi > lo then blow = blow - lo end
+    blow = blow / (mods.pain or 1) * (mods.trait or 1) / R.hitSplit
+    local panic, stress = mods.panic or 0, mods.stress or 0
+    local cut = (panic > 1 and R.panicCut * panic or 0) + (stress > 1 and R.stressCut * stress or 0)
+    blow = blow - cut
+    if cut > 0 and blow < 0 then blow = R.cutFloor end
+    local tired = mods.tired or 0
+    if tired > 0 then blow = blow * (R.tiredCuts[tired] or R.tiredCuts[#R.tiredCuts]) end
+    return blow * (R.damageBase + R.damageLevel * level) * (mods.oneHanded and R.oneHanded or 1)
+        * R.zombiesReceive * R.meleeReduction
+end
+
+-- What pain in the arms and hands (`pain`, the sum of their parts' pain) divides a blow's
+-- damage by (getDamage).
+function Rules.painDivide(pain)
+    pain = pain or 0
+    if pain <= Rules.engine.painFrom then return 1 end
+    return math.max(1, math.min(Rules.engine.painMost, pain / Rules.engine.painDivide))
+end
+
+-- The reach factor of a blow landing `d` tiles off with a weapon of MaxRange `maxRange`
+-- (CombatManager.getRangeDel): a blow does more the farther it lands.
+function Rules.rangeDel(d, maxRange, R)
+    R = R or Rules.engine
+    local del = R.rangeDelFactor * d / maxRange
+    if del < R.rangeDelLeast then del = R.rangeDelClose end
+    return del
 end
 
 -- The shove's knock-down roll: 35 + 2 x Strength percent, less 5 per endurance and per

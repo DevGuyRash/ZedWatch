@@ -59,10 +59,45 @@ T.case("combat speed and strike timing follow the engine's formula and the weapo
     local shove = Rules.timing({ unarmed = true }, D)
     T.near(shove.shoveHitAt, 0.15 * 0.6667 / 0.8 + 0.04, 1e-9, "shove blow")
     T.near(shove.shove, 0.85 * 0.6667 / 0.8, 1e-9, "shove")
-    -- A blow's damage: the mean damage roll x (0.3 + 0.1 x skill level): an axe (0.8-2.0)
-    -- at level 0 does 0.42, at level 6 1.26.
-    T.near(Rules.damage(0.8, 2.0, 0), 0.42, 1e-9, "level 0")
-    T.near(Rules.damage(0.8, 2.0, 6), 1.26, 1e-9, "level 6")
+    -- A blow's damage on a zombie, the first in its hit list at reach factor 1: the mean damage
+    -- roll x (0.3 + 0.1 x skill level), split for the first target (/ 0.5), x 1.5 (what a
+    -- zombie takes) x 0.15 (the melee reduction): an axe (0.8-2.0) at level 0 does 1.4 x 0.3 x
+    -- 0.45 = 0.189, at level 6 1.4 x 0.9 x 0.45 = 0.567. Landing at the axe's full 1.2 tiles
+    -- (reach factor 2 x 1.2 / 1.2) it does twice that, at 0.1 tiles (2 x 0.1 / 1.2 under 0.3:
+    -- counted as 1) as much.
+    T.near(Rules.damage(0.8, 2.0, 0), 0.189, 1e-9, "level 0")
+    T.near(Rules.damage(0.8, 2.0, 6), 0.567, 1e-9, "level 6")
+    T.near(Rules.rangeDel(1.2, 1.2), 2, 1e-9, "at full reach")
+    T.near(Rules.rangeDel(0.6, 1.2), 1, 1e-9, "at half reach")
+    T.near(Rules.rangeDel(0.1, 1.2), 1, 1e-9, "close in")
+end)
+
+T.case("what lessens a blow follows the engine's own formula", function()
+    -- Read off the engine's code (CombatManager.getDamage, getHitDamage,
+    -- applyOneHandedDamagePenalty): an axe's blow (0.8-2.0, mean 1.4) split for the first
+    -- target (/ 0.5) is 2.8, what a level-0 survivor does of it 0.3 x 1.5 x 0.15 = 0.0675 (the
+    -- level's, the zombie's, the melee reduction's): 0.189 in all. Panic and stress, over
+    -- their first level, take 0.1 a level off the split blow, never leaving under 0.1; being
+    -- tired leaves 0.5, 0.2, 0.1 or 0.05 of it; a two-hander in one hand rolls MinDamage less
+    -- and lands half; the arms' pain over ten divides it by a tenth of it, at most 30; and the
+    -- roll and the traits multiply it.
+    local function axe(mods) return Rules.damage(0.8, 2.0, 0, nil, mods) end
+    local k = 0.3 * 1.5 * 0.15
+    T.near(axe({}), 2.8 * k, 1e-9, "nothing")
+    T.near(axe({ panic = 1, stress = 1 }), 2.8 * k, 1e-9, "a first level takes nothing")
+    T.near(axe({ panic = 2 }), 2.6 * k, 1e-9, "panic")
+    T.near(axe({ stress = 3 }), 2.5 * k, 1e-9, "stress")
+    T.near(axe({ panic = 2, stress = 3 }), 2.3 * k, 1e-9, "both")
+    T.near(Rules.damage(0.1, 0.1, 0, nil, { panic = 4 }), 0.1 * k, 1e-9, "no less than a tenth")
+    T.near(axe({ tired = 1 }), 2.8 * k * 0.5, 1e-9, "tired")
+    T.near(axe({ tired = 4 }), 2.8 * k * 0.05, 1e-9, "exhausted")
+    T.near(axe({ oneHanded = true }), (1.4 - 0.8) / 0.5 * k * 0.5, 1e-9, "a two-hander in one hand")
+    T.near(axe({ roll = 1.5 }), 1.5 * 2.8 * k, 1e-9, "the roll's multiplier")
+    T.near(axe({ trait = 0.8 }), 0.8 * 2.8 * k, 1e-9, "the traits")
+    T.near(Rules.painDivide(10), 1, 1e-9, "pain of ten divides by nothing")
+    T.near(Rules.painDivide(25), 2.5, 1e-9, "pain of 25 by 2.5")
+    T.near(Rules.painDivide(400), 30, 1e-9, "pain divides by 30 at most")
+    T.near(axe({ pain = Rules.painDivide(25) }), 2.8 * k / 2.5, 1e-9, "arms in pain")
 end)
 
 T.case("shove knock-downs and crawler trips follow the engine's rolls", function()

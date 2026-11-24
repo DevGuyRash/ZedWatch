@@ -527,6 +527,17 @@ end
 
 local biteStep -- (below)
 
+-- What a blow does a zombie `d` tiles off, the k-th in its hit list (Rules.damage, Rules
+-- .rangeDel): the weapon profile's damage is a first target's at damageAt (the doom reach's
+-- edge, where a planned blow lands), so a blow landing nearer does less and a later target a
+-- k-th of the first's.
+local function blowDamage(w, d, k)
+    local prof, R = w.prof, w.R
+    local maxRange = prof.maxRange or prof.range
+    local at = prof.damageAt or (prof.range - R.rangeMargin)
+    return prof.damage * R.damage * Rules.rangeDel(d, maxRange) / Rules.rangeDel(at, maxRange) / (k or 1)
+end
+
 local function hit(w, z, dmg, standingHit, at)
     if z.dead then return end
     local out = w.out
@@ -591,9 +602,11 @@ local function resolve(w, p)
             local dx, dy = z.x - me.x, z.y - me.y
             local d0 = math.sqrt(dx * dx + dy * dy)
             local lx, ly = lookAt(w, p.t)
-            if not z.dead and (z.down > 0 or z.crawling) and distAt(w, z, d0, p.t) <= Sim.floorReach(prof, R)
+            local dz = distAt(w, z, d0, p.t)
+            if not z.dead and (z.down > 0 or z.crawling) and dz <= Sim.floorReach(prof, R)
                 and (d0 < 1e-6 or (dx * lx + dy * ly) / d0 >= Sim.cone(R, prof, "swing", true) - 1e-9) then
-                hit(w, z, prof.damage * R.damage * R.floorBonus, false, p.t)
+                -- The more of the floor bonus and the weapon's own critical multiplier.
+                hit(w, z, blowDamage(w, dz, 1) * math.max(R.floorBonus, prof.critMultiplier or 0), false, p.t)
             end
             return
         end
@@ -624,7 +637,7 @@ local function resolve(w, p)
         -- Planning without dice, only the nearest is counted on unless the rules allow more (doom
         -- does not): a second zombie in the cone is hit only if it is in reach at that very moment.
         local maxHits = (w.rng or R.multiHit) and (prof.hits or 1) or 1
-        for k = 1, math.min(#list, maxHits) do hit(w, list[k].z, prof.damage * R.damage, true, p.t) end
+        for k = 1, math.min(#list, maxHits) do hit(w, list[k].z, blowDamage(w, list[k].d, k), true, p.t) end
     elseif p.kind == "shove" then
         -- The nearest standing zombie in the shove's cone (around where the survivor looks)
         -- and reach as it lands; planning, the look also as it could have landed soonest.

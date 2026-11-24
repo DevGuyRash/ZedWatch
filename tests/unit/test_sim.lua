@@ -23,7 +23,11 @@ local N, D = Rules.normal, Rules.doom
 local L = Rules.with("normal", { turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0 })
 
 -- The axe (Base.Axe script: MaxRange 1.2, MinRange 0.61, MinAngle 0.72, MaxHitcount 2;
--- a swing measured at 0.95 s; about 0.35 damage a hit against health 1.0).
+-- a swing measured at 0.95 s; about 0.35 damage a hit against health 1.0, landing at the
+-- profile's reach: MaxRange less the rules' margin, none under normal). A blow does in
+-- proportion to how far off it lands (CombatManager.getRangeDel: 2 x distance / MaxRange),
+-- so one landing d tiles off does 0.35 x d / 1.2 under normal, times the profile's own share
+-- of that a zombie takes (N.damage, measured: Measured.lua).
 local axe = { range = 1.2, minRange = 0.61, swing = 0.95, damage = 0.35, hits = 2, angle = 0.72, endurance = 0.01 }
 
 local function state(zeds, me, prof)
@@ -121,7 +125,7 @@ T.case("a blow lands only in its cone around where the survivor looks", function
         local a = math.rad(deg)
         return Sim.play(state({ zed(math.cos(a), math.sin(a), { noticeIn = 10 }) }), { { kind = "swing", target = 1 } }, { rules = L })
     end
-    T.near(at(30).damage, 0.35, 1e-6, "30 degrees off")
+    T.near(at(30).damage, 0.35 * N.damage * 1.0 / 1.2, 1e-6, "30 degrees off: landing 1.0 tiles off")
     T.eq(at(120).damage, 0, "120 degrees off")
 end)
 
@@ -178,9 +182,12 @@ T.case("an ambush swings only once the look will have come round", function()
     -- Pressed by the zombie's arrival alone (0.246 s), the look still 1.985 radians off, the
     -- blow would land outside the cone and the bite (started at 0.712 s, 0.72 tiles off)
     -- after the swing's guard. Waiting, the step from 0.3 s presses it (the zombie 1.75 tiles
-    -- off), and the blow lands by 0.656 s on target, before the bite.
+    -- off), and the blow lands 0.04 + 0.31628 s later (the axe's 0.95 / 0.8913 of normal's
+    -- 0.29674 to its blow), on target before the bite, with the zombie 1.75 - 2.5 x 0.35628
+    -- = 0.8593 tiles off.
     local out = play(state({ zed(-2.5, 0) }), { { kind = "ambush", target = 1, dur = 1.5 } }, L)
-    T.truthy(out.damage >= 0.35 - 1e-6, "the blow landed")
+    T.near(out.damage, 0.35 * N.damage * (1.75 - 2.5 * (0.04 + 0.95 / 0.891304347826087 * 0.29673913043478)) / 1.2, 1e-6,
+        "the blow landed")
     T.eq(out.bites, 0, "bites")
 end)
 
@@ -328,12 +335,14 @@ T.case("a blow finds a zombie where it stops to bite, not where it would have co
     -- lands at 0.19 s, resolved as that step starts, before the zombie starts its bite: it is
     -- at 0.70, inside the blow's reach (not at 0.70 - 2.7 x 0.09 = 0.457, inside the least
     -- reach), so the blow lands, and 0.42 s before the bite would (0.1 + 0.5128 s), stops it.
+    -- The profile's damage is what a blow does at its reach, 1.2 - 0.05 tiles: at 0.70 it does
+    -- 0.70 / 1.15 of it.
     local R = Rules.with("doom", { lungeSpeed = 2.7, swingMinReach = 0.5, rangeMargin = 0.05, timing = 0.1 })
     local prof = { range = 1.2, minRange = 0.61, swing = 0.95, hitAt = 0.19, hitEarly = 0.19, floorSwing = 1.0, floorHitAt = 0.3,
         shove = 0.7, shoveHitAt = 0.15, damage = 0.35, hits = 1, angle = 0.72 }
     local out = Sim.play(state({ zed(0.97, 0, { speed = 1.3 }) }, nil, prof), { { kind = "swing", target = 1 } },
         { rules = R, latency = 0, horizon = 1.0 })
-    T.near(out.damage, 0.35 * R.damage, 1e-6, "the blow landed")
+    T.near(out.damage, 0.35 * R.damage * 0.70 / 1.15, 1e-6, "the blow landed")
     T.eq(out.bites, 0, "and stopped the bite")
 end)
 
@@ -435,9 +444,9 @@ T.case("a lunging zombie walks into the blow", function()
     -- Swinging at a fast zombie 1.0 tiles off: it lunges 0.25 tiles per 0.1 s and starts a
     -- bite 0.5 tiles away at 0.2 s, standing there; the blow lands at 0.36 s (0.04 latency
     -- and 0.316), and could have at 0.29 s, both times beyond the 0.4-tile least reach, and
-    -- stops the bite.
+    -- stops the bite, landing 0.5 tiles off.
     local out = play(state({ zed(1.0, 0, { speed = 1.3 }) }), { { kind = "swing", target = 1 } })
-    T.near(out.damage, 0.35, 1e-6, "hit")
+    T.near(out.damage, 0.35 * N.damage * 0.5 / 1.2, 1e-6, "hit")
     T.eq(out.bites, 0, "bites")
 end)
 
@@ -445,9 +454,14 @@ T.case("a shambler walking in is met by an ambush swing", function()
     -- From 2.5 tiles it lunges at 2.5 tiles/s. The ambush swings the moment the soonest blow
     -- (0.29 s after the press) would find it 1.15 tiles off, the latest (0.36 s) not inside
     -- 0.45: at 0.246 s. The blow lands at 0.603 s with the zombie 0.99 tiles away (1.15 at
-    -- the soonest, 0.54 s): inside 0.4-1.2 both times, 0.35 damage; it then reels (the median measured reaction).
+    -- the soonest, 0.54 s): inside 0.4-1.2 both times; it then reels (the median measured
+    -- reaction). Exactly: pressed when 2.0 - 2.5 x tau less 2.5 x 0.29355 (the soonest blow,
+    -- 0.95 / 0.8913 of 0.27542) comes to 1.15, the blow lands 0.04 + 0.31628 s later, with
+    -- the zombie 1.15 + 2.5 x (0.29355 - 0.35628) = 0.99318 tiles off.
     local out = play(state({ zed(2.5, 0) }), { { kind = "ambush", target = 1, dur = 1.5 } })
-    T.near(out.damage, 0.35, 1e-6, "damage")
+    local k = 0.95 / 0.891304347826087
+    T.near(out.damage, 0.35 * N.damage * (1.15 + 2.5 * (k * 0.27541666666667 - 0.04 - k * 0.29673913043478)) / 1.2, 1e-6,
+        "damage")
     T.eq(out.bites, 0, "bites")
 end)
 
@@ -535,7 +549,7 @@ T.case("doom: blows reach less far", function()
     local still = { noticeIn = 10 }
     local normal = play(state({ zed(1.18, 0, still) }), { { kind = "swing", target = 1 } }, N)
     local doom = play(state({ zed(1.18, 0, still) }), { { kind = "swing", target = 1 } }, D)
-    T.near(normal.damage, 0.35, 1e-6, "normal: hit")
+    T.near(normal.damage, 0.35 * N.damage * 1.18 / 1.2, 1e-6, "normal: hit")
     T.eq(doom.damage, 0, "doom: out of reach")
 end)
 

@@ -71,10 +71,16 @@ function Arena.weapon(name, char)
     end
     local w = byName[Arena.ALIASES[name] or name]
     if not w then error("no weapon " .. tostring(name)) end
+    -- Its blow's damage as Sense.weaponProfile has it: at the doom reach's edge (Rules.damage,
+    -- Rules.rangeDel over the script's MaxRange).
+    local at = w.range - Rules.doom.rangeMargin
     return {
         name = w.name, weaponType = w.type, range = w.range, minRange = w.minRange, angle = w.angle, hits = w.hits,
         baseSpeed = w.baseSpeed, twoHanded = w.twoHanded, axe = hasCategory(w, "axe"),
-        damage = Rules.damage(w.minDamage, w.maxDamage, char and char.weaponLevel or 0),
+        maxRange = w.range, damageAt = at, critMultiplier = w.critMultiplier,
+        damage = Rules.damage(w.minDamage, w.maxDamage, char and char.weaponLevel or 0, nil, char and
+            { panic = char.panic, stress = char.stress, tired = char.tired, oneHanded = char.oneHandedTwoHander })
+            * Rules.rangeDel(at, w.range),
         endurance = 0.01 * math.max(0.2, w.enduranceMod or 1),
     }
 end
@@ -88,7 +94,7 @@ function Arena.weaponClasses()
     local R = Rules.doom
     for _, w in ipairs(Arena.SCRIPTS) do
         if w.name ~= "BareHands" then
-            local perBlow = Rules.damage(w.minDamage, w.maxDamage, 0) * R.damage
+            local perBlow = Rules.damage(w.minDamage, w.maxDamage, 0) * Rules.rangeDel(w.range - R.rangeMargin, w.range) * R.damage
             local blows = perBlow > 0 and math.ceil(R.zombieHealth / perBlow - 1e-9) or 99
             local key = string.format("%s|%.1f|%.1f|%.2f|%d|%.1f|%s|%d", w.type, w.range, w.minRange,
                 math.floor(w.angle * 20 + 0.5) / 20, w.hits, w.baseSpeed, tostring(hasCategory(w, "axe")), math.min(blows, 9))

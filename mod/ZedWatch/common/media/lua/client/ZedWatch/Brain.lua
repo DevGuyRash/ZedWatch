@@ -194,6 +194,7 @@ function Brain.state(me, entries, prof, opts)
     local sp = {
         range = prof.range, minRange = prof.minRange or 0, damage = perHit, hits = prof.hits or 1,
         angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance, weaponType = cw.weaponType,
+        maxRange = prof.maxRange, damageAt = prof.damageAt, critMultiplier = prof.critMultiplier,
     }
     for key, v in pairs(timed) do sp[key] = v end
     local state = {
