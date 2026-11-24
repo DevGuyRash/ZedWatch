@@ -99,5 +99,6 @@ return {
         ["IsoGameCharacter.testDotSideEnum"] = { 0.7, 0, -0.5, 0 },
         ["AttackState.triggerPlayerReaction"] = { 1, 1.3, 1, 100, 75, 0.2, 0, -1, 0, 1 },
         ["IsoGameCharacter.shouldBeTurningAround"] = { 45, 110 },
+        ["CombatManager.getNearestMeleeTargetPosAndDot"] = { 1.5 },
     },
 }

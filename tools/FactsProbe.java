@@ -55,6 +55,7 @@ public final class FactsProbe {
         { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "1", "all" },
         { "zombie.ai.states.AttackState", "triggerPlayerReaction", "2", "all" },
         { "zombie.characters.IsoGameCharacter", "shouldBeTurningAround", "0", "float" },
+        { "zombie.CombatManager", "getNearestMeleeTargetPosAndDot", "4", "float" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
@@ -70,7 +71,8 @@ public final class FactsProbe {
         { "zombie.ai.states.SwipeStatePlayer", "*", "the survivor's strike: timing, release, the attack type and shove flag cleared as it ends, which ends the guard (GameFacts.attacks, profiles' release, Sim)" },
         { "zombie.CombatManager", "pressedAttack", "the attack type set at the press, which a swing's guard needs from then on (Sim)" },
         { "zombie.inventory.types.WeaponType", "<clinit>", "each weapon type's attack types: bare hands' (every shove's) is none, so a shove guards by the shove flag instead (Sim)" },
-        { "zombie.characters.IsoGameCharacter", "getLookAngleRadians", "the guard's direction: the animated body and its twist, not the facing (Sim, Sense.lookAngle)" },
+        { "zombie.characters.IsoGameCharacter", "getLookAngleRadians", "where the survivor looks: the animated body and its twist, not the facing; the guard's direction and a blow's (Sim, Sense.lookAngle)" },
+        { "zombie.characters.IsoGameCharacter", "getDotWithForwardDirection", "a blow's cone is measured from the look (getLookVector), not the facing (Sim, Brain, Fight)" },
         { "zombie.characters.IsoGameCharacter", "applyDeltas", "how fast the body and its twist turn after the facing (Measured.turn)" },
         { "zombie.core.skinnedmodel.animation.AnimationPlayer", "interpolateBodyAngle", "the body's turn toward the facing (Measured.turn)" },
         { "zombie.core.skinnedmodel.animation.AnimationPlayer", "doAnglesInternal", "the body's turn step per frame (Measured.turn)" },
@@ -87,7 +89,11 @@ public final class FactsProbe {
         { "zombie.inventory.types.HandWeapon", "getMaxRange", "a weapon's reach (read live: Sense.weaponProfile)" },
         { "zombie.inventory.types.WeaponType", "getWeaponType", "a weapon's type, which picks its animations (Sense.weaponType, GameFacts)" },
         { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim)" },
-        { "zombie.CombatManager", "calculateAttackVars", "MinRange applied at the press (profiles' swingMinReach)" },
+        { "zombie.CombatManager", "calculateAttackVars", "MinRange applied at the press (profiles' swingMinReach); a blow aimed at the floor only at a zombie on it the press finds, a stomp only within 0.6 (Rules.engine.stompReach, Sim)" },
+        { "zombie.CombatManager", "calcValidTargets", "the target the press finds: in reach and in the look's cone, the weapon's MinAngle divided by 1.5 for a zombie on the floor (Sim)" },
+        { "zombie.CombatManager", "getNearestMeleeTargetPosAndDot", "a blow's cone where it lands: from the look, the weapon's MinAngle divided by 1.5 on a zombie on the floor (GameFacts.formulas, Rules.engine.proneCone)" },
+        { "zombie.CombatManager", "calculateHitListWeapon", "a standing blow hits only standing zombies, one aimed at the floor only those on it (Sim)" },
+        { "zombie.CombatManager", "calcHitListShove", "a shove hits standing zombies in the look's cone, a stomp those on the floor (Sim)" },
         { "zombie.CombatManager", "applyWeaponLevelDamageModifier", "damage per weapon level (Rules.damage, GameFacts.combat)" },
         { "zombie.CombatManager", "getDamage", "a blow's damage roll (Rules.damage)" },
         { "zombie.CombatManager", "getHitDamage", "a blow's damage split (not modelled yet)" },

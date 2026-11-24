@@ -368,6 +368,7 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("IsoGameCharacter.testDotSideEnum", 4),
     ("AttackState.triggerPlayerReaction", 10),
     ("IsoGameCharacter.shouldBeTurningAround", 2),
+    ("CombatManager.getNearestMeleeTargetPosAndDot", 1),
 ];
 
 /// A melee weapon's script values the decision code reads from the item in game.
