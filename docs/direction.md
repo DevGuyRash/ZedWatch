@@ -1,0 +1,68 @@
+# ZedWatch direction
+
+This document says where ZedWatch is going and why, from the concepts down. It governs what work is taken up: [design](design.md) describes what exists, [verification](verification.md) what has been shown, and this what is built next and what is no longer built.
+
+## Why it was written
+
+Eleven rounds of work went the same way: play, find a loss, read its trace, mend what caused it, play again. That built a sound base and then stopped paying. Every loss left in the last full game run (road hordes, the rope down, two fast shamblers over a fence, the wave in town) is a decision about whether to fight, where to run, whether to hide or climb, and each of those is made by a typed threshold. Mending them one at a time means moving thresholds, with a ten-minute game round as the only judge. The last three changes of the eleventh round were exactly that, were never played, and have been taken back out.
+
+## The tree of choices
+
+Each level is a question every design of this kind answers, knowingly or not, with the options there are and the one taken.
+
+**1. What is it for?** Keeping the survivor untouched, winning fights, or only advising. Until now only the first was ever stated, and plans were ranked by how they come out under the worst luck measured, so the survivor leaves whenever the worst case could lose: it kills 423 of 920 zombies in the arena's recorded rounds. *Taken:* one stated objective. Never be bitten (in real play a bite is the character's end), and within that, remove what threatens the survivor soonest at the least cost in endurance and time. The first is a condition every plan must meet, the second is what plans are ranked by.
+
+**2. Where do decisions come from?**
+
+| Option | Verdict |
+|---|---|
+| Typed rules and thresholds | Rigid; what the strategic layer is today, and where every remaining loss is |
+| Look-ahead in a model of the game | Works: close combat is decided so, and loses no recorded arena round to a bite. Costs time in the game's slow interpreter |
+| A policy learned offline and shipped as numbers | Needs a fast world to learn in, which is the same model; opaque, and a weapon or game update it never saw is outside it. Useful only as a part (below) |
+| Copying the best players | No recordings exist, and copying cannot exceed them |
+| The game itself as the look-ahead | A client cannot fork the game's state, and a session runs in real time |
+| Help from outside the game at run time | A Workshop mod has no way out, and no time for it |
+
+*Taken:* look-ahead in the model, for every decision and not only the last two seconds.
+
+**3. Where does the model come from?** Typed by hand, learned whole from play, or its structure read from the game's code and files with its numbers measured from traces. *Taken:* the last, as now (`zw-lab facts`, `zw-lab calibrate`). It is the one way that follows a game update on command and takes any modded weapon.
+
+**4. How is luck treated?** Every uncertain value at its worst at once (today), the average, or draws from what was measured. Worst-at-once is right as a test of safety and wrong as a ranking: it has no way to prefer the plan that usually kills over the one that usually runs. *Taken:* safe under the worst, chosen by the likely. A plan must come through the doom profile without a bite, as now; among those that do, the one that does best under the normal profile is taken. This changes how plans are ranked, not what counts as safe.
+
+**5. How many deciders?** Two today: thresholds decide whether and where (`Combat.viable`, `Tactics.shelterViable`, `Climb.judge`, the planner's typed weights), look-ahead decides how. The seam between them is where the survivor is boxed in, refuses a rope and runs from a fight it would win. *Taken:* one planner at several grains. Fighting on, breaking out along a way, sheltering in a building and climbing are options played out in the same model over the next ten to thirty seconds at a coarse grain, the first two seconds at today's fine one, and ranked by the one objective.
+
+**6. Where do ZedWatch's own numbers come from?** Typed and moved by hand, or found by search. *Taken:* found. What weights remain once the thresholds are gone are produced offline over thousands of rounds and checked in as a generated file, as the game's facts and the measurements are (`zw-lab tune`, grown up).
+
+**7. How is it known to be right?** Today close combat is judged in the arena (open ground, a handful of zombies) and everything else only in the game, one round in ten minutes, where a single round says little. *Taken:* three measures, none of which is reading traces by hand.
+- A fast world with ground in it: the arena gets walls, fences, doors, buildings and crowds through the interface `Route` already reads, and the lab's losses become arena scenarios.
+- Conformance: the lab's traces are replayed through the model, which reports what share of what happened it foretold, by kind. Fidelity work goes where that share is low and a decision hung on it, and nowhere else.
+- A scoreboard: the objective as numbers for every scenario (bites, threats removed, seconds, endurance), with a player's own play of the same scenarios beside it. "Better than any player" is otherwise not a claim that can be checked.
+
+**8. How is the work done?** One loss at a time, or measures first and then the decider. *Taken:* measures first.
+
+## The path
+
+One model, one objective, one planner; its numbers generated; its model held to the game by measurement.
+
+Kept as it is: the facts and calibration pipeline, `Rules`, `Sim`, `Brain`'s search, `Route`, `Sense`, `Motor`, the lab.
+
+Replaced by the planner's options, and deleted once it does as well or better on the scoreboard: the fight verdict's queue test and its shares, `Combat.position`, the shelter limit, the climb's margins, the escape planner's typed weights, the gait's typed horizons.
+
+## Order of work
+
+1. **Measure.** The scoreboard in arena and lab. The arena run outside the game's interpreter for speed, with the interpreter kept as the gate. Ground and crowds in the arena's world, and scenarios for the yard, the road horde, the rope upstairs, the pair over a fence and the wave in town. Conformance replay.
+2. **Decide.** The options as rollouts, safe under doom and ranked under normal, within a time budget per frame. The threshold layer deleted when the planner matches or beats it.
+3. **Generate.** The remaining weights from offline search; an evaluator for where a rollout stops, if the time budget asks for one.
+4. **Prove.** The whole lab suite, and the player's baseline.
+
+## Rules of work
+
+- A loss is put down to one of four things before anything is changed: the model is wrong, the objective is wrong, the search did not look at the right option or far enough, or the lab staged it wrongly. It is mended there.
+- No threshold is moved to mend a loss.
+- A change to how the survivor decides is judged on the scoreboard over many rounds in the fast world, and then in the game.
+
+## What is known and what is not
+
+Measured for this document: the decision code and the arena run unchanged under LuaJIT, all 300 recorded rounds in 42 s on one core against 6 min 18 s on two in the game's interpreter, a decision in 0.4 ms on average. The results are not yet the same (299 of 300 survived against 298, with different rounds a kill short), so the two runtimes differ somewhere in arithmetic and the interpreter stays the judge until that is found. The game's interpreter has coroutines (`se.krka.kahlua.vm.Coroutine`), which a time budget per frame needs; that they serve for it is not yet tried.
+
+Not known: whether the planner's longer look fits the interpreter's speed in a player's game (a decision takes a median of 43 ms on the lab's two throttled cores today), and how coarse a crowd can be played and still foretell where a horde closes.

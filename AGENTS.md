@@ -2,6 +2,10 @@
 
 ZedWatch is a client-only Project Zomboid (Build 42) mod that keeps the survivor alive around zombies. The shipped mod is Lua because the game only runs mod code inside its Kahlua interpreter; a Steam Workshop subscription cannot install native code. Everything around the mod (build, packaging, the headless multiplayer lab, scenario runs) is Rust in `lab/`.
 
+## Follow the direction
+
+[docs/direction.md](docs/direction.md) says what is built next and what is no longer built: one model, one objective (never bitten; within that, threats removed soonest at least cost), one planner that plays its options out, its numbers generated, its model held to the game by measurement. Before changing how the survivor decides, put a loss down to the model, the objective, the search or the lab, and mend it there. Never move a threshold to mend a loss.
+
 ## Keep the design
 
 - Pure decision modules (`Model`, `Threat`, `Gait`, `Planner`, `Route`, `Trigger`) take plain Lua tables and never call the game. `Sense` is the only module that reads the world; `Motor` and `Tactics` are the only ones that act on it. Keep new logic on the pure side when it can be expressed over snapshots.
