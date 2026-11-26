@@ -115,6 +115,14 @@ S[#S + 1] = { name = "standoff-and-fast", about = "A shambler standing off at 3 
     seed = 35, duration = 40, weapon = "axe", character = "average", kills = 2,
     zeds = { { x = 3, y = 0.5, kind = "shambler", pause = { at = 9, seconds = 1000, wake = 1.4 } }, { x = -9, y = -1, kind = "fast" } } }
 
+S[#S + 1] = { name = "unarmed-sprinters", about = "Bare hands and three sprinters from one side at fifteen tiles and more (the lab's field-sprinter-pack): nothing to gain by standing; away",
+    seed = 54, duration = 25, weapon = "hands", character = "average",
+    zeds = { { x = 15, y = 0, kind = "sprinter" }, { x = 17, y = 2, kind = "sprinter" }, { x = 19, y = -2, kind = "sprinter" } } }
+S[#S + 1] = { name = "unarmed-crowd", about = "Bare hands and six fast shamblers with a sprinter among them closing from one side (the lab's horde-with-sprinters): away",
+    seed = 55, duration = 30, weapon = "hands", character = "average",
+    zeds = { { x = 9, y = 0, kind = "fast" }, { x = 10, y = 2, kind = "fast" }, { x = 11, y = -2, kind = "fast" }, { x = 12, y = 1, kind = "fast" },
+        { x = 13, y = -1, kind = "fast" }, { x = 14, y = 3, kind = "fast" }, { x = 16, y = 0, kind = "sprinter" } } }
+
 -- Ground and crowds: what the game's catalog lost or only just held, in the fast world.
 do
     -- The end of a fenced yard seven squares wide, its tall fence on three sides and open to the north, eight fast

@@ -74,7 +74,8 @@ Not built: floors in the arena (the rope upstairs is played only in the game); c
 
 Known gaps in the model, to be mended there and nowhere else:
 
-- A horde that builds up from every side (the arena's `road-horde`, the game's road scenarios): the plan leaves too late in about half the rounds. What the play does not see is how the ways out close as more arrive than the 24 it plays.
+- Two sprinters at once are not fought: with one in play the survivor leaves while it can, and where it cannot it is bitten (one arena round of the road horde in ten). What the coarse play makes of blows struck against them is not trusted, and making it trustworthy is the way to fights it now declines.
+- A tall fence the pursuers cannot climb counts as cutting them off for good; the sandbox's easy-climbing option is not read (with it no climb fails).
 - What a play foretells of a fight's kills wavers from plan to plan, and fights that are won end a kill short of what the round asks.
 - How long a door holds against how many zombies is not read from the game. Behind shut doors the survivor counts as out of reach until one is inside.
 - Zombies cut off by a tall fence count as gone for the play; the way round is not looked for.

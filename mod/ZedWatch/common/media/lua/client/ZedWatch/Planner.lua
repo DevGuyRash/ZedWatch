@@ -35,7 +35,7 @@ Planner.NEAR_BAD = 3.5               -- tiles: a goal this near one the path fin
 Planner.REFINE = 4                   -- the leading ways are played at every gait, the rest only at a jog
 Planner.KITE_WAYS = 1                -- ... and the best of them fought along, backing off
 Planner.SAME = 2.5                   -- tiles: a goal this near the one under way is the one under way
-Planner.SLICE = 4                    -- plays between two pauses of a plan made in slices (a frame's worth in the game)
+Planner.SLICE = 1                    -- plays between two offers to pause a plan made in slices (who makes it says when: Tactics)
 
 local sqrt, huge = math.sqrt, math.huge
 
@@ -74,9 +74,14 @@ end
 -- trees as the game has it (GameFacts.trees), waiting where a step takes time on top (a fence's vault, a tall fence's
 -- climb), and each such crossing as a bar to what follows: a tall fence for good (zombies do not climb one), anything else
 -- for as long as it took the survivor. `way` is Route.to's (nil: straight), `floodSpeed` the pace its extras were counted at.
-function Planner.path(me, c, way, speed, gait, world, floodSpeed)
+-- What crossing them may cost is counted at its worst (`risks`: { wallFail, wallStruggle (Climb.wall), vault = { the
+-- chance a vault at each gait trips: Gait.vaultRisk } }): a tall fence's first try fails where it can, a struggle's time
+-- lost on the near side, and the climb itself is struggled through; a vault that can trip does, and the survivor lies
+-- for as long as a fall takes on the far side. `risk` is the chance that any of it happens at all.
+function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
     local px, py, pt, bars = {}, {}, {}, nil
     local n, t, lx, ly = 0, 0, me.x, me.y
+    local sure = 1
     local trees = Rules.facts.trees
     local slow = (gait == "walk" or gait == "sneak") and trees.walk or trees.run
     local function leg(x, y)
@@ -93,15 +98,31 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed)
             local x, y, at = way.x[k], way.y[k], way.at[k]
             local far = dist(lx, ly, x, y)
             local extra = at - lat - far
+            local trips = 0
             if extra > 0.3 then
                 local seconds = extra / (floodSpeed or speed)
+                local wall = way.wall and way.wall.k == k
+                if risks and wall then
+                    local vaults = Rules.facts.vaults
+                    if (risks.wallStruggle or 0) > 0 then seconds = seconds - vaults.wall + vaults.struggle end
+                    if (risks.wallFail or 0) > 0 then seconds = seconds + vaults.struggle end
+                    sure = sure * (1 - (risks.wallFail or 0))
+                elseif risks and risks.vault then
+                    trips = risks.vault[gait] or 0
+                    sure = sure * (1 - trips)
+                end
                 t = t + seconds
                 n = n + 1
                 px[n], py[n], pt[n] = lx, ly, t
                 bars = bars or {}
-                bars[#bars + 1] = { t = t + far / speed, holds = (way.wall and way.wall.k == k) and huge or seconds }
+                bars[#bars + 1] = { t = t + far / speed, holds = wall and huge or seconds }
             end
             leg(x, y)
+            if trips > 0 then
+                t = t + Rules.doom.fallTime
+                n = n + 1
+                px[n], py[n], pt[n] = x, y, t
+            end
             lat = at
         end
     else
@@ -111,7 +132,7 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed)
             leg(me.x + (c.x - me.x) * k / steps, me.y + (c.y - me.y) * k / steps)
         end
     end
-    return { n = n, x = px, y = py, t = pt, bars = bars, length = way and way.length or dist(me.x, me.y, c.x, c.y) }
+    return { n = n, x = px, y = py, t = pt, bars = bars, length = way and way.length or dist(me.x, me.y, c.x, c.y), risk = 1 - sure }
 end
 
 -- Is option a better than b? Each carries: safe (unbitten under the worst), kills and cleared (what it usually
@@ -132,6 +153,9 @@ function Planner.better(a, b)
             if ac ~= bc then return ac < bc end
             if a.spent ~= b.spent then return a.spent < b.spent end
         end
+        -- (A fight that removes nothing is standing still: with nothing gained by it, whatever leaves comes first. In
+        -- the game a bare-handed survivor stood and was bitten by the sprinters it had been outrunning: run p3.)
+        if (a.kind == "fight") ~= (b.kind == "fight") then return b.kind == "fight" end
         if a.away ~= b.away then return a.away end
         if a.rank ~= b.rank then return a.rank < b.rank end
         if a.close ~= b.close then return a.close > b.close end
@@ -149,7 +173,8 @@ local GAITS = { "walk", "run", "sprint" }
 
 -- Decide. ctx: { view (Brain's view of the moment), world, pois, current (the choice under way), avoid (goals the path
 --   finder failed on: { x, y }), extras (what the game offers here, as options: { name, x, y, z, way, act = { seconds, away,
---   landing }, fall (its chance to end in one), ... }), interval (s until the next decision can take effect), sprint (it
+--   landing }, fall (its chance to end in one), ... }), risks (what crossing fences may cost: Planner.path), interval (s
+--   until the next decision can take effect), sprint (it
 --   may), explain (keep every option played) }
 -- Returns the choice: { kind = "fight"|"go"|"extra"|"hold", safe, why, doom, normal (the outcomes), and for
 --   fight: first (Rollout's: where to be while they come), back (the point it backs off to), meet, kite
@@ -179,7 +204,7 @@ function Planner.decide(ctx)
     -- within the horizon: a way that ends against a wall with pursuers coming is a trap, however clear its few steps.
     local sprintLeast = ctx.sprintLeast or 0
     local function leave(c, gait, extra)
-        local play = { path = Planner.path(me, c, c.way, speeds[gait], gait, world, speeds[jog]), gait = gait, speed = speeds[gait],
+        local play = { path = Planner.path(me, c, c.way, speeds[gait], gait, world, speeds[jog], ctx.risks), gait = gait, speed = speeds[gait],
             then_ = speeds[jog], sprintLeast = sprintLeast, act = extra }
         local out = Rollout.play(doom, play)
         breathe()
@@ -241,7 +266,7 @@ function Planner.decide(ctx)
             if c.reach == false then return end
             c.way = c.reach or nil
             local play, out, safe, at = leave(c, jog)
-            local o = add({ kind = "go", c = c, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, safe = safe, at = at })
+            local o = add({ kind = "go", c = c, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, safe = safe, at = at, fall = play.path.risk })
             list[#list + 1] = o
             return o
         end
@@ -292,7 +317,7 @@ function Planner.decide(ctx)
             -- (A slower gait is worth playing where the jog is safe, a faster one where it is not.)
             if allowed and (Model.GAIT_RANK[gait] < o.rank) == o.safe then
                 local play, out, safe, at = leave(o.c, gait)
-                add({ kind = "go", c = o.c, gait = gait, rank = Model.GAIT_RANK[gait], play = play, doom = out, safe = safe, at = at })
+                add({ kind = "go", c = o.c, gait = gait, rank = Model.GAIT_RANK[gait], play = play, doom = out, safe = safe, at = at, fall = play.path.risk })
             end
         end
     end
@@ -313,27 +338,45 @@ function Planner.decide(ctx)
     end
 
     -- Fights: standing, walking out to meet, and backing off along the leading ways. A fight is safe when the worst
-    -- leaves the survivor unbitten in it, or leaves it a way out: one that is still safe taken only when the next
-    -- decision falls, the survivor doing nothing until then (close combat meanwhile plays every move under the worst
-    -- itself: Brain). Fighting on until then and only then leaving was tried as the test: it lets the survivor stay in
-    -- a horde too long (the arena's road horde: bitten in seven rounds of ten against none).
+    -- leaves the survivor unbitten in it, or leaves it a way out: fought on until the next decision has fallen and a
+    -- strike begun by then is over, and only then left along a way, the worst still does not bite it (close combat
+    -- meanwhile plays every move under the worst itself: Brain). A survivor in the middle of a swing cannot leave:
+    -- counting only to the next decision let it stand to fight two sprinters at once, a way out open as they came, and
+    -- be bitten by both (the arena's road horde, and the game's).
     if level > Combat.NEVER and (not v.prof.unarmed or me.canStomp ~= false) then
         local exits = {}
         for _, o in ipairs(options) do
             if o.kind == "go" and o.safe then exits[#exits + 1] = o end
         end
         table.sort(exits, Planner.better)
-        local exit
-        for k = 1, math.min(Planner.REFINE, #exits) do
-            local o = exits[k]
-            local out = Rollout.play(doom, { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast, delay = interval })
-            breathe()
-            if out.bites == 0 and out.slack >= interval and out.caught > Rollout.HORIZON then exit = o; break end
+        local committed = interval + doom.swing + (Rules.doom.latency or 0) + (Rules.doom.jitter or 0)
+        -- With anything in play that a jog does not leave behind (a sprinter), a way out hangs on a sprint begun in time,
+        -- and what the play makes of blows struck meanwhile is not to be trusted with that: the survivor is taken to do
+        -- nothing at all until it leaves. Measured in the arena: trusting it there, 8 of 330 recorded rounds and 19 of
+        -- 660 unseen ones take a bite; never trusting it, one and three, but a fifth fewer zombies are killed.
+        local outrun = true
+        for i = 1, doom.n do
+            if doom.zv[i] > speeds[jog] then outrun = false; break end
+        end
+        local function wayOut(play)
+            for k = 1, math.min(Planner.REFINE, #exits) do
+                local o = exits[k]
+                local test = outrun and { fight = true, meet = play.meet, kite = play.kite, leave = committed,
+                        path = play.kite and play.path or o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast }
+                    or { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast, delay = committed }
+                local out = Rollout.play(doom, test)
+                breathe()
+                if out.bites == 0 and out.slack >= interval and out.caught > Rollout.HORIZON then return o end
+                -- (Backing off, the way is the one backed off along: there is no other to try.)
+                if play.kite then break end
+            end
+            return nil
         end
         local function fight(name, play)
             play.fight = true
             local rank = Model.GAIT_RANK.walk
             local o
+            local exit = wayOut(play)
             if exit then
                 -- (With a way out open the whole fight need not be played under the worst: what it usually does ranks it.)
                 local usually = Rollout.play(normal, play)
@@ -358,7 +401,7 @@ function Planner.decide(ctx)
                 kited = kited + 1
                 -- (Backing off is done at a jog: a zombie within lunge range comes faster than a walk.)
                 local path = Planner.path(me, o.c, o.c.way, speeds[jog], jog, world, speeds[jog])
-                local k = fight("back", { kite = true, meet = true, path = path })
+                local k = fight("back", { kite = true, meet = true, path = path, gait = jog, speed = speeds[jog] })
                 k.c = o.c
             end
         end
@@ -409,7 +452,9 @@ function Planner.decide(ctx)
             break
         end
     end
-    if best.kind == "fight" and (best.kills > 0 or not best.safe or best.doom.first and best.doom.first.kind == "strike") then
+    -- (With pursuers coming a fight is a fight, whatever it is foretold to kill: only with none is it holding still.
+    -- In the game a bare-handed survivor "held" and stood while a sprinter it could have shoved came on: run p4.)
+    if best.kind == "fight" and (best.kills > 0 or not best.safe or #s.engaged > 0 or best.doom.first and best.doom.first.kind == "strike") then
         choice.kind, choice.name, choice.meet, choice.kite = "fight", best.name, best.play.meet, best.play.kite
         choice.first = (best.normal and best.normal.first) or best.doom.first
         if best.play.kite then

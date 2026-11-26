@@ -4,6 +4,7 @@
 # numbers. When a game update changes one, `zw-lab facts` stops and names it: re-read that
 # code, update what the note names, then accept with `zw-lab facts --accept-engine`.
 IsoZombie.getShouldAttack a5887294dcb3  bite reach 0.72, a crawler's 1.3 (Rules.engine)
+ClimbOverWallState.setParams 38f48185b200  a tall fence's climb: it fails one time in the fail chance and struggles one in half of it (Climb.wall)
 IsoZombie.getZombieLungeSpeed f49ac036e2ce  lunge speed (profiles' lungeSpeed)
 LungeState.* d2e16905b0b5  lunge range 3.5 and speed (Rules.engine, profiles)
 AttackState.* 6785e223fac4  the bite's outcome and landing, the swing's and the shove's guards, the reach a bite lands within (Rules.engine, GameFacts.bites, GameFacts.formulas)

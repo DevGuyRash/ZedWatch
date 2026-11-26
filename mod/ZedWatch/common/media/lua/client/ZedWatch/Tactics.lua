@@ -62,12 +62,20 @@ function Tactics.choose(ctl, player, snap, s, t, now)
     if ctl.planning and not now then return Tactics.planStep(ctl) end
     Combat.toughness = Sense.lore().toughness
     local sliced = not now and ctl.plan ~= nil and coroutine ~= nil
+    -- What crossing fences may cost this survivor as it is now: a tall fence's climb fails and struggles by its strength,
+    -- fitness and moodles, a vault at a jog or a sprint trips by its endurance and load (the engine's own rolls).
+    local wallFail, wallStruggle = Climb.wall(Sense.climber(player))
     local ctx = {
+        risks = { wallFail = wallFail, wallStruggle = wallStruggle,
+            vault = { walk = 0, run = Gait.vaultRisk(snap.me, "run") / 100, sprint = Gait.vaultRisk(snap.me, "sprint") / 100 } },
         view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
         current = ctl.plan, avoid = avoidList(ctl, t), extras = Tactics.offers(ctl, player, snap, s, t),
         interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
         sprint = ctl.opts.allowSprint ~= false, sprintLeast = ctl.opts.minSprintEndurance,
-        pause = sliced and coroutine.yield or nil,
+        -- (It is put down once it has taken its share of a frame: Tactics.planStep.)
+        pause = sliced and function()
+            if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end
+        end or nil,
     }
     ctl.lastPlanT = t
     if not sliced then
@@ -76,15 +84,20 @@ function Tactics.choose(ctl, player, snap, s, t, now)
         choice.why = string.format("%s, %d options, %d ms", choice.why, #options, getTimestampMs() - t0)
         return choice
     end
-    ctl.planning = { co = coroutine.create(function() return Planner.decide(ctx) end), ms = 0, most = 0, slices = 0 }
+    ctl.planning = { co = coroutine.create(function() return Planner.decide(ctx) end), ms = 0, most = 0, slices = 0, t0 = 0, budget = 0 }
     return Tactics.planStep(ctl)
 end
+
+-- The share of a frame's own time a plan in the making may take of each frame: so a plan is ready in a few frames
+-- whatever the frame rate, and costs no machine more than that share of its frames meanwhile.
+Tactics.SLICE_SHARE = 0.5
 
 -- One more slice of the plan being made. Returns the choice once it is done.
 function Tactics.planStep(ctl)
     local p = ctl.planning
     if not p then return nil end
     local t0 = getTimestampMs()
+    p.t0, p.budget = t0, math.max(2, (ctl.frameMs or 16) * Tactics.SLICE_SHARE)
     local ok, choice, options = coroutine.resume(p.co)
     local ms = getTimestampMs() - t0
     p.ms, p.slices = p.ms + ms, p.slices + 1

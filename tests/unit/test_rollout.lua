@@ -111,3 +111,24 @@ T.case("what the survivor is committed to keeps it from leaving", function()
     local out = Rollout.play(c, { path = path(-10, 0, 3.7, 5), gait = "run", speed = 3.7 })
     T.eq(out.bites, 1, "bites")
 end)
+
+T.case("a fight broken off is left along the path, once free of the strike under way", function()
+    -- A shambler five tiles off: left after a second (it is still three and a half tiles away), ten tiles are run in 2.7 s
+    -- and it is never met. Left only after it has come (seven seconds: it is in reach after 5.4), a blow has landed first.
+    local early = Rollout.play(cast({ zed(1, 5, 0, 0.7) }), { fight = true, leave = 1, path = path(-10, 0, 3.7, 5), gait = "run", speed = 3.7 })
+    T.eq(early.bites, 0, "bites")
+    T.eq(early.swings, 0, "no blow")
+    T.near(early.x, -10, 0.01, "at the path's end")
+    local late = Rollout.play(cast({ zed(1, 5, 0, 0.7) }), { fight = true, leave = 7, path = path(-10, 0, 3.7, 5), gait = "run", speed = 3.7 })
+    T.eq(late.bites, 0, "bites")
+    T.truthy(late.swings >= 1, "a blow first: " .. late.swings)
+    T.near(late.x, -10, 0.01, "then away")
+end)
+
+T.case("two sprinters a moment apart cannot be struck and then left: the second bites in the swing", function()
+    -- Both ten tiles off at 4.1 tiles/s from two sides, the second a tile behind: they are on the survivor after 2.2 s
+    -- and 2.4 s, the swing at the first lasts about a second, and the way out is taken only at three.
+    local zeds = { zed(1, 10, 0, 4.1, { lunge = 4.1 }), zed(2, -11, 0, 4.1, { lunge = 4.1 }) }
+    local out = Rollout.play(cast(zeds), { fight = true, leave = 3, path = path(0, -20, 4.6, 5), gait = "sprint", speed = 4.6 })
+    T.eq(out.bites, 1, "bites")
+end)

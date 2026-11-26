@@ -249,6 +249,10 @@ end
 
 function Controller.update(ctl, player)
     local t = Sense.now()
+    -- How long a frame takes here (smoothed): what a plan in the making may take of one is a share of it.
+    local stamp = getTimestampMs()
+    if ctl.frameStamp then ctl.frameMs = (ctl.frameMs or 16) * 0.8 + math.min(200, stamp - ctl.frameStamp) * 0.2 end
+    ctl.frameStamp = stamp
     checkReclaim(ctl, player, t)
     -- A moment the fight reflex leaves to the planner is thought about sooner.
     if t - ctl.lastThinkT >= (ctl.thinkSoon and Controller.THINK_INTERVAL / 2 or Controller.THINK_INTERVAL) then

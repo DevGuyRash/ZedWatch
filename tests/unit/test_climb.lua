@@ -34,3 +34,19 @@ T.case("load and weight slow a climb up but not down", function()
     T.near(Climb.speed(heavy, true), 0.025, 1e-9, "up")
     T.near(Climb.speed(heavy, false), 0.08, 1e-9, "down")
 end)
+
+T.case("a tall fence's climb fails and struggles by the engine's rolls", function()
+    -- The engine's score: 2 x Fitness + 2 x Strength + 2 x Nimble, less 5 a level of the endurance moodle and 8 of a heavy
+    -- load; its root's whole part and one is the fail chance n: it fails one time in n and struggles one in half of n.
+    -- Strength and Fitness 5: root of 20 is 4, n = 5. Both 8 and Nimble 4: root of 40 is 6, n = 7.
+    local fail, struggle = Climb.wall({ strength = 5, fitness = 5, nimble = 0 })
+    T.near(fail, 1 / 5, 1e-9, "average: fails")
+    T.near(struggle, 1 / 2, 1e-9, "average: struggles")
+    fail, struggle = Climb.wall({ strength = 8, fitness = 8, nimble = 4 })
+    T.near(fail, 1 / 7, 1e-9, "veteran: fails")
+    T.near(struggle, 1 / 3, 1e-9, "veteran: struggles")
+    -- Weak, tired and loaded (2 x 2 + 2 x 2 - 5 - 8 is under nothing): n = 1, and it fails every time.
+    fail = Climb.wall({ strength = 2, fitness = 2, nimble = 0, endurance = 1, heavy = 1 })
+    T.near(fail, 1, 1e-9, "doomed: fails")
+end)
+

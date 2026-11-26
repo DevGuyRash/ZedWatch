@@ -67,4 +67,14 @@ function Climb.exposedSeconds(c)
     return Climb.seconds(c, Climb.BITE_HEIGHT, true)
 end
 
+-- A tall fence's climb (ClimbOverWallState.setParams, read from its bytecode): with the fail chance n the engine gives
+-- the climber (getClimbingFailChanceInt: the same score a rope's fall is rolled by, plus one), it fails one time in n,
+-- staying where it was, and struggles one time in half of n, which takes longer (GameFacts.vaults.struggle). An
+-- average survivor (Strength and Fitness 5) fails one climb in five and struggles on every other; a weak, tired and
+-- loaded one fails every time. Returns the chance to fail and the chance to struggle.
+function Climb.wall(c)
+    local n = Climb.skill(c) + 1
+    return 1 / math.max(1, n), 1 / math.max(1, math.floor(n / 2))
+end
+
 return Climb

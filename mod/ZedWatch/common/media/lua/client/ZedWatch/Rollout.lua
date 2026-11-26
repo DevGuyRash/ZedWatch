@@ -15,7 +15,8 @@
 --   backs off along `path` while two would be on it at once), path = { n, x, y, t (s until it is at each point),
 --   bars = { { t, holds } } }, gait, speed (its pace), then_ (the pace left once a sprint's endurance is spent, down to
 --   sprintLeast), delay (s it stays before it sets off), act = { seconds, away, landing }, horizon, say (a function
---   told what happens, for tracing a play) }.
+--   told what happens, for tracing a play), leave (s after which a fight is broken off, once the strike under way is
+--   over, and the path taken) }.
 --   Without `fight` the survivor goes along the path and the play ends where the path does (after `act`, something done
 --   standing there: a climb, a window); a bar is a fence, a wall or a door put between it and what follows: once it is
 --   across (at path time t), those behind need `holds` seconds more (math.huge: they do not get across at all).
@@ -79,7 +80,7 @@ function Rollout.cast(v, R)
         -- (each by the share of that the profile lets come true: none at the worst).
         knock = prof.unarmed and Rules.shoveKnock(v.character or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance),
             heavy = me.heavyLoad, panic = me.panic }) * R.knockdown or (prof.crit or 0) * R.crits,
-        zx = {}, zy = {}, zv = {}, zl = {}, zw = {}, zh = {}, zk = {}, zt = {}, zc = {}, zf = {}, zs = {}, zm = {}, ref = {},
+        zx = {}, zy = {}, zv = {}, zl = {}, zw = {}, zh = {}, zk = {}, zt = {}, zc = {}, zf = {}, zs = {}, zm = {}, zb = {}, ref = {},
     }
     local list, key = {}, {}
     for i, z in ipairs(v.summary.all) do
@@ -122,6 +123,8 @@ function Rollout.cast(v, R)
         c.zm[i] = not apart and (not stays or z.engaged or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
         c.zh[i] = z.health or Rules.zombieHealth(R, v.toughness)
         c.zk[i], c.zt[i], c.zc[i] = z.hits or 0, z.takes or 1, z.crawling and true or false
+        -- (A bite under way lands when what is left of its time is over.)
+        if z.biting then c.zb[i] = math.max(0, (z.crawling and R.crawlerReact or R.biteLand) - held) end
         c.ref[i] = z
     end
     c.n = n
@@ -149,6 +152,7 @@ function Rollout.play(c, opt)
     for i = 1, n do
         zx[i], zy[i], zw[i], zh[i], zk[i], zs[i], zf[i] = c.zx[i], c.zy[i], c.zw[i], c.zh[i], c.zk[i], c.zs[i], c.zf[i]
         held[i], drop[i] = 0, 0
+        bite[i] = c.zb[i]
     end
     local zv, zl, zt, zc, zm = c.zv, c.zl, c.zt, c.zc, c.zm
     local x, y, fx, fy, e = c.x, c.y, c.fx, c.fy, c.endurance
@@ -179,7 +183,15 @@ function Rollout.play(c, opt)
         going, goFrom, gvx, gvy = true, t0 + turn, ux, uy
     end
 
+    local leave = opt.leave
     while t < H - 1e-9 do
+        -- A fight that is left at `leave`: once free of what it is committed to, the survivor goes, along the path (on
+        -- from where backing off has brought it, or from where it stands).
+        if fight and leave and t >= leave - 1e-9 and t >= free - 1e-9 and not blowAt then
+            fight, kite, meet = false, false, false
+            if path and pt <= 0 then path.x0, path.y0 = x, y end
+            going = false
+        end
         -- Who is where: the nearest that could bite (`near`), the bite soonest to land (`urgent`), one reeling or
         -- on the floor in reach (`lying`), the one soonest in reach (`first`), the nearest that will not come by
         -- itself (`stayer`), and when each one's bite could land at the soonest (`lands`).

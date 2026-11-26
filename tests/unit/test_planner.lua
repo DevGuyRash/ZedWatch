@@ -87,6 +87,23 @@ T.case("a way under way is kept while it is safe", function()
     T.near(kept.y, -8.5, 0.01, "y")
 end)
 
+T.case("bare-handed with sprinters coming it leaves, and never stands to wait for them", function()
+    -- Three sprinters ten tiles off and more, and bare hands: no fight removes anything. A jog (3.7 against their 4.1)
+    -- is caught up in 9 tiles / 0.4 = 22 s, inside the half minute a way must hold for: only a sprint leaves them.
+    local hands = { unarmed = true, range = 1.1, minRange = 0, angle = 0.5, hits = 1, damage = 0, endurance = 0.006 }
+    local c = decide(T.world(), { pursuer(1, 10.5, 0.5, Model.SPRINTER), pursuer(2, 12.5, 2.5, Model.SPRINTER), pursuer(3, 14.5, -1.5, Model.SPRINTER) },
+        nil, { prof = hands })
+    T.eq(c.kind, "go", "kind")
+    T.eq(c.gait, "sprint", "gait")
+end)
+
+T.case("with a pursuer coming and no way out it fights, however little a fight is foretold to kill", function()
+    -- Bare hands, a sprinter eight tiles off, sprinting not allowed: no way leaves it behind, and standing still is no plan.
+    local hands = { unarmed = true, range = 1.1, minRange = 0, angle = 0.5, hits = 1, damage = 0, endurance = 0.006 }
+    local c = decide(T.world(), { pursuer(1, 8.5, 0.5, Model.SPRINTER) }, { sprint = false }, { prof = hands })
+    T.truthy(c.kind ~= "hold", "not holding still: " .. c.kind)
+end)
+
 T.case("only when cornered: it leaves a fight it could win while a way is safe", function()
     local c = decide(T.world(), { pursuer(1, 6.5, 0.5, Model.SHAMBLER) }, nil, { level = Combat.CORNERED })
     T.eq(c.kind, "go", "kind")
@@ -147,6 +164,26 @@ T.case("a path's times are its length at the pace, slower among trees, and waits
     T.near(trees.t[4], 3 / Rules.facts.trees.walk, 1e-6, "among trees")
 end)
 
+T.case("a tall fence that may fail costs a struggle more at the worst, a vault that may trip a fall", function()
+    local Rules = require "ZedWatch/Rules"
+    local V = Rules.facts.vaults
+    -- One square north over a tall fence (the way: Route's, the climb counted at the flood's pace of 2 tiles/s).
+    local way = { n = 1, x = { 0.5 }, y = { -0.5 }, at = { 1 + V.wall * 2 }, length = 1 + V.wall * 2, wall = { k = 1 } }
+    local plain = Planner.path(me, { x = 0.5, y = -0.5 }, way, 2, "run", T.world(), 2)
+    T.near(plain.t[plain.n], V.wall + 0.5, 1e-6, "the climb and the step")
+    T.eq(plain.risk, 0, "no risk told")
+    local risky = Planner.path(me, { x = 0.5, y = -0.5 }, way, 2, "run", T.world(), 2, { wallFail = 0.2, wallStruggle = 0.5 })
+    T.near(risky.t[risky.n], 2 * V.struggle + 0.5, 1e-6, "a failed try, then a struggled climb, and the step")
+    T.near(risky.risk, 0.2, 1e-9, "the chance to fail")
+    -- A low fence vaulted at a jog in 0.4 s, which trips one time in ten: it lies for a fall's time on the far side.
+    local low = { n = 1, x = { 0.5 }, y = { -0.5 }, at = { 1 + 0.4 * 2 }, length = 1.8 }
+    local trips = Planner.path(me, { x = 0.5, y = -0.5 }, low, 2, "run", T.world(), 2, { vault = { walk = 0, run = 0.1 } })
+    T.near(trips.t[trips.n], 0.4 + 0.5 + Rules.doom.fallTime, 1e-6, "vault, step and fall")
+    T.near(trips.risk, 0.1, 1e-9, "the chance to trip")
+    local walked = Planner.path(me, { x = 0.5, y = -0.5 }, low, 2, "walk", T.world(), 2, { vault = { walk = 0, run = 0.1 } })
+    T.near(walked.risk, 0, 1e-9, "walking over trips nobody")
+end)
+
 T.case("safe beats unsafe, then what removes more, then what is done sooner", function()
     local function o(t) local out = { safe = true, kills = 0, cleared = math.huge, spent = 0, away = false, rank = 2, close = 5, slack = 10, harm = 0, at = math.huge, order = 1 }
         for k, v in pairs(t) do out[k] = v end
@@ -155,6 +192,8 @@ T.case("safe beats unsafe, then what removes more, then what is done sooner", fu
     T.truthy(Planner.better(o({ kills = 2, cleared = 20 }), o({ kills = 1, cleared = 5 })), "more removed")
     T.truthy(Planner.better(o({ kills = 2, cleared = 10 }), o({ kills = 2, cleared = 20 })), "sooner")
     T.truthy(Planner.better(o({ away = true, rank = 3 }), o({ rank = 2 })), "out of reach")
+    T.truthy(Planner.better(o({ kind = "go", rank = 3 }), o({ kind = "fight", rank = 2 })), "leaving, over a fight that removes nothing")
+    T.truthy(Planner.better(o({ kind = "fight", kills = 1, cleared = 9, rank = 2 }), o({ kind = "go", rank = 2 })), "a fight that removes one, over leaving")
     T.truthy(Planner.better(o({ rank = 2 }), o({ rank = 3, slack = 30 })), "the slower gait")
     T.truthy(Planner.better(o({ safe = false, at = 9 }), o({ safe = false, at = 3 })), "bitten later")
     T.truthy(Planner.better(o({ safe = false, harm = 0, at = 3 }), o({ safe = false, harm = 1, at = 9 })), "usually unbitten")

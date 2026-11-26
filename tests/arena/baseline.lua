@@ -18,22 +18,21 @@
 -- blows did as little as 0.602 of what the formula expects: two normal-luck rounds then lack a
 -- kill they need, untouched).
 -- And when the decider itself changes: with the one planner (docs/direction.md) in place of the fight verdict, the
--- positioning rules and the escape planner's weights, the record was measured again. As many zombies are killed as
--- before (424 of 920 in the thirty scenarios of that record, against 423) with no threshold left. Open targets, to
--- be put down to the model or the search and mended there: six rounds lack a kill they need (the plan is judged anew
--- every time, and what it foretells of a fight's kills wavers); one round of the sprinter pair takes a bite; and the
--- road horde, new with the arena's crowds, is bitten in four rounds of ten (the game's own road hordes were lost
--- before it too).
+-- positioning rules and the escape planner's weights, the record was measured again. About as many zombies are
+-- killed as before (420 of 920 in the thirty scenarios of that record, against 423) with no threshold left, and none
+-- of their rounds takes a bite. Open targets, to be put down to the model or the search and mended there: seven
+-- rounds lack a kill they need (the plan is judged anew every time, and what it foretells of a fight's kills wavers),
+-- and one round of the road horde is bitten late, by its two sprinters at once.
 return {
     rounds = 10,
     survived = {
         ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
         ["crawler-stunlock"] = 10, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
-        ["sprinter-pair"] = 9, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["sprinter-pair"] = 10, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
         ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
         ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 7, ["normal-fast-pair"] = 10,
-        ["normal-mixed"] = 8, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
-        ["yard-fast"] = 10, ["road-horde"] = 6, ["town-wave"] = 9,
+        ["normal-mixed"] = 8, ["normal-all-four"] = 9, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
+        ["unarmed-sprinters"] = 10, ["unarmed-crowd"] = 10, ["yard-fast"] = 10, ["road-horde"] = 9, ["town-wave"] = 9,
     },
 }

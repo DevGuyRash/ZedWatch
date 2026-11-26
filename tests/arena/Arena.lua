@@ -33,6 +33,7 @@ local Threat = require "ZedWatch/Threat"
 local Planner = require "ZedWatch/Planner"
 local Route = require "ZedWatch/Route"
 local Ground = require "Ground"
+local Climb = require "ZedWatch/Climb"
 local Gait = require "ZedWatch/Gait"
 local Model = require "ZedWatch/Model"
 
@@ -307,6 +308,11 @@ function Arena.run(sc)
     local memory = Threat.newMemory()
     local fight = {}
     local world = ground or openWorld
+    local wallTried = false
+    local wallFail, wallStruggle = Climb.wall(char)
+    local risks = { wallFail = wallFail, wallStruggle = wallStruggle, vault = { walk = 0,
+        run = Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "run") / 100,
+        sprint = Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "sprint") / 100 } }
     -- A fence on the way is climbed as the game climbs it: from the middle of the square before it, standing for as long
     -- as it takes (the way's own count of it), and on the far side then. Returns whether a climb was begun.
     local function vault(way, speed)
@@ -324,8 +330,27 @@ function Arena.run(sc)
         end
         local extra = way.at[k] - pat - Sim.dist(px, py, way.x[k], way.y[k])
         if extra <= 0.3 then return false end
-        Sim.vault(w, way.x[k], way.y[k], extra / speed)
-        if sc.trace then print(string.format("TRACE %6.2f climbs over to %.1f,%.1f in %.1fs", w.t, way.x[k], way.y[k], extra / speed)) end
+        local seconds, tx, ty, what = extra / speed, way.x[k], way.y[k], "climbs over"
+        if way.wall and way.wall.k == k then
+            -- A tall fence's climb fails and struggles by the engine's rolls (Climb.wall): under doom the first try of a
+            -- round fails and every climb is a struggle; else by the dice.
+            local fail, struggle = Climb.wall(char)
+            local failed, struggled
+            if R.name == "doom" then
+                failed, struggled = fail > 0 and not wallTried, struggle > 0
+            else
+                failed, struggled = rng() < fail, rng() < struggle
+            end
+            wallTried = true
+            if struggled or failed then seconds = Rules.facts.vaults.struggle end
+            if failed then tx, ty, what = x, y, "fails to climb" end
+        elseif Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "run") > 0
+            and (R.name == "doom" or rng() < Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "run") / 100) then
+            -- A vault at a jog trips by the engine's roll: it lies on the far side for as long as a fall takes.
+            seconds, what = seconds + R.fallTime, "trips over"
+        end
+        Sim.vault(w, tx, ty, seconds)
+        if sc.trace then print(string.format("TRACE %6.2f %s to %.1f,%.1f in %.1fs", w.t, what, tx, ty, seconds)) end
         return true
     end
     local tactic, routeGoal, planT, lastRoute, choice, pursued = nil, nil, -1e9, nil, nil, false
@@ -440,7 +465,7 @@ function Arena.run(sc)
             if #s.all > 0 and (not choice or view.free and (w.t - planT >= Arena.PLAN - 1e-9 or (#s.engaged > 0) ~= pursued)) then
                 view.busy = math.max(0, w.me.free - w.t)
                 local options
-                choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think, sprint = true })
+                choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think, sprint = true, risks = risks })
                 planT, pursued = w.t, #s.engaged > 0
                 if trace then say("plan", choice.kind, choice.why) end
                 if trace == "explain" then

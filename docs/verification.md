@@ -876,3 +876,34 @@ The whole catalog of 58 is still to be played on this code.
 
 `zw-lab tune --fast --write` ran end to end (run tune-2: one pass over three training rounds a scenario): it found one value that survived three more training rounds (`Brain.WEIGHTS.fight.move` 1 to 0.77), checked it on rounds it had not played (317 of 330 against 316 on the recorded ones, 183 of 198 against 183 on a further block, with more bites) and, as it did not hold there, wrote nothing. `Tuned.lua` stays empty: close combat's weights stand as they were.
 
+## Sprinters, fences that fail, and the game again (thirteenth round)
+
+The road horde lost in run p2 and in the arena turned out to be one thing: in every lost round the survivor had left the whole horde thirty to seventy tiles behind and was bitten by the same two zombies, the horde's two sprinters, arriving together as it stood to fight them. The plan had called that fight safe because a way out was open; a survivor in the middle of a swing cannot take it.
+
+What changed, each in the model and nowhere else:
+
+- **A fight's safety.** A fight is safe when the worst leaves the survivor unbitten in it, or when, fought on until the next decision has fallen and a strike begun by then is over, a way out is still unbitten. With anything in play that a jog does not leave behind (a sprinter) the survivor is taken to do nothing at all until it leaves: what the coarse play makes of blows struck meanwhile is not to be trusted with a way out that hangs on a sprint begun in time.
+- **Fences that fail.** The game's own rule for a tall fence was read from its code (`ClimbOverWallState.setParams`, fingerprinted so that a game update names it): with the fail chance n the engine gives the climber, the climb fails one time in n and is a struggle one time in half of n. An average survivor fails one in five and struggles on every other; a weak, tired and loaded one fails every time (`Climb.wall`). A way over a tall fence is counted at its worst (a failed try, then a struggled climb), a vault at a jog or a sprint that can trip does, and the chance of either counts against a way where nothing is safe. The arena's world rolls the same dice.
+- **Standing still.** A fight that is foretold to remove nothing never outranks leaving, and with a pursuer coming a fight is a fight and not "holding": bare-handed, the survivor stood and was bitten by sprinters it had been outrunning (run p3: three sprinter scenarios lost that the old rules passed).
+- **A plan's time.** A plan in the making takes a share of each frame's own time instead of four plays a frame: five frames to a plan on average in the lab's game where it was fourteen.
+
+The arena in the game's interpreter, 35 scenarios:
+
+| | Rounds survived | Rounds with a bite | Zombies killed |
+|---|---|---|---|
+| The thirty scenarios of the old record | 293 of 300 | 0 | 420 of 920 |
+| `yard-fast`, `town-wave`, `unarmed-sprinters`, `unarmed-crowd` | 39 of 40 | 0 | 57 of 370 (three of them bare-handed) |
+| `road-horde` | 9 of 10 | 1 (late, the two sprinters at once) | 2 of 480 |
+
+On twenty rounds a scenario that the record never played (LuaJIT), 673 of 700 are survived and 4 take a bite, where it was 617 of 660 and 15.
+
+In the game, on the graphics card:
+
+| Run | Scenarios | Result |
+|---|---|---|
+| p3 | nine, on the code before the last two fixes | four untouched (`yard-fast`, `fight-lone-shambler`, `fight-shambler-trio`, and `fight-fence-fast` with both killed, which the old rules ran from); `fight-all-four` a kill short; three sprinter scenarios and `road-open` bitten: the standing-still fault above |
+| p4 | twelve | ten untouched, among them `road-open` (five killed), `fight-all-four` (all four), `fight-fast-pair`, `sprinter-close`, `field-sprinter-pack`, `low-endurance-sprinters`, `mix-all-field`; `field-sprinter` one hit and `horde-with-sprinters` two: "holding" with a pursuer coming |
+| p5 | nine, on the final code | eight untouched: `field-sprinter` (the sprinter killed bare-handed), `field-sprinter-pack`, `horde-with-sprinters`, `sprinter-close`, `field-shamblers`, `yard-fast`, `fight-shambler-trio` (all three), `road-open` (two killed); `fight-unarmed-shambler` untouched but not killed |
+
+No think step raised an error in any of them. The road horde, lost in the game since the fourth round of this work, is survived untouched in both runs that played it on the mended code. Still open: bare-handed kills are foretold unevenly (the lone shambler was killed in p4 and walked away from in p5), and the whole catalog of 58 is still to be played on this code.
+

@@ -113,6 +113,7 @@ public final class FactsProbe {
     // class), what depends on it.
     private static final String[][] FINGERPRINTS = {
         { "zombie.characters.IsoZombie", "getShouldAttack", "bite reach 0.72, a crawler's 1.3 (Rules.engine)" },
+        { "zombie.ai.states.ClimbOverWallState", "setParams", "a tall fence's climb: it fails one time in the fail chance and struggles one in half of it (Climb.wall)" },
         { "zombie.characters.IsoZombie", "getZombieLungeSpeed", "lunge speed (profiles' lungeSpeed)" },
         { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
         { "zombie.ai.states.AttackState", "*", "the bite's outcome and landing, the swing's and the shove's guards, the reach a bite lands within (Rules.engine, GameFacts.bites, GameFacts.formulas)" },
