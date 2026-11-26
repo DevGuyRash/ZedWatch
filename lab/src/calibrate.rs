@@ -16,7 +16,7 @@
 //! no longer matches the traces at hand.
 
 use anyhow::{Context, Result, bail};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -37,17 +37,35 @@ const RECOVERED: &[&str] = &[
 const QUANTITIES: &[(&str, &str)] = &[
     ("hitReaction", "s from a zombie's reaction to a blow until it comes on again"),
     ("shoveStagger", "s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)"),
+    ("lunge", "how fast a lunging zombie goes, over its animation's pace (GameFacts.speeds)"),
+    ("hitPush", "tiles a blow a zombie reels from moves it away, from its reaction until it comes on again"),
+    ("shovePush", "tiles a shove moves a zombie away, from its stagger until it comes on again (knock-downs excluded)"),
+    ("moveStart", "s from the survivor starting to move, looking about where it goes, until it goes at full pace (as if it stood still that long)"),
+    ("moveTurn", "the same for one that must turn round to go there"),
+    ("moveStop", "s the survivor goes on at its pace as it comes to a stand for a strike pressed on the move"),
+    ("moveBack", "s from the survivor, on its way, going on that way until it goes another, over two thirds of the way round, both at their paces"),
+    ("downFall", "s from a zombie's stagger or fall until it lies on the ground"),
+    ("downLie", "s a knocked-down zombie lies before it starts to get up"),
+    ("downGetUp", "s from a zombie starting to get up until it comes on again"),
     ("recoil", "s the survivor reels after a bite or a crawler's attack"),
-    ("bump", "s a bump halts the survivor when it does not end in a fall (until it moves or idles again)"),
+    ("bump", "s the survivor is bumping a zombie it has run into when that does not end in a fall (until it moves or idles again)"),
+    ("bumpStart", "s from the survivor, standing, starting to run until it bumps a zombie at hand"),
+    ("bumpPace", "tiles a second the survivor goes on at while it is bumping"),
+    ("bumpStagger", "s from a zombie being bumped until it comes on again"),
     ("fall", "s from a bump that ends in a fall until the survivor has got up (moves or idles again)"),
+    ("hitDelay", "s a swing's blow lands after its animation's collision point (a blow not aimed at the floor, at the combat speed the engine rolled for it)"),
+    ("release", "share of a swing's clip, at that speed, after which the survivor can act again"),
+    ("meleeDelay", "units a second the melee delay after a strike runs down at"),
     ("turn", "radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it"),
     ("turnIdle", "the same standing idle (a floor strike turns it not at all)"),
     ("idleWait", "s from becoming idle, the look off the facing, until the body starts to turn"),
     ("idleWaitAbout", "the same when it is off by more than a turn-around's twist (the engine turns about then)"),
+    ("biteNear", "s a zombie lunging at the survivor goes on within the reach of its bite before it starts it"),
     ("biteLand", "s from a standing zombie's bite starting until the survivor is seen hurt by it"),
     ("turnCarry", "s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)"),
     ("turnCarryAngle", "radians the look got farther off its facing meanwhile"),
-    ("damage", "a killed zombie's health over the damage the engine's formula expects of all the blows that killed it (under 1, they were expected to do more than it had)"),
+    ("damage", "what a killed zombie's blows but the last did of the damage the engine's formula expects of them; under the least of it no kill would have come sooner than it did, over the greatest none later"),
+    ("climbLate", "s later than its clips say that a climbing zombie lies down, stands up again or is done"),
     ("crawlerReact", "s from a crawler's attack starting until the survivor reels from it, whether or not it wounds"),
     ("crawlerReel", "s the survivor reels from a crawler's attack"),
     ("crawlerAgain", "s from a crawler's attack that takes hold starting until it starts its next one"),
@@ -64,7 +82,16 @@ const TURN_STARTED: f64 = 120.0;
 /// Quantities whose far readings are the point, not another event cutting in: every reading is
 /// kept (a wait or a carry-on is mostly none, now and then far longer, and doom takes the longest;
 /// a kill is whole, its dice and all, and doom takes the one that took the most).
-const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout", "turnCarry", "turnCarryAngle", "damage"];
+const UNCLUSTERED: &[&str] = &["idleWait", "idleWaitAbout", "turnCarry", "turnCarryAngle", "damage", "hitPush", "climbLate"];
+/// A reading this many times under or over the median is another event cutting in.
+const CLUSTER: f64 = 2.0;
+/// ... and of a quantity that a clip alone decides, this many: a crawler's attack now and then plays its start
+/// twice before it takes hold (one of 38 did), which is not how long one takes; a bumped zombie out of the
+/// trace's reach is seen again only once it has come back.
+const TIGHTER: f64 = 1.5;
+const TIGHT: &[&str] = &["crawlerReact", "bumpStagger"];
+/// A bump this many ms after the survivor started to run is one of what was at hand.
+const AT_HAND: u64 = 150;
 /// A rise of this many degrees between two looks during a strike is a new facing (a hit
 /// reaction turning the survivor, say), not its body carrying on its turn: the fastest
 /// carry-on traced rose 18 degrees a frame, a new facing 80.
@@ -125,21 +152,49 @@ struct Events {
     swings: Vec<u64>,
     /// The same with what it struck with: when, the weapon's type, whether it is a shove.
     strikes: Vec<(u64, String, bool)>,
+    /// The combat speed the engine rolled for each of them (since run m24).
+    speeds: Vec<Option<f64>>,
+    /// The melee delay running down after a strike, every frame (since run m24).
+    delays: Vec<(u64, f64)>,
     /// For each swing the trace says: whether the survivor aimed at the floor as it pressed
     /// (since run m13; none: not told).
     floors: Vec<(u64, Option<bool>)>,
-    /// A blow that hit a zombie: when, which, how far off it was, its health before it.
-    hits: Vec<(u64, String, f64, f64)>,
+    /// A blow that hit a zombie.
+    hits: Vec<Hit>,
+    /// What each zombie's clothes keep off a blow at each body part (percent, 0 to 16), before the
+    /// sandbox's factor and cap (since run m22).
+    armour: HashMap<String, Vec<f64>>,
+    /// The sandbox's armour factor and cap (since run m23).
+    lore: Option<(f64, f64)>,
     /// A zombie's health and whether it crawls, as its state changed: when, which, the state.
     healths: Vec<(u64, String, String, f64, bool)>,
     /// The survivor's damage multipliers and its endurance, as a status line gave them.
     mods: Vec<(u64, f64, f64)>,
     /// When a crawler's attack started: when, which.
     crawls: Vec<(u64, String)>,
+    /// Where a zombie near the survivor is, every frame it moves (since run m22): when, which, where.
+    places: Vec<(u64, String, f64, f64)>,
+    /// Where the survivor is, every frame it moves (since run m22), and where it looked at each of its
+    /// state changes (`survivor`'s order).
+    own: Vec<(u64, f64, f64)>,
+    survivor_look: Vec<Option<(f64, f64)>>,
+    /// Each zombie's walk type, as the trace last gave it.
+    walks: HashMap<String, String>,
     /// When a zombie near the survivor died.
     deaths: Vec<u64>,
     /// When the survivor was seen hurt by a zombie.
     damage: Vec<u64>,
+}
+
+/// A blow that hit a zombie: when, which, how far off it was, its health before it, and how many blows
+/// it had taken before by the engine's own count (since run m22).
+#[derive(Clone)]
+struct Hit {
+    t: u64,
+    id: String,
+    d: f64,
+    hp: f64,
+    taken: Option<u32>,
 }
 
 /// The `key=value` field of a trace line.
@@ -174,6 +229,7 @@ fn events(text: &str) -> Events {
                     _ => None,
                 };
                 ev.survivor_gap.push(gap);
+                ev.survivor_look.push(vector("look"));
                 if *state == "SwipeStatePlayer" {
                     ev.floors.push((t, field(&fields, "floor").map(|v| v == "true")));
                 }
@@ -190,7 +246,33 @@ fn events(text: &str) -> Events {
             }
             (["ZHIT", _, id, ..], Some(t)) => {
                 if let (Some(d), Some(hp)) = (field(&fields, "d").and_then(|v| v.parse().ok()), field(&fields, "hp").and_then(|v| v.parse().ok())) {
-                    ev.hits.push((t, id.to_string(), d, hp));
+                    ev.hits.push(Hit { t, id: id.to_string(), d, hp, taken: field(&fields, "ht").and_then(|v| v.parse().ok()) });
+                }
+            }
+            (["ZP", _, id, at], Some(t)) => {
+                if let Some((x, y)) = at.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                    ev.places.push((t, id.to_string(), x, y));
+                }
+            }
+            (["PP", _, at], Some(t)) => {
+                if let Some((x, y)) = at.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                    ev.own.push((t, x, y));
+                }
+            }
+            (["ZARM", _, id, ..], _) => {
+                if let Some(def) = field(&fields, "def") {
+                    let parts: Vec<f64> = def.split(',').filter_map(|v| v.parse().ok()).collect();
+                    ev.armour.insert(id.to_string(), if parts.len() == 17 { parts } else { vec![0.0; 17] });
+                }
+            }
+            (["LORE", ..], _) => {
+                if let (Some(f), Some(c)) = (field(&fields, "armour").and_then(|v| v.parse().ok()), field(&fields, "most").and_then(|v| v.parse().ok())) {
+                    ev.lore = Some((f, c));
+                }
+            }
+            (["ZNEAR", _, id, ..], _) => {
+                if let Some(walk) = field(&fields, "walk") {
+                    ev.walks.insert(id.to_string(), walk.to_string());
                 }
             }
             (["ACK", ..], Some(t)) => {
@@ -211,6 +293,12 @@ fn events(text: &str) -> Events {
             (["SWING", _, weapon, rest @ ..], Some(t)) => {
                 ev.swings.push(t);
                 ev.strikes.push((t, weapon.to_string(), rest.first() == Some(&"true")));
+                ev.speeds.push(field(&fields, "cs").and_then(|v| v.parse().ok()));
+            }
+            (["MD", _, left], Some(t)) => {
+                if let Ok(v) = left.parse() {
+                    ev.delays.push((t, v));
+                }
             }
             (["KILL", ..], _) => {
                 if let (Some(o), Some(st)) = (offset, st) {
@@ -317,9 +405,10 @@ fn carries(ev: &Events, goes_on: f64, out: &mut BTreeMap<&'static str, Vec<f64>>
     }
 }
 
-/// A melee weapon's script values that decide its blow's damage (the generated `weapons.lua`).
-#[derive(Clone, Copy)]
+/// A melee weapon's script values that decide its blow's damage (the generated `weapons.lua`), and its type.
+#[derive(Clone)]
 struct Weapon {
+    kind: String,
     least: f64,
     most: f64,
     range: f64,
@@ -336,7 +425,8 @@ fn weapons(text: &str) -> HashMap<String, Weapon> {
         .filter(|line| !line.contains("\"unarmed\""))
         .filter_map(|line| {
             let name = line.split("name = \"").nth(1)?.split('"').next()?;
-            Some((name.to_string(), Weapon { least: num(line, "minDamage")?, most: num(line, "maxDamage")?, range: num(line, "range")? }))
+            let kind = line.split("type = \"").nth(1).and_then(|k| k.split('"').next()).unwrap_or_default().to_string();
+            Some((name.to_string(), Weapon { kind, least: num(line, "minDamage")?, most: num(line, "maxDamage")?, range: num(line, "range")? }))
         })
         .collect()
 }
@@ -353,18 +443,23 @@ struct BlowModel {
     factor: f64,
     least: f64,
     close: f64,
+    /// From which blow on a zombie takes more of each, and how much (IsoGameCharacter.Hit).
+    repeat_from: u32,
+    repeat_less: f64,
+    repeat_times: f64,
 }
 
 impl BlowModel {
     fn read(facts: &str) -> Result<BlowModel> {
         let hit = formula(facts, "CombatManager.getHitDamage")?;
         let reach = formula(facts, "CombatManager.getRangeDel")?;
+        let repeated = formula(facts, "IsoGameCharacter.Hit")?;
         let combat = |key: &str| -> Result<f64> {
             let at = facts.find(&format!(" {key} = ")).with_context(|| format!("GameFacts.lua has no {key}: run `zw-lab facts`"))? + key.len() + 4;
             facts[at..].split(|c: char| !c.is_ascii_digit() && c != '.').next().and_then(|v| v.parse().ok()).with_context(|| format!("{key} in GameFacts.lua is no number"))
         };
-        let (Some(split), [_, _, factor, least, close, ..]) = (hit.first(), reach.as_slice()) else {
-            bail!("getHitDamage or getRangeDel in GameFacts.lua has an unexpected shape");
+        let (Some(split), [_, _, factor, least, close, ..], [_, _, from, less, times, ..]) = (hit.first(), reach.as_slice(), repeated.as_slice()) else {
+            bail!("getHitDamage, getRangeDel or Hit in GameFacts.lua has an unexpected shape");
         };
         Ok(BlowModel {
             base: combat("BASE_WEAPON_DAMAGE_MULTIPLIER")?,
@@ -374,7 +469,15 @@ impl BlowModel {
             factor: *factor,
             least: *least,
             close: *close,
+            repeat_from: *from as u32,
+            repeat_less: *less,
+            repeat_times: *times,
         })
+    }
+
+    /// What the n-th blow a zombie takes does, over the first.
+    fn weight(&self, n: u32) -> f64 {
+        if n < self.repeat_from { 1.0 } else { (n as f64 - self.repeat_less) * self.repeat_times }
     }
 
     /// The damage the formula expects of a blow of `w` that lands `d` tiles off.
@@ -397,29 +500,33 @@ fn on_floor(state: &str) -> bool {
     ["OnGround", "FallDown", "GetUp"].iter().any(|s| state.contains(s))
 }
 
-/// What a zombie that died had left to lose, against what the formula expects of the blows that
-/// killed it (`BlowModel`): its health before the survivor's blows over the damage they were
-/// together expected to do, for each zombie that died of weapon blows the formula can speak for,
-/// all of them. Each hit it alone, standing, not aimed at the floor, by a survivor over `fresh`
-/// endurance. A single blow rolls too widely to judge by (and the engine's critical hits and the
-/// part it lands on are not in the formula), but a kill is what a plan counts on: with the least
-/// of these shares the model predicts at least the blows each of these kills took (the killing
-/// blow's excess counts against its share). A zombie that lived, or that died otherwise, has no
-/// kill to judge by.
+/// What the blows that killed a zombie did of what the formula expects of them (`BlowModel`), for
+/// each zombie that died of weapon blows the formula can speak for, all of them. Each hit it alone,
+/// standing, not aimed at the floor, by a survivor over `fresh` endurance. A single blow rolls too
+/// widely to judge by (and the engine's critical hits and the part it lands on are not in the
+/// formula), but a kill is what a plan counts on. The killing blow only says that it did what was
+/// left, so each kill gives the share its other blows did (`damage`), the share of the formula from
+/// which on a plan would have had it dead a blow sooner (`damageSooner`: its health over what all
+/// but the last were expected to do), and the share under which it would have taken a blow more
+/// (`damageLater`: its health over what all of them were). A zombie killed by one blow has none of the
+/// first two. A zombie that lived, or that died otherwise, has no kill to judge by.
 fn damages(ev: &Events, model: &BlowModel, weapons: &HashMap<String, Weapon>, fresh: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
-    let mut zombies: Vec<&str> = ev.hits.iter().map(|h| h.1.as_str()).collect();
+    let mut zombies: Vec<&str> = ev.hits.iter().map(|h| h.id.as_str()).collect();
     zombies.sort_unstable();
     zombies.dedup();
     'zombies: for id in zombies {
-        let hits: Vec<_> = ev.hits.iter().filter(|h| h.1 == id).collect();
-        let last = hits[hits.len() - 1].0;
+        let hits: Vec<_> = ev.hits.iter().filter(|h| h.id == id).collect();
+        let last = hits[hits.len() - 1].t;
         // Dead: no more of it alive in the trace, and a death before the survivor's next hit.
-        let next = ev.hits.iter().map(|h| h.0).filter(|t| *t > last).min().unwrap_or(u64::MAX);
+        let next = ev.hits.iter().map(|h| h.t).filter(|t| *t > last).min().unwrap_or(u64::MAX);
         if ev.healths.iter().any(|h| h.1 == id && h.0 >= last && h.3 > 0.0) || !ev.deaths.iter().any(|t| (last..next).contains(t)) {
             continue;
         }
-        let (mut health, mut expected) = (None, 0.0);
-        for (t, _, d, hp) in hits {
+        let through = ev.lets_through(id);
+        // Its health before the first blow and before the latest, and what the blows before the latest, and
+        // all, were expected to do.
+        let (mut health, mut left, mut before, mut expected, mut blows) = (None, 0.0, 0.0, 0.0, 0);
+        for Hit { t, d, hp, taken, .. } in hits {
             // The strike it belongs to, and when the next one is pressed.
             let Some(k) = ev.strikes.iter().rposition(|s| s.0 <= *t) else { continue 'zombies };
             let (pressed, weapon, shove) = &ev.strikes[k];
@@ -427,7 +534,7 @@ fn damages(ev: &Events, model: &BlowModel, weapons: &HashMap<String, Weapon>, fr
                 continue;
             }
             let ends = ev.strikes.get(k + 1).map_or(u64::MAX, |s| s.0);
-            let alone = !ev.hits.iter().any(|h| (*pressed..ends).contains(&h.0) && h.1 != id);
+            let alone = !ev.hits.iter().any(|h| (*pressed..ends).contains(&h.t) && h.id != id);
             let standing_aim = ev.floors.iter().find(|f| (*pressed..ends).contains(&f.0)).and_then(|f| f.1) == Some(false);
             let down = ev.healths.iter().rev().find(|h| h.1 == id && h.0 <= *t).is_some_and(|h| h.4 || on_floor(&h.2));
             let status = ev.mods.iter().rev().find(|m| m.0 <= *t);
@@ -435,11 +542,114 @@ fn damages(ev: &Events, model: &BlowModel, weapons: &HashMap<String, Weapon>, fr
             if *endurance <= fresh {
                 continue 'zombies;
             }
+            // The engine's own count of the blows it has taken decides what this one does; an
+            // older trace, which has none, only speaks for zombies that never got that far.
+            blows += 1;
+            let nth = taken.map_or(blows, |n| n + 1);
+            if taken.is_none() && nth >= model.repeat_from {
+                continue 'zombies;
+            }
             health = health.or(Some(*hp));
-            expected += model.blow(&weapons[weapon], *d) * mods;
+            (left, before) = (*hp, expected);
+            expected += model.blow(&weapons[weapon], *d) * mods * model.weight(nth) * through;
         }
         if let Some(health) = health {
-            out.entry("damage").or_default().push(health / expected);
+            if before > 0.0 {
+                out.entry("damage").or_default().push((health - left) / before);
+                out.entry("damageSooner").or_default().push(health / before);
+            }
+            out.entry("damageLater").or_default().push(health / expected);
+        }
+    }
+}
+
+impl Events {
+    /// The share of a standing blow that a zombie's clothes let through, on average over the parts it may
+    /// hit (hands to neck), when the trace gives its clothes and the sandbox's rules; else all.
+    fn lets_through(&self, id: &str) -> f64 {
+        let (Some(def), Some((factor, most))) = (self.armour.get(id), self.lore) else { return 1.0 };
+        def[..10].iter().map(|d| 1.0 - (d * factor).min(most.min(100.0)) / 100.0).sum::<f64>() / 10.0
+    }
+}
+
+/// When a climbing zombie, from coming over the top, lies on the floor, no longer does and is done, in s
+/// (`GameFacts.lua`), by what it climbs and what becomes of it.
+fn climb_times(facts: &str) -> HashMap<(String, String), [f64; 3]> {
+    let mut out = HashMap::new();
+    let Some(at) = facts.find("    climbs = {") else { return out };
+    let list = &facts[at..at + facts[at..].find("\n    },").unwrap_or(0)];
+    for line in list.lines().skip(1) {
+        let Some((kind, rest)) = line.trim().split_once(" = {") else { continue };
+        for outcome in ["success", "lunge", "obstacle"] {
+            let Some(node) = rest.find(&format!("{outcome} = {{")).map(|i| &rest[i + outcome.len() + 4..]) else { continue };
+            let num = |key: &str, k: usize| node[node.find(&format!("{key} = "))? + key.len() + 3..].trim_start_matches(['{', ' ']).split([',', '}']).nth(k)?.trim().parse::<f64>().ok();
+            if let (Some(on), Some(off), Some(over)) = (num("floor", 0), num("floor", 1), num("over", 0)) {
+                out.insert((kind.to_string(), outcome.to_string()), [on, off, over]);
+            }
+        }
+    }
+    out
+}
+
+/// Climbs are timed this near the survivor (tiles): farther off their clips run late by up to twice as much.
+const CLIMB_NEAR: f64 = 6.0;
+
+/// How much later than its clips say (`climb_times`) each traced climb (ZCLIMB) lay on the floor, stood up
+/// again and was done, from when it had come over the top. One cut short (struck, killed, out of reach of the trace) is
+/// left out from there on: a climb over before it stood up again, or a zombie seen no more.
+fn climbs(text: &str, times: &HashMap<(String, String), [f64; 3]>, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    // A climb under way: when it came over, its clips' times, and whether it has lain down and stood up; and the
+    // zombies seen to begin one (one that comes into the trace's reach over the top came over some time before).
+    let mut under: HashMap<&str, (u64, [f64; 3], bool, bool)> = HashMap::new();
+    let mut begun: BTreeSet<&str> = BTreeSet::new();
+    let mut last: Option<(u64, u64)> = None;
+    for line in text.lines() {
+        // A frame of over a third of a second (a scenario being staged, say): the engine's clock loses most of it, so
+        // what is under way then says nothing.
+        if let Some(now) = frame_and_stamp(line) {
+            if last.is_some_and(|l| now.0 > l.0 && now.1 > l.1 && now.1 - l.1 > 333 * (now.0 - l.0)) {
+                under.clear();
+                begun.clear();
+            }
+            last = Some(now);
+        }
+        let Some(rest) = line.find("[ZWLAB] ZCLIMB ").map(|at| &line[at + 15..]) else { continue };
+        let f: Vec<&str> = rest.split(' ').collect();
+        let (Some(t), Some(id), Some(kind)) = (f.first().and_then(|t| t.parse::<u64>().ok()), f.get(1), f.get(2)) else { continue };
+        let mut late = |from: u64, at: f64| out.entry("climbLate").or_default().push((t - from) as f64 / 1000.0 - at);
+        if *kind == "over" {
+            begun.remove(id);
+            // (Not one gone out of the trace's reach, still climbing.)
+            if let Some((from, clips, true, true)) = under.remove(id)
+                && !f.get(3).is_some_and(|state| state.starts_with("Climb"))
+            {
+                late(from, clips[2]);
+            }
+            continue;
+        }
+        let Some(outcome) = f.get(3) else { continue };
+        let has = |key: &str| f.contains(&key);
+        if !has("started=true") {
+            under.remove(id);
+            begun.insert(id);
+            continue;
+        }
+        let near = f.iter().find_map(|v| v.strip_prefix("d=")?.parse::<f64>().ok()).is_some_and(|d| d <= CLIMB_NEAR);
+        if !near || !begun.remove(id) && !under.contains_key(id) {
+            begun.remove(id);
+            under.remove(id);
+            continue;
+        }
+        let key = (kind.to_lowercase(), outcome.to_string());
+        let Some(clips) = times.get(&key) else { continue };
+        let it = under.entry(id).or_insert((t, *clips, false, false));
+        let lies = has("prone=true");
+        if lies && !it.2 {
+            it.2 = true;
+            late(it.0, clips[0]);
+        } else if !lies && it.2 && !it.3 {
+            it.3 = true;
+            late(it.0, clips[1]);
         }
     }
 }
@@ -673,13 +883,33 @@ fn changes(text: &str) -> Vec<(u64, Option<String>, String)> {
     out
 }
 
-/// Add one trace's durations to `out`.
-fn durations(text: &str, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+/// Does a zombie's reaction that starts at `t` follow a blow or a shove of the survivor's (a trace shows it
+/// within REACTS of it)? A zombie reels, and staggers, from other things too: a bite of its that the survivor
+/// fends off.
+fn ours(hits: &[Hit], id: &str, t: u64) -> bool {
+    const REACTS: u64 = 400;
+    hits.iter().any(|h| h.id == id && h.t <= t + 50 && t.saturating_sub(h.t) <= REACTS)
+}
+
+/// Add one trace's durations to `out`. `hits`: the survivor's blows in it.
+fn durations(text: &str, hits: &[Hit], out: &mut BTreeMap<&'static str, Vec<f64>>) {
     let mut last: HashMap<Option<String>, (u64, String)> = HashMap::new();
     // A bump under way for the survivor: when it began, and whether it turned into a fall.
     let mut bump: Option<(u64, bool)> = None;
+    // When the survivor, standing until then, last started to move.
+    let mut set_off: Option<u64> = None;
     for (t, who, state) in changes(text) {
         if who.is_none() {
+            let before = last.get(&None).map(|(_, s)| s.as_str());
+            match state.as_str() {
+                "PlayerMovementState" if before == Some("IdleState") => set_off = Some(t),
+                "BumpedState" if before != Some("BumpedState") => {
+                    if let Some(started) = set_off.filter(|s| t.saturating_sub(*s) <= AT_HAND) {
+                        out.entry("bumpStart").or_default().push(t.saturating_sub(started) as f64 / 1000.0);
+                    }
+                }
+                _ => {}
+            }
             match state.as_str() {
                 "BumpedState" => bump = bump.or(Some((t, false))),
                 "PlayerGetUpState" => bump = bump.map(|(t0, _)| (t0, true)),
@@ -700,8 +930,9 @@ fn durations(text: &str, out: &mut BTreeMap<&'static str, Vec<f64>>) {
             let dt = t.saturating_sub(*t0) as f64 / 1000.0;
             if dt > 0.0 && dt < 30.0 {
                 let quantity = match (&who, s0.as_str()) {
-                    (Some(_), "ZombieHitReactionState") if RECOVERED.contains(&state.as_str()) => Some("hitReaction"),
-                    (Some(_), "StaggerBackState") if RECOVERED.contains(&state.as_str()) => Some("shoveStagger"),
+                    (Some(id), "ZombieHitReactionState") if RECOVERED.contains(&state.as_str()) && ours(hits, id, *t0) => Some("hitReaction"),
+                    (Some(id), "StaggerBackState") if RECOVERED.contains(&state.as_str()) && ours(hits, id, *t0) => Some("shoveStagger"),
+                    (Some(_), "BumpedState") if RECOVERED.contains(&state.as_str()) => Some("bumpStagger"),
                     (None, "PlayerHitReactionState") if state != *s0 => Some("recoil"),
                     _ => None,
                 };
@@ -711,6 +942,185 @@ fn durations(text: &str, out: &mut BTreeMap<&'static str, Vec<f64>>) {
             }
         }
         last.insert(who, (t, state));
+    }
+}
+
+/// Zombies' lunging paces by walk type, and the one most have (`GameFacts.lua`).
+fn lunge_paces(facts: &str) -> Result<HashMap<String, f64>> {
+    let at = facts.find("\n        lunge = {").context("GameFacts.lua has no lunging paces: run `zw-lab facts`")? + "\n        lunge = {".len();
+    let list = &facts[at..at + facts[at..].find('}').unwrap_or(0)];
+    let paces: HashMap<String, f64> = list
+        .split(',')
+        .filter_map(|p| {
+            let (key, v) = p.split_once('=')?;
+            Some((key.trim().trim_start_matches("[\"").trim_end_matches("\"]").to_string(), v.trim().parse().ok()?))
+        })
+        .collect();
+    if !paces.contains_key("default") {
+        bail!("GameFacts.lua's lunging paces have no default");
+    }
+    Ok(paces)
+}
+
+/// A lunge is read from this long after it starts (its first moments are the turn into it), over
+/// stretches this long, if it is traced for at least LUNGE_LEAST from then on.
+const LUNGE_UNDER_WAY: u64 = 200;
+const LUNGE_STRETCH: (u64, u64) = (350, 650);
+const LUNGE_LEAST: u64 = 600;
+
+/// Add one trace's lunges to `out`: for each, the zombie's own speed over a stretch of it (the
+/// median of its stretches), over its walk type's lunging pace (one slower than the pace most have
+/// lunges at that).
+fn lunges(ev: &Events, paces: &HashMap<String, f64>, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let most = paces["default"];
+    for (k, (t0, id, state, _, _)) in ev.zombies.iter().enumerate() {
+        if !state.contains("Lunge") || ev.zombies[..k].iter().rev().find(|z| z.1 == *id).is_some_and(|z| z.2 == *state) {
+            continue;
+        }
+        let Some(walk) = ev.walks.get(id) else { continue };
+        let pace = paces.get(walk).copied().unwrap_or(most).max(most);
+        let end = ev.zombies[k + 1..].iter().find(|z| z.1 == *id && z.2 != *state).map_or(u64::MAX, |z| z.0);
+        let path: Vec<_> = ev.places.iter().filter(|p| p.1 == *id && p.0 >= t0 + LUNGE_UNDER_WAY && p.0 <= end).collect();
+        // (In a shorter one a frame's hitch, in which the zombie catches up, counts too much.)
+        if path.last().map_or(0, |p| p.0) < path.first().map_or(0, |p| p.0) + LUNGE_LEAST {
+            continue;
+        }
+        let mut speeds: Vec<f64> = Vec::new();
+        for (i, from) in path.iter().enumerate() {
+            let Some(to) = path[i + 1..].iter().find(|p| p.0 >= from.0 + LUNGE_STRETCH.0) else { break };
+            if to.0 <= from.0 + LUNGE_STRETCH.1 {
+                let gone = ((to.2 - from.2).powi(2) + (to.3 - from.3).powi(2)).sqrt();
+                speeds.push(gone / ((to.0 - from.0) as f64 / 1000.0));
+            }
+        }
+        if speeds.len() >= 3 {
+            speeds.sort_by(f64::total_cmp);
+            out.entry("lunge").or_default().push(percentile(&speeds, 0.5) / pace);
+        }
+    }
+}
+
+/// Add one trace's knock-downs to `out`: for each zombie, how long from the stagger (or fall) that
+/// ends on the ground until it lies there, how long it lies until it starts to get up, and how
+/// long from then until it comes on again. Its own crawling, or leaving the trace, ends a reading
+/// unkept.
+fn downs(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let mut last: HashMap<&str, (u64, &str)> = HashMap::new();
+    for (t, id, state, _, _) in &ev.zombies {
+        let before = last.insert(id.as_str(), (*t, state.as_str()));
+        let Some((t0, s0)) = before else { continue };
+        let dt = t.saturating_sub(t0) as f64 / 1000.0;
+        if s0 == state || dt <= 0.0 || dt > 30.0 {
+            // The same state seen again (its attack's outcome changed): it goes on.
+            if s0 == state {
+                last.insert(id.as_str(), (t0, s0));
+            }
+            continue;
+        }
+        let quantity = match (s0, state.as_str()) {
+            ("StaggerBackState" | "ZombieFallDownState", "ZombieOnGroundState") => Some("downFall"),
+            ("ZombieOnGroundState", "ZombieGetUpState") => Some("downLie"),
+            ("ZombieGetUpState", s) if RECOVERED.contains(&s) => Some("downGetUp"),
+            _ => None,
+        };
+        if let Some(q) = quantity {
+            out.entry(q).or_default().push(dt);
+        }
+    }
+}
+
+/// Add one trace's pushes to `out`: for each reaction to a blow, and each stagger from a shove, that
+/// ends in the zombie coming on again, how far it has moved away from the survivor meanwhile (its
+/// place a moment before it against its last one in it; toward the survivor counts as none). A
+/// crawler's reactions, which the engine plays in place, are left out.
+fn pushes(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    // The reaction starts a few frames after the blow, and the push with the blow.
+    const BEFORE: u64 = 80;
+    for (k, (t0, id, state, _, _)) in ev.zombies.iter().enumerate() {
+        let quantity = match state.as_str() {
+            "ZombieHitReactionState" => "hitPush",
+            "StaggerBackState" => "shovePush",
+            _ => continue,
+        };
+        if ev.zombies[..k].iter().rev().find(|z| z.1 == *id).is_some_and(|z| z.2 == *state) || ev.healths.iter().any(|h| h.0 == *t0 && h.1 == *id && h.4) {
+            continue;
+        }
+        let Some((t1, _, next, _, _)) = ev.zombies[k + 1..].iter().find(|z| z.1 == *id && z.2 != *state) else { continue };
+        if !RECOVERED.contains(&next.as_str()) || t1 - t0 > 5000 || !ours(&ev.hits, id, *t0) {
+            continue;
+        }
+        let path: Vec<_> = ev.places.iter().filter(|p| p.1 == *id).collect();
+        let (Some(from), Some(to)) = (path.iter().rev().find(|p| p.0 <= t0.saturating_sub(BEFORE)), path.iter().rev().find(|p| p.0 <= *t1)) else { continue };
+        let Some(me) = ev.own.iter().rev().find(|p| p.0 <= *t0) else { continue };
+        let (dx, dy) = (from.2 - me.1, from.3 - me.2);
+        let d = (dx * dx + dy * dy).sqrt();
+        // (A place long before says nothing of where it stood.)
+        if d < 0.05 || t0 - from.0 > 3000 {
+            continue;
+        }
+        out.entry(quantity).or_default().push((((to.2 - from.2) * dx + (to.3 - from.3) * dy) / d).max(0.0));
+    }
+}
+
+/// A move has started once the survivor is this far (tiles) from where it stood, and its pace is read
+/// from there to this far.
+const MOVED: (f64, f64) = (0.25, 0.75);
+/// How far off where it goes (degrees) a survivor may look for its move to be a straight one, and from
+/// which on it is one it must turn round for.
+const MOVE_AHEAD: (f64, f64) = (45.0, 90.0);
+
+/// Add one trace's starts to `out`: each time the survivor goes from standing idle to moving, how long
+/// it would have stood still had it gone at once at the pace it then reaches.
+fn starts(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    for k in 1..ev.survivor.len() {
+        let t = ev.survivor[k].0;
+        if ev.survivor[k - 1].1 != "IdleState" || ev.survivor[k].1 != "PlayerMovementState" {
+            continue;
+        }
+        let Some(i) = ev.own.iter().rposition(|p| p.0 <= t + 20) else { continue };
+        let (_, x0, y0) = ev.own[i];
+        let path: Vec<(u64, f64, f64, f64)> =
+            ev.own[i + 1..].iter().take_while(|p| p.0 < t + 1500).map(|p| (p.0, ((p.1 - x0).powi(2) + (p.2 - y0).powi(2)).sqrt(), p.1 - x0, p.2 - y0)).collect();
+        let (Some(a), Some(b)) = (path.iter().find(|p| p.1 >= MOVED.0), path.iter().find(|p| p.1 >= MOVED.1)) else { continue };
+        if b.0 <= a.0 {
+            continue;
+        }
+        let pace = (b.1 - a.1) / ((b.0 - a.0) as f64 / 1000.0);
+        let Some(Some((lx, ly))) = ev.survivor_look.get(k) else { continue };
+        let off = ((lx * a.2 + ly * a.3) / a.1 / (lx * lx + ly * ly).sqrt()).clamp(-1.0, 1.0).acos().to_degrees();
+        let stood = (a.0.saturating_sub(t)) as f64 / 1000.0 - a.1 / pace;
+        if pace > 0.5 && stood > 0.0 {
+            if off <= MOVE_AHEAD.0 {
+                out.entry("moveStart").or_default().push(stood);
+            } else if off >= MOVE_AHEAD.1 {
+                out.entry("moveTurn").or_default().push(stood);
+            }
+        }
+    }
+}
+
+/// A strike pressed on the move: the survivor's pace over this long before it (ms) was at least this (tiles
+/// a second), and how far it goes on is read this long after (ms), when it stands.
+const ON_THE_MOVE: (u64, f64) = (200, 1.2);
+const COASTED: u64 = 600;
+
+/// Add one trace's stops to `out`: for each strike pressed on the move, how far the survivor went on after
+/// it, over its pace before.
+fn stops(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let at = |t: u64| ev.own.iter().rposition(|p| p.0 <= t).map(|i| ev.own[i]);
+    for &t in &ev.swings {
+        let (Some(here), Some(before)) = (at(t), at(t.saturating_sub(ON_THE_MOVE.0))) else { continue };
+        if t - here.0 > 100 || here.0 <= before.0 || here.0 - before.0 > 2 * ON_THE_MOVE.0 {
+            continue;
+        }
+        let gone = |a: (u64, f64, f64), b: (u64, f64, f64)| ((a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt();
+        let pace = gone(here, before) / ((here.0 - before.0) as f64 / 1000.0);
+        let Some(stood) = at(t + COASTED) else { continue };
+        // Reeling meanwhile moves it too.
+        let reeled = ev.survivor.iter().any(|s| s.0 > t && s.0 <= t + COASTED && s.1 != "SwipeStatePlayer");
+        if pace >= ON_THE_MOVE.1 && !reeled {
+            out.entry("moveStop").or_default().push(gone(stood, here) / pace);
+        }
     }
 }
 
@@ -725,31 +1135,213 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
-/// Sorted readings within half and twice their median, and how many fell outside.
-fn cluster(sorted: &[f64]) -> (Vec<f64>, usize) {
+/// Sorted readings from their median's `times`th up to `times` it, and how many fell outside.
+fn cluster(sorted: &[f64], times: f64) -> (Vec<f64>, usize) {
     let median = percentile(sorted, 0.5);
-    let kept: Vec<f64> = sorted.iter().copied().filter(|v| *v >= median / 2.0 && *v <= median * 2.0).collect();
+    let kept: Vec<f64> = sorted.iter().copied().filter(|v| *v >= median / times && *v <= median * times).collect();
     let aside = sorted.len() - kept.len();
     (kept, aside)
+}
+
+/// The attack clips of the weapon types with one kind of attack (`GameFacts.lua`): its length at combat speed 1
+/// and the share of it at which its blow is checked. (A type with attacks that land later or run longer
+/// is left out: the trace does not say which was played.)
+fn attack_clips(facts: &str) -> HashMap<String, (f64, f64)> {
+    let Some(at) = facts.find("    attacks = {") else { return HashMap::new() };
+    let list = &facts[at..at + facts[at..].find("\n    },").unwrap_or(0)];
+    let num = |part: &str, key: &str| part[part.find(&format!("{key} = "))? + key.len() + 3..].split([',', ' ']).next()?.parse::<f64>().ok();
+    list.lines()
+        .filter(|l| !l.contains(" late = ") && !l.contains(" long = "))
+        .filter_map(|l| {
+            let ty = l.split("[\"").nth(1)?.split('"').next()?;
+            let main = &l[l.find('{')? + 1..];
+            Some((ty.to_string(), (num(main, "clip")?, num(main, "hit")?)))
+        })
+        .collect()
+}
+
+/// Add to `out` how long a zombie lunging at the survivor went on within the `reach` of its bite before it started it
+/// ("biteNear": the engine looks once a frame), as near as it was then.
+fn bite_starts(text: &str, walks: &HashMap<String, String>, paces: &HashMap<String, f64>, reach: f64, seen_to_bite: f64, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    let mut last: HashMap<String, String> = HashMap::new();
+    for line in text.lines() {
+        let Some(at) = line.find("[ZWLAB] ZSTATE ") else { continue };
+        let fields: Vec<&str> = line[at + 8..].split(' ').collect();
+        let ["ZSTATE", _, id, state, outcome, ..] = fields.as_slice() else { continue };
+        let was = last.insert(id.to_string(), state.to_string());
+        let number = |key: &str| field(&fields, key).and_then(|v| v.parse::<f64>().ok());
+        if *state != "AttackState" || *outcome != "start" || !was.is_some_and(|w| w.contains("Lunge")) || field(&fields, "crawl") == Some("true") {
+            continue;
+        }
+        let (Some(d), Some(seen), Some(walk)) = (number("d"), number("seen"), walks.get(*id)) else { continue };
+        let most = paces["default"];
+        if d <= reach && seen >= seen_to_bite {
+            out.entry("biteNear").or_default().push((reach - d) / paces.get(walk).copied().unwrap_or(most).max(most));
+        }
+    }
+}
+
+/// Add to `out` how long the survivor, walking or running, took to go another way over two thirds of the way round
+/// ("moveBack"): from the last moment it went the old way at its pace until the first it went the new one so.
+fn reversals(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    // (Tiles a second; a pace counts as kept at this share of it; ms.)
+    const UNDER_WAY: f64 = 1.5;
+    const KEPT: f64 = 0.7;
+    const WITHIN: u64 = 1200;
+    // Its velocity, over some tenth of a second.
+    let mut paces: Vec<(u64, f64, f64)> = Vec::new();
+    let mut j = 0;
+    for i in 0..ev.own.len() {
+        while ev.own[i].0 - ev.own[j].0 > 120 {
+            j += 1;
+        }
+        let dt = (ev.own[i].0 - ev.own[j].0) as f64 / 1000.0;
+        if dt >= 0.05 {
+            paces.push((ev.own[i].0, (ev.own[i].1 - ev.own[j].1) / dt, (ev.own[i].2 - ev.own[j].2) / dt));
+        }
+    }
+    let moving = |t: u64| ev.survivor.iter().rev().find(|s| s.0 <= t).is_some_and(|s| s.1 == "PlayerMovementState");
+    let along = |p: &(u64, f64, f64), x: f64, y: f64, n: f64| (p.1 * x + p.2 * y) / n;
+    let mut k = 0;
+    while k < paces.len() {
+        let (t, vx, vy) = paces[k];
+        let v = (vx * vx + vy * vy).sqrt();
+        let turned = if v > UNDER_WAY && moving(t) {
+            (k + 1..paces.len()).take_while(|m| paces[*m].0 - t <= WITHIN).find(|m| {
+                let (_, ux, uy) = paces[*m];
+                let u = (ux * ux + uy * uy).sqrt();
+                u > UNDER_WAY && (vx * ux + vy * uy) / (v * u) < -0.5
+            })
+        } else {
+            None
+        };
+        if let Some(m) = turned.filter(|m| (k..=*m).all(|n| moving(paces[n].0))) {
+            let last = paces[k..=m].iter().filter(|p| along(p, vx, vy, v) > KEPT * v).map(|p| p.0).max().unwrap_or(t);
+            let first = paces[m].0;
+            if first > last {
+                out.entry("moveBack").or_default().push((first - last) as f64 / 1000.0);
+            }
+            k = m;
+        }
+        k += 1;
+    }
+}
+
+/// Add to `out` how fast the survivor goes on while it bumps a zombie without falling ("bumpPace"), from where it was
+/// each frame.
+fn bump_paces(ev: &Events, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    for w in ev.survivor.windows(2) {
+        let ((from, state, ..), (till, next, ..)) = (&w[0], &w[1]);
+        if state != "BumpedState" || !ON_FEET.contains(&next.as_str()) {
+            continue;
+        }
+        let path: Vec<_> = ev.own.iter().filter(|p| p.0 >= *from && p.0 <= *till).collect();
+        if let (Some(a), Some(b)) = (path.first(), path.last()) {
+            if b.0 >= a.0 + 300 {
+                out.entry("bumpPace").or_default().push(((b.1 - a.1).powi(2) + (b.2 - a.2).powi(2)).sqrt() / ((b.0 - a.0) as f64 / 1000.0));
+            }
+        }
+    }
+}
+
+/// Add one trace's swings to `out`: for each weapon swing not aimed at the floor whose combat speed the trace
+/// gives, how long after its animation's collision point its first blow landed ("hitDelay"), and the share
+/// of its clip after which its swing state was over ("release"); and how fast the melee delay ran down.
+fn swings(ev: &Events, clips: &HashMap<String, (f64, f64)>, weapons: &HashMap<String, Weapon>, out: &mut BTreeMap<&'static str, Vec<f64>>) {
+    for (k, (pressed, weapon, shove)) in ev.strikes.iter().enumerate() {
+        let (false, Some(Some(speed)), Some((clip, hit))) = (*shove, ev.speeds.get(k), weapons.get(weapon).and_then(|w| clips.get(&w.kind))) else { continue };
+        let ends = ev.strikes.get(k + 1).map_or(u64::MAX, |s| s.0);
+        let standing = ev.floors.iter().find(|f| (*pressed..ends).contains(&f.0)).and_then(|f| f.1) == Some(false);
+        if !standing || *speed <= 0.0 {
+            continue;
+        }
+        let clip = clip / speed;
+        if let Some(h) = ev.hits.iter().find(|h| (*pressed..ends).contains(&h.t) && h.t - pressed < 1500) {
+            out.entry("hitDelay").or_default().push(((h.t - pressed) as f64 / 1000.0 - hit * clip).max(0.0));
+        }
+        let Some(i) = ev.survivor.iter().position(|s| s.0 >= *pressed && s.1 == "SwipeStatePlayer") else { continue };
+        if let Some(over) = ev.survivor[i..].iter().find(|s| s.1 != "SwipeStatePlayer").filter(|s| s.1 == "IdleState" || s.1 == "PlayerMovementState") {
+            if over.0 < ends {
+                out.entry("release").or_default().push((over.0 - pressed) as f64 / 1000.0 / clip);
+            }
+        }
+    }
+    // Each run of the delay down to none.
+    let mut from: Option<(u64, f64)> = None;
+    let mut last: Option<(u64, f64)> = None;
+    for &(t, v) in &ev.delays {
+        if last.is_none_or(|(tl, vl)| v > vl || t - tl > 500) {
+            from = Some((t, v));
+        } else if let (Some((t0, v0)), Some((tl, vl))) = (from, last) {
+            // Read to the frame before it is over, over half its length or more.
+            if v <= 0.0 {
+                if v0 - vl >= v0 / 2.0 && tl > t0 {
+                    out.entry("meleeDelay").or_default().push((v0 - vl) / ((tl - t0) as f64 / 1000.0));
+                }
+                from = None;
+            }
+        }
+        last = Some((t, v));
+    }
 }
 
 /// Below this client frame rate a run's timings are the machine's, not the engine's: a starved
 /// game stretched a zombie's hit reaction to 6.8 s in run m7, at 5 frames a second.
 const MIN_FPS: f64 = 15.0;
 
-/// A run's median client frame rate while the trace is active: frames (the log's `f:`) over
-/// the trace's own millisecond stamps, in 30 s windows.
-fn fps(text: &str) -> Option<f64> {
-    let mut pts: Vec<(u64, u64)> = Vec::new();
+/// The frame (the log's `f:`) and the trace's own millisecond stamp of a trace line.
+fn frame_and_stamp(line: &str) -> Option<(u64, u64)> {
+    let (f, z) = (line.find(" f:")?, line.find("[ZWLAB] ")?);
+    let frame = line[f + 3..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    let stamp = line[z + 8..].split_whitespace().nth(1).filter(|v| v.len() == 13)?.parse().ok()?;
+    Some((frame, stamp))
+}
+
+/// The stretches of a run's trace in which its client kept to MIN_FPS, windows of 10 s of it: a run that is well on the
+/// whole may have been starved for a while (woods full of zombies, drawn in software).
+fn quick(text: &str) -> Vec<String> {
+    const WINDOW_MS: u64 = 10_000;
+    // Each window's lines, and its frame rate (none: too short to tell).
+    let mut windows: Vec<(String, Option<f64>)> = Vec::new();
+    let mut lines = String::new();
+    let mut first: Option<(u64, u64)> = None;
+    let mut last: Option<(u64, u64)> = None;
+    let rate = |from: Option<(u64, u64)>, to: Option<(u64, u64)>| match (from, to) {
+        (Some((f0, t0)), Some((f1, t1))) if t1 >= t0 + 2000 && f1 >= f0 => Some((f1 - f0) as f64 * 1000.0 / (t1 - t0) as f64),
+        _ => None,
+    };
     for line in text.lines() {
-        let Some(f) = line.find(" f:") else { continue };
-        let Some(z) = line.find("[ZWLAB] ") else { continue };
-        let frame = line[f + 3..].split(|c: char| !c.is_ascii_digit()).next().and_then(|v| v.parse().ok());
-        let stamp = line[z + 8..].split_whitespace().nth(1).filter(|v| v.len() == 13).and_then(|v| v.parse().ok());
-        if let (Some(frame), Some(stamp)) = (frame, stamp) {
-            pts.push((frame, stamp));
+        if let Some(now) = frame_and_stamp(line) {
+            let from = *first.get_or_insert(now);
+            // (The clock or the frames going back: another game.)
+            let back = last.is_some_and(|l| now.0 < l.0 || now.1 < l.1);
+            if back || now.1 - from.1 >= WINDOW_MS {
+                windows.push((std::mem::take(&mut lines), rate(Some(from), if back { last } else { Some(now) })));
+                first = Some(now);
+            }
+            last = Some(now);
         }
+        lines.push_str(line);
+        lines.push('\n');
     }
+    windows.push((lines, rate(first, last)));
+    let mut out: Vec<String> = Vec::new();
+    let mut joined = false;
+    for (lines, rate) in windows {
+        let well = rate.is_none_or(|r| r >= MIN_FPS);
+        if well && joined {
+            out.last_mut().expect("a stretch to go on").push_str(&lines);
+        } else if well {
+            out.push(lines);
+        }
+        joined = well;
+    }
+    out
+}
+
+/// A run's median client frame rate while the trace is active: frames over the trace's stamps, in 30 s windows.
+fn fps(text: &str) -> Option<f64> {
+    let pts: Vec<(u64, u64)> = text.lines().filter_map(frame_and_stamp).collect();
     let mut rates = Vec::new();
     let mut i = 0;
     while i < pts.len() {
@@ -782,7 +1374,13 @@ fn build(text: &str) -> Option<String> {
 /// generated weapons.lua (what each weapon rolls).
 fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String> {
     let sides = Sides::read(facts)?;
+    let paces = lunge_paces(facts)?;
+    let clips = attack_clips(facts);
     let (blow, arms, fresh, over) = (BlowModel::read(facts)?, weapons(weapon_table), fresh(facts)?, crawler_over(facts)?);
+    let climbing = climb_times(facts);
+    // How near a standing zombie starts a bite, and how long it must have seen its target.
+    let reach = *formula(facts, "IsoZombie.getShouldAttack")?.get(4).context("getShouldAttack in GameFacts.lua has no reach")?;
+    let seen = facts.find("seen = ").and_then(|at| facts[at + 7..].split([',', ' ']).next()?.parse::<f64>().ok()).context("GameFacts.lua does not say how long a zombie must see its target")?;
     // A turn-around starts over this many degrees of twist (shouldBeTurningAround's second).
     let turn_about = formula(facts, "IsoGameCharacter.shouldBeTurningAround")?;
     let about = *turn_about.get(1).context("shouldBeTurningAround in GameFacts.lua has no threshold")?;
@@ -810,15 +1408,27 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
                 starved.push(name.clone());
                 continue;
             }
-            durations(text, &mut values);
-            let ev = events(text);
-            turns(&ev, sides.cone(), &mut values);
-            idle_waits(&ev, sides.cone(), about, &mut values);
-            carries(&ev, goes_on, &mut values);
-            bite_lands(&ev, &mut values);
-            damages(&ev, &blow, &arms, fresh, &mut values);
-            crawls(&ev, over, &mut wounded, &mut values);
-            traced.push(ev);
+            for text in &quick(text) {
+                let ev = events(text);
+                durations(text, &ev.hits, &mut values);
+                downs(&ev, &mut values);
+                lunges(&ev, &paces, &mut values);
+                bite_starts(text, &ev.walks, &paces, reach, seen, &mut values);
+                pushes(&ev, &mut values);
+                starts(&ev, &mut values);
+                stops(&ev, &mut values);
+                swings(&ev, &clips, &arms, &mut values);
+                bump_paces(&ev, &mut values);
+                reversals(&ev, &mut values);
+                turns(&ev, sides.cone(), &mut values);
+                idle_waits(&ev, sides.cone(), about, &mut values);
+                carries(&ev, goes_on, &mut values);
+                bite_lands(&ev, &mut values);
+                damages(&ev, &blow, &arms, fresh, &mut values);
+                crawls(&ev, over, &mut wounded, &mut values);
+                climbs(text, &climbing, &mut values);
+                traced.push(ev);
+            }
             runs.push(name.clone());
         }
     }
@@ -829,7 +1439,7 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
     if let Some(v) = values.get("biteLand").filter(|v| !v.is_empty()) {
         let mut v = v.clone();
         v.sort_by(f64::total_cmp);
-        let land = percentile(&cluster(&v).0, 0.5);
+        let land = percentile(&cluster(&v, CLUSTER).0, 0.5);
         for ev in &traced {
             guard(ev, &sides, land, &mut tally);
         }
@@ -847,14 +1457,26 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
             continue;
         }
         v.sort_by(f64::total_cmp);
-        let (kept, aside) = if UNCLUSTERED.contains(name) { (v.clone(), 0) } else { cluster(&v) };
+        let (kept, aside) = if UNCLUSTERED.contains(name) {
+            (v.clone(), 0)
+        } else {
+            cluster(&v, if TIGHT.contains(name) { TIGHTER } else { CLUSTER })
+        };
+        let (mut least, mut most) = (kept[0], kept[kept.len() - 1]);
+        // A kill bounds the share of the formula's damage from both sides: the ends are the bounds that hold
+        // for every kill (strictly under the least of the one, for at it a plan has that zombie dead).
+        if *name == "damage" {
+            least = values.remove("damageSooner").unwrap_or_default().into_iter().fold(f64::INFINITY, f64::min);
+            least = ((least * 1000.0).ceil() - 1.0) / 1000.0;
+            most = values.remove("damageLater").unwrap_or_default().into_iter().fold(most, f64::max);
+        }
         writeln!(
             out,
             "    {name} = {{ n = {}, aside = {aside}, min = {}, median = {}, max = {} }}, -- {about}",
             kept.len(),
-            num(kept[0]),
+            num(least),
             num(percentile(&kept, 0.5)),
-            num(kept[kept.len() - 1])
+            num(most)
         )?;
     }
     // How the guard held: bites that got through, by where they landed, and how many hurt.
@@ -926,8 +1548,15 @@ mod tests {
     fn reactions_that_end_in_recovery_are_measured_and_cut_ones_are_not() {
         // Zombie 7 reels 1.8 s from a blow and lunges again; zombie 8 reels 0.4 s and is
         // knocked down (cut short); a shove staggers zombie 7 for 0.69 s; the survivor reels
-        // 1.5 s from a bite.
+        // 1.5 s from a bite. Zombie 9 staggers half a second after a blow, and reels, not from it (a bite
+        // fended off).
+        let hit = |t: u64, id: &str| Hit { t, id: id.to_string(), d: 1.0, hp: 0.6, taken: None };
+        let hits = [hit(950, "7"), hit(1000, "9"), hit(1050, "8"), hit(3050, "7")];
         let trace = "\
+LOG  : Lua f:1> [ZWLAB] ZSTATE 1500 9 StaggerBackState - d=0.9 hp=0.6 seen=1.0 dot=1.00
+LOG  : Lua f:1> [ZWLAB] ZSTATE 2200 9 ZombieIdleState - d=0.9 hp=0.6 seen=1.0 dot=1.00
+LOG  : Lua f:1> [ZWLAB] ZSTATE 2300 9 ZombieHitReactionState - d=0.9 hp=0.6 seen=1.0 dot=1.00
+LOG  : Lua f:1> [ZWLAB] ZSTATE 4100 9 LungeState - d=0.9 hp=0.6 seen=1.0 dot=1.00
 LOG  : Lua f:1> [ZWLAB] ZSTATE 1000 7 ZombieHitReactionState - d=0.9 hp=0.6 seen=1.0 dot=1.00
 LOG  : Lua f:2> [ZWLAB] ZSTATE 1100 8 ZombieHitReactionState - d=1.0 hp=0.6 seen=1.0 dot=1.00
 LOG  : Lua f:3> [ZWLAB] ZSTATE 1500 8 ZombieOnGroundState - d=1.2 hp=0.6 seen=1.0 dot=1.00
@@ -938,10 +1567,176 @@ LOG  : Lua f:7> [ZWLAB] ZSTATE 3790 7 ZombieIdleState - d=1.4 hp=0.6 seen=1.0 do
 LOG  : Lua f:8> [ZWLAB] PSTATE 4500 IdleState - face=1.00,0.00
 ";
         let mut out = BTreeMap::new();
-        durations(trace, &mut out);
+        durations(trace, &hits, &mut out);
         assert_eq!(out.get("hitReaction"), Some(&vec![1.8]));
         assert_eq!(out.get("shoveStagger").map(|v| (v[0] * 1000.0).round()), Some(690.0));
         assert_eq!(out.get("recoil"), Some(&vec![1.5]));
+    }
+
+    #[test]
+    fn a_lunge_is_the_zombies_own_speed_over_its_animations_pace() {
+        let facts = "    speeds = {\n        walk = { [\"slow1\"] = 0.4687 },\n        lunge = { [\"3\"] = 1.3, [\"sprint1\"] = 4.0, default = 1.5 },\n";
+        let paces = lunge_paces(facts).unwrap();
+        assert_eq!((paces["3"], paces["sprint1"], paces["default"]), (1.3, 4.0, 1.5));
+        let z = |t: u64, id: u32, state: &str| line(t, &format!("ZSTATE @ {id} {state} - d=3.00 hp=1.00 seen=1.0 dot=1.00 look=1.00 crawl=false"));
+        let at = |t: u64, id: u32, x: f64| line(t, &format!("ZP @ {id} {x:.3},0.000"));
+        let near = |id: u32, walk: &str| line(900, &format!("ZNEAR @ {id} LungeState d=3.00 walk={walk}"));
+        // Zombie 7, slow1, lunges from 1000 to 2000 at 1.5 tiles/s (0.15 every 100 ms; its first 200 ms
+        // slower), as most do: 1. Zombie 8, a type 3 whose own clip is slower than most, at 1.65: over
+        // 1.5, 1.1. Zombie 9's walk type is not known.
+        let mut trace = near(7, "slow1") + &near(8, "3");
+        for id in [7u32, 8, 9] {
+            let v = if id == 8 { 0.165 } else { 0.15 };
+            trace += &z(1000, id, "LungeState");
+            for k in 0..=10u64 {
+                let x = if k < 2 { 0.01 * k as f64 } else { v * k as f64 };
+                trace += &at(1000 + 100 * k, id, x);
+            }
+            trace += &z(2050, id, "AttackState");
+        }
+        let mut out = BTreeMap::new();
+        lunges(&events(&trace), &paces, &mut out);
+        let got = out.get("lunge").cloned().unwrap_or_default();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0] - 1.0).abs() < 1e-6 && (got[1] - 1.1).abs() < 1e-6, "{got:?}");
+    }
+
+    #[test]
+    fn a_knock_down_is_timed_from_the_stagger_to_the_ground_lying_and_getting_up() {
+        // Zombie 7 staggers at 1000, lies from 3100 (2.1 s), gets up from 5000 (1.9 s) and lunges at
+        // 7300 (2.3 s). Zombie 8's stagger ends standing: no fall. Zombie 9, first seen lying,
+        // gets up and is down again before it comes on: its lying is timed, its getting up is not.
+        let z = |t: u64, id: u32, state: &str| line(t, &format!("ZSTATE @ {id} {state} - d=1.00 hp=1.00 seen=1.0 dot=1.00 look=1.00 crawl=false"));
+        let mut trace = z(1000, 7, "StaggerBackState") + &z(3100, 7, "ZombieOnGroundState") + &z(5000, 7, "ZombieGetUpState") + &z(7300, 7, "LungeState");
+        trace += &(z(1000, 8, "StaggerBackState") + &z(1700, 8, "LungeState"));
+        trace += &(z(1000, 9, "ZombieOnGroundState") + &z(2500, 9, "ZombieGetUpState") + &z(3000, 9, "ZombieOnGroundState"));
+        let mut out = BTreeMap::new();
+        downs(&events(&trace), &mut out);
+        assert_eq!(out.get("downFall"), Some(&vec![2.1]));
+        assert_eq!(out.get("downLie"), Some(&vec![1.9, 1.5]));
+        assert_eq!(out.get("downGetUp"), Some(&vec![2.3]));
+    }
+
+    #[test]
+    fn a_swing_is_timed_against_its_clip_at_the_speed_the_engine_rolled() {
+        // An axe swung at combat speed 0.8: its 1.0 s clip runs 1.25 s, its blow is checked 25 % in (0.3125 s) and
+        // landed 0.34 s after the press, 0.0275 s later; its swing state was over after 1.0 s, 0.8 of the clip. The melee
+        // delay, 12 set then, ran down 1.2 a frame of 40 ms: 30 a second. A shove, a swing aimed at the floor and
+        // a sledgehammer's (whose attacks differ) are not read.
+        let facts = "return {\n    attacks = {\n        [\"2handed\"] = { clip = 1, speed = \"combat\", hit = 0.25, delay = 12 },\n        [\"heavy\"] = { clip = 2.5, speed = \"combat\", hit = 0.25, late = { clip = 2.2, speed = \"combat\", hit = 0.32 } },\n    },\n}";
+        let arms = weapons("    { name = \"Axe\", type = \"2handed\", range = 1.2, minDamage = 0.8, maxDamage = 2 }\n    { name = \"Sledgehammer\", type = \"heavy\", range = 1.5, minDamage = 3, maxDamage = 5 }\n");
+        let clips = attack_clips(facts);
+        assert_eq!(clips.get("2handed"), Some(&(1.0, 0.25)));
+        assert_eq!(clips.get("heavy"), None);
+        let mut trace = String::new();
+        let at = |t: u64| 1_700_000_000_000 + t;
+        let mut line = |text: String| writeln!(trace, "LOG f:1> [ZWLAB] {text}").unwrap();
+        for (t0, weapon, shove, floor) in [(0, "Axe", false, false), (3000, "BareHands", true, false), (6000, "Axe", false, true), (9000, "Sledgehammer", false, false)] {
+            line(format!("SWING {} {weapon} {shove} cs=0.8000 near=-", at(t0)));
+            line(format!("PSTATE {} SwipeStatePlayer default face=1.00,0.00 look=1.00,0.00 shove={shove} floor={floor}", at(t0 + 40)));
+            line(format!("ZHIT {} 7 d=1.00 hp=1.0 ht=0", at(t0 + 340)));
+            line(format!("PSTATE {} IdleState - face=1.00,0.00 look=1.00,0.00 shove=false floor=false", at(t0 + 1000)));
+        }
+        for k in 0..=10u64 {
+            line(format!("MD {} {:.3}", at(1000 + k * 40), (12.0 - 1.2 * k as f64).max(0.0)));
+        }
+        let mut out = BTreeMap::new();
+        swings(&events(&trace), &clips, &arms, &mut out);
+        let round = |v: &Vec<f64>| v.iter().map(|x| (x * 10000.0).round() / 10000.0).collect::<Vec<_>>();
+        assert_eq!(out.get("hitDelay").map(round), Some(vec![0.0275]));
+        assert_eq!(out.get("release").map(round), Some(vec![0.8]));
+        assert_eq!(out.get("meleeDelay").map(round), Some(vec![30.0]));
+    }
+
+    #[test]
+    fn a_push_is_how_far_a_zombie_that_comes_on_again_was_moved_away() {
+        // The survivor stands at (10, 10). Zombie 7, a tile east, reels from a blow and is 0.1 tiles farther
+        // east as it comes on again; shoved at 1.1 tiles, 0.7 farther; shoved again, it ends on the ground: not
+        // a push. Zombie 8, a tile north, steps 0.05 toward the survivor as it reels: none. Zombie 9 reels with
+        // no blow of the survivor's, a tile off: not a push either.
+        let trace = "\
+LOG  : Lua f:1> [ZWLAB] ZHIT 1700000000050 7 d=1.00 hp=0.6
+LOG  : Lua f:1> [ZWLAB] ZHIT 1700000000050 8 d=1.00 hp=0.6
+LOG  : Lua f:1> [ZWLAB] ZHIT 1700000002150 7 d=1.10 hp=0.6
+LOG  : Lua f:1> [ZWLAB] ZHIT 1700000002950 7 d=1.80 hp=0.6
+LOG  : Lua f:1> [ZWLAB] ZP 1700000000000 9 11.000,10.500
+LOG  : Lua f:1> [ZWLAB] ZSTATE 1700000000100 9 ZombieHitReactionState - d=1.00 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:1> [ZWLAB] ZP 1700000000300 9 12.000,11.000
+LOG  : Lua f:1> [ZWLAB] ZSTATE 1700000002000 9 LungeState - d=1.10 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:1> [ZWLAB] PP 1700000000000 10.000,10.000
+LOG  : Lua f:1> [ZWLAB] ZP 1700000000000 7 11.000,10.000
+LOG  : Lua f:1> [ZWLAB] ZP 1700000000000 8 10.000,11.000
+LOG  : Lua f:2> [ZWLAB] ZSTATE 1700000000100 7 ZombieHitReactionState - d=1.00 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:2> [ZWLAB] ZSTATE 1700000000100 8 ZombieHitReactionState - d=1.00 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:3> [ZWLAB] ZP 1700000000300 7 11.060,10.000
+LOG  : Lua f:3> [ZWLAB] ZP 1700000000300 8 10.000,10.950
+LOG  : Lua f:4> [ZWLAB] ZP 1700000001500 7 11.100,10.000
+LOG  : Lua f:5> [ZWLAB] ZSTATE 1700000002000 7 LungeState - d=1.10 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:5> [ZWLAB] ZSTATE 1700000002000 8 WalkTowardState - d=0.95 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:6> [ZWLAB] ZSTATE 1700000002200 7 StaggerBackState - d=1.10 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:7> [ZWLAB] ZP 1700000002800 7 11.800,10.000
+LOG  : Lua f:8> [ZWLAB] ZSTATE 1700000002900 7 WalkTowardState - d=1.80 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:9> [ZWLAB] ZSTATE 1700000003000 7 StaggerBackState - d=1.80 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+LOG  : Lua f:9> [ZWLAB] ZP 1700000004000 7 13.800,10.000
+LOG  : Lua f:9> [ZWLAB] ZSTATE 1700000005000 7 ZombieOnGroundState - d=3.80 hp=0.6 seen=1.0 dot=1.00 look=1.00 crawl=false
+";
+        let mut out = BTreeMap::new();
+        pushes(&events(trace), &mut out);
+        let round = |v: &Vec<f64>| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>();
+        assert_eq!(out.get("hitPush").map(round), Some(vec![100.0, 0.0]));
+        assert_eq!(out.get("shovePush").map(round), Some(vec![700.0]));
+    }
+
+    #[test]
+    fn a_start_is_how_long_the_survivor_would_have_stood_still() {
+        // Looking east, it starts to move east at 0.1 s: at 2 tiles/s from 0.2 s on it has stood 0.1 s
+        // (and started at 0.1 s). Standing again, it starts west from looking east, going at 2 tiles/s from 0.4 s
+        // after. A move half off the look (60 degrees) is neither.
+        let mut trace = String::new();
+        let at = |t: u64| 1_700_000_000_000 + t;
+        let mut walk = |t0: u64, start: u64, dx: f64, dy: f64, x: &mut f64, y: &mut f64| {
+            writeln!(trace, "LOG f:1> [ZWLAB] PP {} {:.3},{:.3}", at(t0), x, y).unwrap();
+            writeln!(trace, "LOG f:1> [ZWLAB] PSTATE {} IdleState - face=1.00,0.00 look=1.00,0.00 shove=false floor=false", at(t0)).unwrap();
+            writeln!(trace, "LOG f:1> [ZWLAB] PSTATE {} PlayerMovementState - face=1.00,0.00 look=1.00,0.00 shove=false floor=false", at(t0 + 100)).unwrap();
+            let (x0, y0) = (*x, *y);
+            for k in 1..=10 {
+                let t = t0 + 100 + start + k * 50;
+                let d = 2.0 * (k * 50) as f64 / 1000.0;
+                (*x, *y) = (x0 + dx * d, y0 + dy * d);
+                writeln!(trace, "LOG f:1> [ZWLAB] PP {} {:.3},{:.3}", at(t), x, y).unwrap();
+            }
+        };
+        let (mut x, mut y) = (10.0, 10.0);
+        walk(0, 100, 1.0, 0.0, &mut x, &mut y);
+        walk(5000, 400, -1.0, 0.0, &mut x, &mut y);
+        walk(10000, 200, 0.5, 0.75f64.sqrt(), &mut x, &mut y);
+        let mut out = BTreeMap::new();
+        starts(&events(&trace), &mut out);
+        let round = |v: &Vec<f64>| v.iter().map(|x| (x * 100.0).round()).collect::<Vec<_>>();
+        assert_eq!(out.get("moveStart").map(round), Some(vec![10.0]));
+        assert_eq!(out.get("moveTurn").map(round), Some(vec![40.0]));
+    }
+
+    #[test]
+    fn a_stop_is_how_long_the_survivor_goes_on_at_its_pace() {
+        // Walking east at 2 tiles/s (0.08 a frame of 40 ms), it presses a strike at 0.4 s and comes to a stand 0.28 tiles
+        // on, as after 0.14 s more. Pressed standing (at 3 s), a strike says nothing.
+        let mut trace = String::new();
+        let at = |t: u64| 1_700_000_000_000 + t;
+        let mut line = |text: String| writeln!(trace, "LOG f:1> [ZWLAB] {text}").unwrap();
+        for k in 0..=10u64 {
+            line(format!("PP {} {:.3},10.000", at(k * 40), 10.0 + 0.08 * k as f64));
+        }
+        line(format!("SWING {} Axe false cs=0.9 near=-", at(400)));
+        line(format!("PSTATE {} SwipeStatePlayer default face=1.00,0.00 look=1.00,0.00 shove=false floor=false", at(440)));
+        line(format!("PP {} 10.950,10.000", at(480)));
+        line(format!("PP {} 11.080,10.000", at(640)));
+        line(format!("PSTATE {} IdleState - face=1.00,0.00 look=1.00,0.00 shove=false floor=false", at(1400)));
+        line(format!("SWING {} Axe false cs=0.9 near=-", at(3000)));
+        let mut out = BTreeMap::new();
+        stops(&events(&trace), &mut out);
+        let round = |v: &Vec<f64>| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>();
+        assert_eq!(out.get("moveStop").map(round), Some(vec![140.0]));
     }
 
     #[test]
@@ -959,10 +1754,38 @@ x [ZWLAB] PSTATE 5300 PlayerHitReactionState - face=1.00,0.00
 x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
 ";
         let mut out = BTreeMap::new();
-        durations(trace, &mut out);
+        durations(trace, &[], &mut out);
         assert_eq!(out.get("bump").map(|v| (v[0] * 1000.0).round()), Some(470.0));
         assert_eq!(out.get("fall").map(|v| (v[0] * 1000.0).round()), Some(2670.0));
         assert_eq!(out.get("bump").map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_bump_at_hand_is_timed_from_setting_off_and_its_zombie_until_it_comes_on() {
+        // The survivor, standing, starts to run at 1000 and bumps zombie 7 at 1040 (its attack over); the zombie comes
+        // on again at 3140. A bump at 6300, 1300 ms after setting off, is of one it met on its way. It goes 1.35 tiles
+        // in the 450 ms of the first: 3.0 a second.
+        let me = |t: u64, state: &str| line(t, &format!("PSTATE @ {state} - face=1,0 look=1,0 shove=false floor=false"));
+        let mut trace = me(500, "IdleState");
+        trace += &me(1000, "PlayerMovementState");
+        trace += &line(1040, "PP @ 10.00,20.00");
+        trace += &me(1040, "BumpedState");
+        trace += &line(1040, "ZSTATE @ 7 BumpedState - d=0.5 hp=1.00");
+        trace += &line(1250, "PP @ 10.60,20.00");
+        trace += &line(1490, "PP @ 11.35,20.00");
+        trace += &me(1490, "PlayerMovementState");
+        trace += &line(3140, "ZSTATE @ 7 LungeState - d=2.0 hp=1.00");
+        trace += &me(4000, "IdleState");
+        trace += &me(5000, "PlayerMovementState");
+        trace += &me(6300, "BumpedState");
+        trace += &me(6750, "IdleState");
+        let mut out = BTreeMap::new();
+        durations(&trace, &[], &mut out);
+        bump_paces(&events(&trace), &mut out);
+        let ms = |q: &str| out.get(q).map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>());
+        assert_eq!(ms("bumpStart"), Some(vec![40.0]));
+        assert_eq!(ms("bumpStagger"), Some(vec![2100.0]));
+        assert_eq!(ms("bumpPace"), Some(vec![3000.0]));
     }
 
     #[test]
@@ -978,6 +1801,21 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
     }
 
     #[test]
+    fn stretches_in_which_the_client_was_starved_are_left_out() {
+        // 25 frames a second for half a minute, 12 for twenty seconds, 25 again for twenty.
+        let (mut log, mut frame) = (String::new(), 0u64);
+        for k in 0..=70u64 {
+            log.push_str(&format!("LOG  : Lua f:{frame} st:1,000> [ZWLAB] PSTATE {} IdleState - face=1,0\n", 1_795_000_000_000 + k * 1000));
+            frame += if (30..50).contains(&k) { 12 } else { 25 };
+        }
+        let lines = |log: &str| quick(log).iter().map(|t| t.lines().count()).collect::<Vec<_>>();
+        assert_eq!(lines(&log), [30, 21]);
+        // All of one that never is, whatever its other lines.
+        let well = "LOG  : General f:0> version=1\n".to_string() + &log.lines().take(30).collect::<Vec<_>>().join("\n");
+        assert_eq!(quick(&well), [well + "\n"]);
+    }
+
+    #[test]
     fn the_game_build_is_read_from_the_client_log() {
         let log = "LOG  : General f:0> version=42.22.2 3d39148846 demo=false\n";
         assert_eq!(build(log).as_deref(), Some("42.22.2 3d39148846"));
@@ -989,7 +1827,7 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         // Median 1.8: 0.72 is under half of it (another event cut the reaction short) and 4.0
         // over twice it (a zombie left standing); 1.64-3.3 are kept.
         let v = vec![0.72, 1.64, 1.7, 1.8, 1.85, 3.3, 4.0];
-        let (kept, aside) = cluster(&v);
+        let (kept, aside) = cluster(&v, 2.0);
         assert_eq!(kept, vec![1.64, 1.7, 1.8, 1.85, 3.3]);
         assert_eq!(aside, 2);
     }
@@ -999,6 +1837,44 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
     fn line(t: u64, rest: &str) -> String {
         let stamp = 1_795_000_000_000 + t;
         format!("LOG  : Lua f:1 st:{}> [ZWLAB] {}\n", stamp - 60_000, rest.replace('@', &stamp.to_string()))
+    }
+
+    #[test]
+    fn a_bite_starts_a_moment_within_its_reach() {
+        // Zombie 7 (slow1, lunging at 1.5 tiles/s) starts a bite 0.66 off: 0.06 within its 0.72, 40 ms of its pace; one
+        // that has not seen the survivor for half a second, and one that was not lunging, do not count.
+        let paces = HashMap::from([("default".to_string(), 1.5)]);
+        let walks = HashMap::from([("7".to_string(), "slow1".to_string()), ("8".to_string(), "slow1".to_string()), ("9".to_string(), "slow1".to_string())]);
+        let mut trace = line(900, "ZSTATE @ 7 LungeState - d=2.0 hp=1 seen=1.0 crawl=false");
+        trace += &line(1000, "ZSTATE @ 7 AttackState start d=0.66 hp=1 seen=1.9 crawl=false");
+        trace += &line(1100, "ZSTATE @ 8 LungeState - d=0.5 hp=1 seen=0.1 crawl=false");
+        trace += &line(1200, "ZSTATE @ 8 AttackState start d=0.40 hp=1 seen=0.2 crawl=false");
+        trace += &line(1300, "ZSTATE @ 9 ZombieIdleState - d=0.5 hp=1 seen=2.0 crawl=false");
+        trace += &line(1400, "ZSTATE @ 9 AttackState start d=0.50 hp=1 seen=2.1 crawl=false");
+        let mut out = BTreeMap::new();
+        bite_starts(&trace, &walks, &paces, 0.72, 0.5, &mut out);
+        assert_eq!(out.get("biteNear").map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>()), Some(vec![40.0]));
+    }
+
+    #[test]
+    fn going_back_is_timed_between_the_two_paces() {
+        // Walking east at 2 tiles/s it goes on that way until 1000, stands, turns and walks west at 2 tiles/s from 1400.
+        // Its velocity over the last tenth of a second is the old pace until 1000 and the new one from 1500 (the tenth
+        // of a second begun at 1400); over half of each is gone between.
+        let mut trace = line(0, "PSTATE @ PlayerMovementState - face=1,0 look=1,0 shove=false floor=false");
+        let mut x = 0.0f64;
+        for k in 0..60u64 {
+            let t = k * 50;
+            if t > 0 && t <= 1000 {
+                x += 0.1;
+            } else if t > 1400 {
+                x -= 0.1;
+            }
+            trace += &line(t, &format!("PP @ {x:.3},0.000"));
+        }
+        let mut out = BTreeMap::new();
+        reversals(&events(&trace), &mut out);
+        assert_eq!(out.get("moveBack").map(|v| v.iter().map(|x| (x * 1000.0).round()).collect::<Vec<_>>()), Some(vec![500.0]));
     }
 
     #[test]
@@ -1176,12 +2052,52 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
     }
 
     #[test]
-    fn a_kill_is_judged_by_the_zombies_health_over_what_its_blows_were_expected_to_do() {
+    fn a_climb_is_timed_against_its_clips_from_coming_over_the_top() {
+        // The clips: on the floor from 0.4 s after coming over until 2.6 s, done at 4.0 s; through a window others.
+        let facts = "    climbs = {\n        fence = { success = { over = 4, floor = { 0.4, 2.6 }, travel = 0.8 }, start = 0.3 },\n\
+                     \x20       window = { lunge = { over = 4.8, floor = { 0.5, 4.5 }, check = 1.8 }, start = 0.3 },\n        stagger = { front = 2 },\n    },\n";
+        let times = climb_times(facts);
+        assert_eq!(times[&("fence".to_string(), "success".to_string())], [0.4, 2.6, 4.0]);
+        assert_eq!(times[&("window".to_string(), "lunge".to_string())], [0.5, 4.5, 4.8]);
+        let z = |t: u64, what: &str| line(t, &format!("ZCLIMB @ {what}"));
+        let at = |t: u64, id: u32, what: &str, started: bool, prone: bool| z(t, &format!("{id} {what} started={started} flopped=false prone={prone} d=2.00"));
+        // One over a fence: over the top at 1 s, down 0.45 s later, up 2.7 s later, done after 4.02 s. One is
+        // struck on the floor: it stands up no more, and what it does then is not its climb's end. One whose
+        // outcome no clip tells says nothing. One through a window lies down 0.6 s after coming over. One first seen
+        // when it was over says nothing, nor does the end of one that has gone out of sight still climbing.
+        let trace = at(700, 5, "Fence success", false, false) + &at(1000, 5, "Fence success", true, false)
+            + &at(1450, 5, "Fence success", true, true) + &at(3700, 5, "Fence success", true, false) + &z(5020, "5 over ZombieIdleState d=2.00")
+            + &at(5700, 6, "Fence success", false, false) + &at(6000, 6, "Fence success", true, false) + &at(6500, 6, "Fence success", true, true)
+            + &z(7000, "6 over ZombieHitReactionState d=1.00")
+            + &at(7700, 7, "Fence fall", false, false) + &at(8000, 7, "Fence fall", true, false) + &at(8500, 7, "Fence fall", true, true)
+            + &at(8700, 8, "Window lunge", false, false) + &at(9000, 8, "Window lunge", true, false) + &at(9600, 8, "Window lunge", true, true)
+            + &at(10_000, 9, "Fence success", true, false) + &at(10_100, 9, "Fence success", true, true) + &at(11_000, 9, "Fence success", true, false)
+            + &z(12_000, "9 over ZombieIdleState d=2.00")
+            + &at(12_700, 4, "Fence success", false, false) + &at(13_000, 4, "Fence success", true, false) + &at(13_400, 4, "Fence success", true, true)
+            + &at(15_600, 4, "Fence success", true, false) + &z(16_000, "4 over ClimbOverFenceState d=12.01");
+        // Nor does one farther off, or one the client stopped for half a second in.
+        let trace = trace + &z(17_000, "2 Fence success started=false flopped=false prone=false d=7.00")
+            + &z(17_300, "2 Fence success started=true flopped=false prone=false d=6.50") + &z(18_200, "2 Fence success started=true flopped=true prone=true d=5.90");
+        let framed = |frame: u32, t: u64, what: &str| {
+            format!("LOG  : Lua f:{frame} st:1> [ZWLAB] ZCLIMB {} 3 Fence success started={what} d=2.00\n", 1_795_000_000_000u64 + t)
+        };
+        let trace = trace + &framed(10, 20_000, "false flopped=false prone=false") + &framed(20, 20_300, "true flopped=false prone=false")
+            + &framed(21, 20_800, "true flopped=true prone=false") + &framed(24, 21_200, "true flopped=true prone=true");
+        let mut out = BTreeMap::new();
+        climbs(&trace, &times, &mut out);
+        let got = out.get("climbLate").cloned().unwrap_or_default();
+        let want = [0.05, 0.1, 0.02, 0.1, 0.1, 0.0, 0.0];
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}");
+    }
+
+    #[test]
+    fn a_kill_bounds_what_its_blows_did_of_what_the_formula_expects() {
         // The formula's blow: the axe's mean roll 1.4, at weapon level 0 (x 0.3) for a first
         // target (/ 0.5), x 1.5 received x 0.15 melee reduction, 0.189, times 2 x distance over
         // its 1.2 reach: at 1.2 tiles 0.378, and 1 x 0.189 closer than 0.18 (a factor under 0.3).
         let facts = "\n        [\"CombatManager.getHitDamage\"] = { 0.5, 0.1 },\n\
                      \x20       [\"CombatManager.getRangeDel\"] = { 1, 0.5, 2, 0.3, 1, 1, 0, 1000 },\n\
+                     \x20       [\"IsoGameCharacter.Hit\"] = { 0, 1, 4, 2, 1.5, 1, 1.5, 0 },\n\
                      \x20       BASE_WEAPON_DAMAGE_MULTIPLIER = 0.3,\n\
                      \x20       NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER = 1.5,\n\
                      \x20       GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER = 0.15,\n\
@@ -1201,7 +2117,8 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         let alive = |t: u64, id: u32, state: &str, hp: f64| line(t, &format!("ZSTATE @ {id} {state} - d=1.20 hp={hp:.2} seen=1.0 dot=1.00"));
         let died = |t: u64| line(t, "KILL 1");
         let mut trace = line(900, "ACK @ ok status end=1.000 mods=1.000");
-        // Zombie 5 takes three blows, 1.134 expected of them, to its health of 1: 1 / 1.134.
+        // Zombie 5 takes three blows, 1.134 expected of them, to its health of 1; the first two, 0.756
+        // expected, did 0.7.
         trace += &(axe(1000, false) + &hit(1100, 5, 1.0) + &alive(1140, 5, "ZombieHitReactionState", 0.7));
         trace += &(axe(2500, false) + &hit(2600, 5, 0.7) + &alive(2640, 5, "ZombieHitReactionState", 0.3));
         trace += &(axe(4000, false) + &hit(4100, 5, 0.3) + &died(4800));
@@ -1212,21 +2129,50 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         trace += &(axe(10_000, false) + &hit(10_100, 9, 0.2) + &hit(10_100, 10, 0.2) + &died(10_500) + &died(10_500));
         trace += &(alive(11_900, 14, "ZombieOnGroundState", 1.0) + &axe(12_000, false) + &hit(12_100, 14, 0.2) + &died(12_500));
         trace += &(axe(14_000, false) + &hit(14_100, 15, 0.2));
-        // Zombie 11 is shoved, and pushed bare-handed, before one blow kills it: 1 / 0.378.
+        // Zombie 11 is shoved, and pushed bare-handed, before one blow (0.378) kills it.
         trace += &(press(16_000, "Axe true", false) + &hit(16_100, 11, 1.0) + &alive(16_140, 11, "StaggerBackState", 1.0));
         trace += &(press(17_500, "BareHands false", false) + &hit(17_600, 11, 1.0) + &alive(17_640, 11, "StaggerBackState", 1.0));
         trace += &(axe(19_000, false) + &hit(19_100, 11, 1.0) + &died(19_900));
         // Zombie 12 is killed by a tired survivor (endurance 0.75 is a level of the moodle).
         trace += &(line(20_500, "ACK @ ok status end=0.750 mods=1.000") + &axe(21_000, false) + &hit(21_100, 12, 1.0) + &died(21_900));
-        // Zombie 13 by a survivor whose own multipliers double its blow: 1 / 0.756.
+        // Zombie 13 by one blow of a survivor whose own multipliers double it: 0.756.
         trace += &(line(22_500, "ACK @ ok status end=1.000 mods=2.000") + &axe(23_000, false) + &hit(23_100, 13, 1.0) + &died(23_900));
+        // Zombie 16, whose clothes keep 14 percent off three of the ten parts a standing blow may hit,
+        // twice that under the sandbox's factor 2 (0.28 x 0.3 = 0.084 of a blow on average), takes
+        // four blows, the engine's count traced: the fourth does (4 - 2) x 1.5 = 3 times as much,
+        // so 6 x 0.378 x 0.916 = 2.0775 in all, to its health of 2; the first three, 1.0387 expected, did 0.9.
+        // Zombie 17 takes four blows of which an older trace gives no count: it does not speak.
+        trace += &line(25_500, "ACK @ ok status end=1.000 mods=1.000");
+        trace += "x [ZWLAB] LORE armour=2 most=85 toughness=4\n";
+        trace += &line(25_600, "ZARM @ 16 outfit=Generic03 def=0,0,0,0,14,14,14,0,0,0,0,20,20,20,20,0,5");
+        for k in 0..4u64 {
+            let counted = |t: u64, hp: f64, ht: u64| line(t, &format!("ZHIT @ 16 d=1.20 hp={hp:.4} ht={ht}"));
+            trace += &(axe(26_000 + 1500 * k, false) + &counted(26_100 + 1500 * k, 2.0 - 0.3 * k as f64, k));
+            if k < 3 {
+                trace += &alive(26_140 + 1500 * k, 16, "ZombieHitReactionState", 1.7 - 0.3 * k as f64);
+            }
+        }
+        trace += &died(31_900);
+        for k in 0..4u64 {
+            trace += &(axe(36_000 + 1500 * k, false) + &hit(36_100 + 1500 * k, 17, 1.0 - 0.2 * k as f64));
+            if k < 3 {
+                trace += &alive(36_140 + 1500 * k, 17, "ZombieHitReactionState", 0.8 - 0.2 * k as f64);
+            }
+        }
+        trace += &died(41_900);
         let mut out = BTreeMap::new();
         damages(&events(&trace), &model, &arms, fresh(facts).unwrap(), &mut out);
-        let mut got = out.get("damage").cloned().unwrap_or_default();
-        got.sort_by(f64::total_cmp);
-        let want = [1.0 / 1.134, 1.0 / 0.756, 1.0 / 0.378];
-        assert_eq!(got.len(), want.len(), "{got:?}");
-        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}");
+        let near = |name: &str, want: &[f64]| {
+            let mut got = out.get(name).cloned().unwrap_or_default();
+            got.sort_by(f64::total_cmp);
+            assert!(got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{name}: {got:?}");
+        };
+        // What all but the last did of what they were expected to: 0.9 / 1.0387, 0.7 / 0.756.
+        near("damage", &[0.9 / (3.0 * 0.378 * 0.916), 0.7 / 0.756]);
+        // With their health over it they would have been dead a blow sooner, ...
+        near("damageSooner", &[1.0 / 0.756, 2.0 / (3.0 * 0.378 * 0.916)]);
+        // ... and under their health over all of it a blow later: so too the two killed by one.
+        near("damageLater", &[1.0 / 1.134, 2.0 / (6.0 * 0.378 * 0.916), 1.0 / 0.756, 1.0 / 0.378]);
     }
 
     #[test]

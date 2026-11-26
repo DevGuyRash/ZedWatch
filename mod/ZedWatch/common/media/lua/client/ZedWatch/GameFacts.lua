@@ -2,22 +2,40 @@
 -- Per melee weapon type (the engine's WeaponType names): the attack clip's length in
 -- seconds at speed 1, how fast it plays ("combat": at the character's combat speed),
 -- the share of the clip at which its blow is checked (AttackCollisionCheck), and the
--- melee delay after it; the same for the floor attack and the missed swing; and the
--- shove made with that weapon in hand ("default": bare hands and types without one).
+-- melee delay after it; the same for the floor attack and the missed swing; of the other
+-- attacks the engine may play (overhead, stab, critical ...) the one that lands latest
+-- and the longest clip, where they differ; and the
+-- shove made with that weapon in hand ("default": bare hands and types without one);
+-- the stomp on a zombie on the floor.
 -- Zombie bites, standing and crawling: the start, success and fail clips and their
 -- speeds, when the bite lands in the success clip, and how long a zombie must have
--- seen its target before it starts one. The engine's combat configuration
+-- seen its target before it starts one. How fast zombies go (tiles a second), by walk
+-- type, walking at the survivor and lunging, and a crawler. How much nearer than its
+-- own place a lunging zombie's head or pelvis is to one a clip unit ahead (its head
+-- leans forward): the least and the most over its clip; on one reeling from a blow the
+-- least over the last fifth of its reaction and the most over its last half; on one
+-- that bites. Where the bones are that
+-- decide which part a floor blow hits, in the engine's order, on a zombie lying on its
+-- back or its front and on a crawler: the part, how far toward its head, how far to the
+-- side. How a crawler reels from a blow, on its back and on its front. How a zombie
+-- climbs over a fence and in through a window: the seconds until it has come over the
+-- top, and from then until it is done, from when till when it lies on the floor, how
+-- far it comes (tiles) and by when, and when a lunging one's hand is checked against the
+-- survivor, how far it has come by then and how far off its own place the hand is; how
+-- long the survivor reels from that, and one struck as it lies there until it lies
+-- as one knocked down does. The engine's
+-- combat configuration
 -- (CombatConfigKey): each key's default as the game ships it. Bare hands' reach and
 -- cone (the shove's, from its item script). The float constants the engine
 -- formulas Rules mirrors load, in bytecode order (every numeric one for the rules
 -- written with small literals: the bite's sides, and when a bite lands).
 return {
     attacks = {
-        ["2handed"] = { clip = 1, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 1, speed = "combat", hit = 0.25, delay = 12 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 12 } },
+        ["2handed"] = { clip = 1, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 1, speed = "combat", hit = 0.35, delay = 12 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 12 } },
         ["1handed"] = { clip = 1, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 1, speed = "combat", hit = 0.25, delay = 12 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 12 } },
-        ["heavy"] = { clip = 2.5, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 2, speed = "combat", hit = 0.25, delay = 12 } },
-        ["knife"] = { clip = 1, speed = "combat", hit = 0.25, delay = 8, floor = { clip = 1.3667, speed = "combat", hit = 0.25, delay = 8 } },
-        ["spear"] = { clip = 1, speed = "combat", hit = 0.25, delay = 8, floor = { clip = 1.1, speed = "combat", hit = 0.25, delay = 8 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 8 } },
+        ["heavy"] = { clip = 2.5, speed = "combat", hit = 0.25, delay = 12, floor = { clip = 2, speed = "combat", hit = 0.25, delay = 12 }, late = { clip = 2.2, speed = "combat", hit = 0.32 } },
+        ["knife"] = { clip = 1, speed = "combat", hit = 0.25, delay = 8, floor = { clip = 1.3667, speed = "combat", hit = 0.4, delay = 8 }, late = { clip = 1.6, speed = "combat", hit = 0.35 }, long = 1.6 },
+        ["spear"] = { clip = 1, speed = "combat", hit = 0.25, delay = 8, floor = { clip = 1.1, speed = "combat", hit = 0.4, delay = 8 }, miss = { clip = 1, speed = "combat", hit = 0.25, delay = 8 }, late = { clip = 1.5667, speed = "combat", hit = 0.25 }, long = 1.5667 },
         ["chainsaw"] = { clip = 2.5, speed = "combat", hit = 0.25, miss = { clip = 2.1667, speed = "combat", hit = 0.25 } },
     },
     shoves = {
@@ -26,10 +44,40 @@ return {
         ["default"] = { clip = 0.6667, speed = 0.8, hit = 0.15, delay = 8 },
         ["spear"] = { clip = 0.6667, speed = 0.8, hit = 0.15, delay = 8 },
     },
+    stomp = { clip = 1.2333, speed = 1.28, hit = 0.33, delay = 5 },
     bites = {
         standing = { start = { clip = 0.3333, speed = 1.04 }, seen = 0.5, success = { clip = 1, speed = 1.04, hit = 0.2 }, fail = { clip = 0.7333, speed = 0.96 } },
         crawler = { start = { clip = 0.3333, speed = 0.4 }, success = { clip = 0.6667, speed = 0.4, hit = 0.5 }, fail = { clip = 0.9667, speed = 0.4 } },
     },
+    speeds = {
+        walk = { ["1"] = 1.217, ["2"] = 1.0475, ["3"] = 1.2689, ["4"] = 1.4275, ["5"] = 1.4593, ["slow1"] = 0.4687, ["slow2"] = 0.6446, ["slow3"] = 0.4218, ["sprint1"] = 3.6283, ["sprint2"] = 3.6283, ["sprint3"] = 3.6283, ["sprint4"] = 3.6283, ["sprint5"] = 3.6283 },
+        lunge = { ["3"] = 1.3438, ["sprint1"] = 4.0819, ["sprint2"] = 4.0819, ["sprint3"] = 4.0819, ["sprint4"] = 4.0819, ["sprint5"] = 4.0819, default = 1.5227 },
+        crawl = 0.6753,
+    },
+    leans = {
+        lunge = { ["3"] = { 0.2725, 0.3096 }, ["sprint1"] = { 0.2352, 0.2722 }, ["sprint2"] = { 0.2352, 0.2722 }, ["sprint3"] = { 0.2352, 0.2722 }, ["sprint4"] = { 0.2352, 0.2722 }, ["sprint5"] = { 0.2352, 0.2722 }, default = { 0.1914, 0.2345 } },
+        hit = { step = 0.1, least = { 0.1557, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0062, 0.0609, 0.1039, 0.1359, 0.1551, 0.1559, 0.157, 0.1559 }, most = { 0.1721, 0.0968, 0.0592, 0.0614, 0.0661, 0.0556, 0.0505, 0.0936, 0.1293, 0.1668, 0.1931, 0.1994, 0.1883, 0.1712, 0.1743, 0.1749, 0.1724, 0.1736, 0.1722 } },
+        bite = { start = { 0.022, 0.0826 }, success = { 0.0228, 0.3683 } },
+        bumped = { front = { 0, 0.1759 }, behind = { 0.0899, 0.2228 } },
+    },
+    poses = {
+        back = { { "head", 0.3107, -0.0718 }, { "body", 0.0516, 0.0013 }, { "legs", -0.2348, 0.0618 }, { "legs", -0.2353, -0.0822 }, { "legs", -0.438, 0.0763 }, { "legs", -0.4395, -0.1044 } },
+        front = { { "head", 0.2908, -0.0839 }, { "body", 0.0356, -0.0145 }, { "legs", -0.2079, 0.1729 }, { "legs", -0.2565, -0.0211 }, { "legs", -0.3892, 0.2618 }, { "legs", -0.4585, -0.0171 } },
+        crawl = { { "head", 0.2948, -0.0554 }, { "body", 0.0375, -0.0438 }, { "legs", -0.2434, 0.0489 }, { "legs", -0.2501, -0.0683 }, { "legs", -0.4482, 0.0583 }, { "legs", -0.4544, -0.0512 } },
+    },
+    reactions = {
+        crawler = { back = { clip = 0.6667, speed = 0.96 }, front = { clip = 0.8333, speed = 0.8 } },
+        floor = { fall = { 0.3167, 1.375 }, rise = { 1.25, 1.9792 } },
+        bumped = { front = 2.0833, behind = 2.2917 },
+    },
+    climbs = {
+        fence = { success = { over = 4.0417, floor = { 0.4042, 2.6675 }, travel = 0.7987, still = 1.9804 }, lunge = { over = 4.9667, floor = { 0.4967, 4.7183 }, travel = 1.7323, still = 2.1357, check = 1.8873, reached = 1.4389, hand = { 0.3477, 0.4758 } }, obstacle = { over = 3.8542, floor = { 1.2719, 3.0833 }, travel = 1.5364, still = 2.5823 }, start = 0.3208 },
+        window = { success = { over = 3.6742, floor = { 0.3674, 2.425 }, travel = 0.7987, still = 1.8004 }, obstacle = { over = 3.8542, floor = { 1.2719, 3.0833 }, travel = 1.5364, still = 2.5823 }, start = 0.3208, lunge = { over = 4.7756, floor = { 0.4776, 4.5369 }, travel = 1.7323, still = 2.0535, check = 1.8147, reached = 1.4389, hand = { 0.3477, 0.4758 } } },
+        stagger = { front = 2.0833, behind = 1.875 },
+        struck = 0.7667,
+    },
+    windows = { climb = 1.3542, open = 1.75, smash = 1.875 },
+    vaults = { walk = 1.4808, run = 0.4167, wall = 2.4722, struggle = 3.25 },
     combat = {
         BASE_WEAPON_DAMAGE_MULTIPLIER = 0.3,
         WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT = 0.1,
@@ -105,6 +153,28 @@ return {
         ["CombatManager.getRangeDel"] = { 1, 0.5, 2, 0.3, 1, 1, 0, 1000 },
         ["IsoGameCharacter.processHitDamage"] = { 2.7, 1.4, 0.6, 0.5, 1.3, 0.4, 0.4, -0.3, 1.5, 5 },
         ["IsoPlayer.calculateCritChance"] = { 35, 20, 1.5, 80, 80, 2, 80, 2, 5, 5, 1.3, 2, 100, 0, 100, 0, 0, 0, 0, 10, 3, 2, 5, 3, 1.5, 80, 80, 2, 80, 2, 5, 5, 1.3, 1, 6, 3, 6, 10, 90 },
+        ["IsoZombie.resetForReuse"] = { 10000, 100000, 3.5, 0.3, 1.8, 0.3, 0.5, 0.3, 0.5, 3.5, 0.3 },
+        ["IsoGameCharacter.Hit"] = { 0, 1, 4, 2, 1.5, 1, 1.5, 0, 0, 0, 1, 0, 5, 1, 0 },
+        ["CombatManager.calculateHitData"] = { 0.0001, 0.28, 0.28, 0.13, 0.13, 0.23, 0.23 },
+        ["CombatManager.DoSwingCollisionBoneCheck"] = { 0.5, 0.3, 1, 10, 10, 0, 1, 0, -1 },
+        ["CombatManager.calculateTotalDefense"] = { 0.5 },
+        ["CombatManager.calculateAttackVars"] = { 340282349999999991754788743781432688640, 0.6, 3 },
+        ["IsoGameCharacter.isMeleeAttackRange"] = { 0.5, 4, 0.2 },
+        ["BodyDamage.AddRandomDamageFromZombie"] = { 0, 0, 15, 85, 65, 1, 0, 1, 1, 10, 1, 30, 1, 15, 3, 1, 2, 3, 6, 1.3, 1.3, 0, 0, 0, 1, 1, 2, 2, 1, 2, 10, 1, 1, 10, 5, 2, 100, 70, 90, 80, 100, 0, 1, 1, 0, 2, 10, 0, 1000, 1000, 10, 10, 0, 1, 1, 0, 100, 1, 1, 0, 100, 0, 1, 100, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 1, 0, 0, 100, 0, 1, 1, 1, 2, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 2, 1, 0, 0, 1, 0, 0, 100, 0, 1, 1, 1, 2, 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 100, 0, 1, 0, 0, 1, 1, 2, 2, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1 },
+        ["IsoGameCharacter.getSurroundingAttackingZombies"] = { 0.81 },
+        ["ZombieOnGroundState.startReanimateTimer"] = { 60, 30 },
+        ["Model.vectorToWorldCoords"] = { 1.5, 1.5, 0.6124 },
+        ["CombatManager.pressedAttack"] = { -1, -0.5, 0.5, 1.25, 1.7, 1.1 },
+        ["CombatManager.processWeaponEndurance"] = { 1.5, 10, 0.18, 0.3, 0.04 },
+        ["Core.getIgnoreProneZombieRange"] = { -1, 1.5, 2, 2.5, 3, -1 },
+        ["CombatManager.calculateHitInfoList"] = { 3, 1, 1, 1, 1, 1, 0, 0, -1, 0, 0, 1, 0 },
+        ["GameTime.getThirtyFPSMultiplier"] = { 1.6 },
+        ["IsoGameCharacter.attackFromWindowsLunge"] = { 0, -1, 1, 200, 0, 0, 30, 3, 3, 5, 2, 1, 20, 1, 20, 10, 5, 100, 1, 0 },
+        ["IsoZombie.shouldDoFenceLunge"] = { 0, 3, 0, 0, 0, 3.9, 1, 0 },
+        ["IsoMovingObject.separate"] = { 0, 8, 8, 0.3, 0, 0.3, 2.618, 70, 1, 1, 0, 0, 0, 0.2, 0.5, 1, 0, 0, 0, 100, 15, 1, 0, 1, 10, 3, 2, -5, 5, -8, -4, -8, -4, 1, 20, 1, 20, 20, 80, 1, 0, 1, 0, 60, 1, 8, 1, 1 },
+        ["IsoMovingObject.<init>"] = { 0.24, 0.5 },
+        ["IsoZombie.<init>"] = { 100000, 10000, 20, 1000000, 1.8, 0.3, 0.7, 0.95, 100, 0.95, 100, 0.95, 100, 0.3 },
+        ["IsoZombie.bLunge"] = { 3.5, 4 },
     },
     moodles = {
         ENDURANCE = { 0.75, 0.5, 0.25, 0.1, 0 },
@@ -130,5 +200,6 @@ return {
     },
     fields = {
         ["CombatManager.getDamage"] = { "Hand_L", "UpperArm_R", "UpperLeg_L", "Foot_R" },
+        ["IsoMovingObject.separate"] = { "CLUMSY", "GRACEFUL", "VERY_UNDERWEIGHT", "UNDERWEIGHT", "OBESE", "OVERWEIGHT" },
     },
 }

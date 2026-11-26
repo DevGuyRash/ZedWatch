@@ -9,6 +9,9 @@
 //                                                or for a rule written with small literals
 //                                                (fconst_1, bipush 75, a double) every numeric
 //                                                constant it loads
+//   formula <class>.<variable> <c1> <c2> ...     the same of the callback a class registers for an
+//                                                animation variable (a lambda, whose own compiled
+//                                                name changes; its variable's does not)
 //   moodle <NAME> <t1> <t2> <t3> <t4> <t5>       every moodle's level thresholds
 //                                                (zombie.characters.Moodles.MoodleStat: minimum,
 //                                                lowest, moderate, highest, maximum)
@@ -21,6 +24,7 @@
 //                                                branch targets, but not line numbers or constant
 //                                                pool slots, so recompiling unchanged code keeps it
 import java.io.InputStream;
+import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.reflect.Field;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
@@ -55,7 +59,8 @@ import zombie.combat.CombatConfigKey;
 
 public final class FactsProbe {
     // Formulas Rules mirrors: class, method, parameter count, and which constants: "float" (the
-    // float literals it loads) or "all" (every numeric literal, ints and doubles included).
+    // float literals it loads), "all" (every numeric literal, ints and doubles included) or "steps" (those, and
+    // the fixed steps its local variables go by).
     private static final String[][] FORMULAS = {
         { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "0", "float" },
         { "zombie.characters.IsoZombie", "getShouldAttack", "0", "float" },
@@ -68,12 +73,40 @@ public final class FactsProbe {
         { "zombie.CombatManager", "getRangeDel", "3", "all" },
         { "zombie.characters.IsoGameCharacter", "processHitDamage", "5", "float" },
         { "zombie.characters.IsoPlayer", "calculateCritChance", "1", "all" },
+        { "zombie.characters.IsoZombie", "resetForReuse", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "Hit", "6", "all" },
+        { "zombie.CombatManager", "calculateHitData", "4", "float" },
+        { "zombie.CombatManager", "DoSwingCollisionBoneCheck", "5", "all" },
+        { "zombie.CombatManager", "calculateTotalDefense", "3", "float" },
+        { "zombie.CombatManager", "calculateAttackVars", "2", "float" },
+        { "zombie.characters.IsoGameCharacter", "isMeleeAttackRange", "3", "float" },
+        { "zombie.characters.BodyDamage.BodyDamage", "AddRandomDamageFromZombie", "3", "all" },
+        { "zombie.characters.IsoGameCharacter", "getSurroundingAttackingZombies", "1", "float" },
+        { "zombie.ai.states.ZombieOnGroundState", "startReanimateTimer", "1", "all" },
+        { "zombie.core.skinnedmodel.model.Model", "vectorToWorldCoords", "5", "float" },
+        { "zombie.CombatManager", "pressedAttack", "1", "float" },
+        { "zombie.CombatManager", "processWeaponEndurance", "2", "float" },
+        { "zombie.core.Core", "getIgnoreProneZombieRange", "0", "all" },
+        { "zombie.CombatManager", "calculateHitInfoList", "1", "all" },
+        { "zombie.GameTime", "getThirtyFPSMultiplier", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "attackFromWindowsLunge", "1", "all" },
+        { "zombie.characters.IsoZombie", "shouldDoFenceLunge", "0", "all" },
+        { "zombie.iso.IsoMovingObject", "separate", "0", "steps" },
+        { "zombie.iso.IsoMovingObject", "<init>", "2", "float" },
+        { "zombie.characters.IsoZombie", "<init>", "3", "float" },
+    };
+
+    // Callbacks of animation variables Rules mirrors: the class that registers them
+    // (registerVariableCallbacks), the variable, and which constants.
+    private static final String[][] CALLBACKS = {
+        { "zombie.characters.IsoZombie", "bLunge", "float" },
     };
 
     // Constants of another class a rule names: class, method, parameter count, the class whose
     // static fields to list as the method loads them.
     private static final String[][] FIELDS = {
         { "zombie.CombatManager", "getDamage", "3", "zombie.characters.BodyDamage.BodyPartType" },
+        { "zombie.iso.IsoMovingObject", "separate", "0", "zombie.scripting.objects.CharacterTrait" },
     };
 
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
@@ -107,9 +140,13 @@ public final class FactsProbe {
         { "zombie.inventory.types.HandWeapon", "getMaxRange", "a weapon's reach (read live: Sense.weaponProfile)" },
         { "zombie.inventory.types.WeaponType", "getWeaponType", "a weapon's type, which picks its animations (Sense.weaponType, GameFacts)" },
         { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim)" },
-        { "zombie.CombatManager", "calculateAttackVars", "MinRange applied at the press (profiles' swingMinReach); a blow aimed at the floor only at a zombie on it the press finds, a stomp only within 0.6 (Rules.engine.stompReach, Sim)" },
+        { "zombie.CombatManager", "calculateAttackVars", "a standing zombie the press finds nearer than MinRange turns the swing into a shove; a blow aimed at the floor only at a zombie on it the press finds, and at none while it finds a standing one, a stomp only within 0.6 (Rules.engine.stompReach, Sim)" },
         { "zombie.CombatManager", "calculateHitData", "which part a floor blow hits (head, body or legs by the bone the weapon meets: Sim.floorBlow)" },
-        { "zombie.CombatManager", "calcValidTargets", "the target the press finds: in reach and in the look's cone, the weapon's MinAngle divided by 1.5 for a zombie on the floor (Sim)" },
+        { "zombie.CombatManager", "calcValidTargets", "the target the press finds: in reach and in the look's cone, the weapon's MinAngle divided by 1.5 for a zombie on the floor, with no one on it while a standing one is near (Sim)" },
+        { "zombie.CombatManager", "shouldIgnoreProneZombies", "no blow is aimed at the floor while a standing zombie with a target is near in front (Rules.engine.proneIgnore, Sim)" },
+        { "zombie.CombatManager", "getNearestTargetPosAndDot", "a blow's distance is to the nearest of a standing zombie's head, pelvis and own place (GameFacts.leans, Rules.lean)" },
+        { "zombie.combat.MeleeTargetComparator", "compare", "which zombie a blow takes: the nearest standing one; on the floor one getting up, then a crawler, then the nearest (Sim)" },
+        { "zombie.iso.LosUtil", "lineClear", "a blow does not pass where the line of squares to its zombie is blocked: a wall, a tree's square on a diagonal (Sense.sightClear, Sim)" },
         { "zombie.CombatManager", "getNearestMeleeTargetPosAndDot", "a blow's cone where it lands: from the look, the weapon's MinAngle divided by 1.5 on a zombie on the floor (GameFacts.formulas, Rules.engine.proneCone)" },
         { "zombie.CombatManager", "calculateHitListWeapon", "a standing blow hits only standing zombies, one aimed at the floor only those on it (Sim)" },
         { "zombie.CombatManager", "calcHitListShove", "a shove hits standing zombies in the look's cone, a stomp those on the floor (Sim)" },
@@ -121,7 +158,24 @@ public final class FactsProbe {
         { "zombie.characters.IsoGameCharacter", "processHitDamage", "a blow on one facing away does more; the weapon level's multiplier; a floor blow at least the second-last constant times (GameFacts.formulas, Rules.damage)" },
         { "zombie.characters.IsoPlayer", "calculateCritChance", "a shove's knock-down odds (GameFacts.formulas, Rules.shoveKnock)" },
         { "zombie.characters.Moodles.Moodle", "Update", "which moodle level an endurance is (GameFacts.moodles, Rules.enduranceLevel)" },
+        { "zombie.characters.IsoGameCharacter", "Hit", "from the fourth blow a zombie takes, each does (how many it has taken less 2) times 1.5 (GameFacts.formulas, Rules.hitWeight)" },
+        { "zombie.CombatManager", "DoSwingCollisionBoneCheck", "where a floor blow reaches for the bones that decide its part (GameFacts.formulas, Rules.floorPart)" },
+        { "zombie.CombatManager", "calculateTotalDefense", "what a zombie's clothes keep off a blow (Sense.armour)" },
+        { "zombie.CombatManager", "processWeaponEndurance", "the endurance a swing costs (GameFacts.formulas, Rules.swingEndurance)" },
+        { "zombie.CombatManager", "applyMeleeEnduranceLoss", "the endurance a blow that hits costs besides (GameFacts.combat, Rules.swingEndurance)" },
+        { "zombie.CombatManager", "applyMeleeHitLocationDamage", "a head hit triples a blow and a leg hit cuts it to a twentieth (GameFacts.combat, Rules.partDamage)" },
+        { "zombie.characters.IsoZombie", "resetForReuse", "a zombie's health by the sandbox's toughness (GameFacts.formulas, Rules.zombieHealth)" },
+        { "zombie.characters.BodyDamage.BodyDamage", "AddRandomDamageFromZombie", "how many attackers drag the survivor down (GameFacts.formulas, Rules.engine.dragDown)" },
         { "zombie.characters.IsoGameCharacter", "hitConsequences", "a melee blow is cut to GLOBAL_MELEE_DAMAGE_REDUCTION_MULTIPLIER before it takes health (GameFacts.combat, Rules.damage)" },
+        { "zombie.ai.states.ClimbOverFenceState", "*", "how a zombie climbs over a fence: its outcome, set as it starts, and when it is on the floor (GameFacts.climbs, Rules.climbing, Sense)" },
+        { "zombie.ai.states.ClimbThroughWindowState", "*", "the same through a window (GameFacts.climbs, Rules.climbing, Sense)" },
+        { "zombie.characters.IsoGameCharacter", "attackFromWindowsLunge", "a lunging climber's hand, checked once, staggers the survivor or fells it (GameFacts.formulas, Rules.engine.lungeHand)" },
+        { "zombie.characters.IsoZombie", "shouldDoFenceLunge", "which climbers lunge: near their target, two in three (GameFacts.formulas, Rules.engine.climbLunge)" },
+        { "zombie.characters.IsoZombie", "checkClimbOverFenceHit", "a blow on one that has come over the top, not on the floor yet, puts it there (Sim)" },
+        { "zombie.characters.IsoZombie", "checkClimbThroughWindowHit", "the same through a window (Sim)" },
+        { "zombie.characters.IsoZombie", "climbFenceWindowHit", "... on its front (Sim)" },
+        { "zombie.iso.IsoMovingObject", "separate", "a survivor running into a zombie: how near, when it falls (GameFacts.formulas, Rules.engine.bumpReach, Rules.bumpFall, Sim)" },
+        { "zombie.ai.states.BumpedState", "*", "a survivor bumping goes on as it goes, one that falls does not; a bumped zombie reels (GameFacts.reactions.bumped, Measured.bump, Sim)" },
     };
 
     public static void main(String[] args) throws Exception {
@@ -129,9 +183,14 @@ public final class FactsProbe {
             System.out.println("config " + key.name() + " " + key.getDefaultValue() + " " + key.getMinimum() + " " + key.getMaximum());
         }
         for (String[] f : FORMULAS) {
-            List<Number> constants = constants(f[0], f[1], Integer.parseInt(f[2]), f[3].equals("all"));
+            List<Number> constants = constants(f[0], f[1], Integer.parseInt(f[2]), f[3]);
             StringBuilder line = new StringBuilder("formula " + shortName(f[0]) + "." + f[1]);
             for (Number c : constants) line.append(' ').append(c);
+            System.out.println(line);
+        }
+        for (String[] f : CALLBACKS) {
+            StringBuilder line = new StringBuilder("formula " + shortName(f[0]) + "." + f[1]);
+            for (Number c : callback(f[0], f[1], f[2])) line.append(' ').append(c);
             System.out.println(line);
         }
         for (Field f : MoodleStat.class.getDeclaredFields()) {
@@ -183,14 +242,16 @@ public final class FactsProbe {
 
     // The constants a method's bytecode loads, in order: the float literals (ldc), or with `all`
     // every numeric one (ldc of any number, iconst/fconst/dconst/lconst, bipush, sipush).
-    private static List<Number> constants(String className, String method, int params, boolean all) throws Exception {
+    private static List<Number> constants(String className, String method, int params, String which) throws Exception {
         List<Number> out = new ArrayList<>();
+        boolean all = !which.equals("float"), steps = which.equals("steps");
         boolean found = false;
         for (MethodModel m : load(className).methods()) {
             if (!m.methodName().stringValue().equals(method) || m.methodTypeSymbol().parameterCount() != params) continue;
             found = true;
             m.code().ifPresent(code -> {
                 for (CodeElement e : code) {
+                    if (steps && e instanceof IncrementInstruction i) out.add(i.constant());
                     if (!(e instanceof ConstantInstruction c)) continue;
                     if (c instanceof ConstantInstruction.LoadConstantInstruction && c.constantValue() instanceof Float v) out.add(v);
                     else if (all && c.constantValue() instanceof Number v) out.add(v);
@@ -199,6 +260,26 @@ public final class FactsProbe {
         }
         if (!found) throw new IllegalStateException("no method " + className + "." + method);
         return out;
+    }
+
+    // The constants of the callback `className` registers for animation variable `variable` (any
+    // case): the lambda its registerVariableCallbacks makes right after naming it.
+    private static List<Number> callback(String className, String variable, String which) throws Exception {
+        ClassModel model = load(className);
+        for (MethodModel m : model.methods()) {
+            if (!m.methodName().stringValue().equals("registerVariableCallbacks") || m.code().isEmpty()) continue;
+            boolean named = false;
+            for (CodeElement e : m.code().get()) {
+                if (e instanceof ConstantInstruction c && c.constantValue() instanceof String name) named = name.equalsIgnoreCase(variable);
+                if (!named || !(e instanceof InvokeDynamicInstruction d)) continue;
+                for (var arg : d.bootstrapArgs()) {
+                    if (arg instanceof DirectMethodHandleDesc h && h.methodName().startsWith("lambda$")) {
+                        return constants(className, h.methodName(), h.invocationType().parameterCount() - 1, which);
+                    }
+                }
+            }
+        }
+        throw new IllegalStateException("no callback for " + variable + " in " + className);
     }
 
     // A hash of the instructions of every overload of `method` ("*": every method), in
