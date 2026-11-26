@@ -68,6 +68,8 @@ pub struct Scenario {
     pub items: Vec<(&'static str, u32, &'static str)>,
     /// The run only passes if ZedWatch used this tactic at some point.
     pub expect_tactic: Option<&'static str>,
+    /// Later rounds turn the layout about the survivor; not where the place decides it (a fence).
+    pub turns: bool,
 }
 
 /// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
@@ -76,6 +78,9 @@ pub mod place {
     pub const TOWN: (f32, f32) = (10721.5, 10600.5);
     pub const FOREST: (f32, f32) = (10560.5, 10440.5);
     pub const INDOOR: (f32, f32) = (10721.5, 10630.5);
+    /// The south end of that house's yard, seven tiles wide and open to the north: a tall fence runs south of it at
+    /// y = 10642 (its gate, at x = 10732, locked) and east of it at x = 10735.
+    pub const YARD: (f32, f32) = (10731.5, 10639.5);
     /// Beside a two-storey house in town: its upstairs window at (10747, 10592) opens over
     /// the open ground at (10746, 10592), where the lab hangs a sheet rope.
     pub const ROPE_GROUND: (f32, f32) = (10744.5, 10592.5);
@@ -89,6 +94,8 @@ pub mod place {
     pub const ROAD_FOREST: (f32, f32) = (10521.5, 9712.5);
     /// East-west, a crop field (corn tiles, vegetation_farming_01_77/78) on the south side only.
     pub const ROAD_CROPS: (f32, f32) = (10440.5, 10050.5);
+    /// East of a long low fence (a hop) running north and south at x = 10799, open ground on both sides.
+    pub const FENCE: (f32, f32) = (10802.5, 9907.5);
     /// Beside a railroad car with a ladder at (10718, 10544): its roof is out of reach.
     pub const LADDER: (f32, f32) = (10716.5, 10546.5);
 }
@@ -98,7 +105,7 @@ fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<S
         name, summary, place: at, floor: 0, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
         expect_hands_off: false, keys: vec![], expect_final_mode: None, waves: vec![], expect_kills: 0,
-        expect_tactic: None, items: vec![],
+        expect_tactic: None, items: vec![], turns: true,
     }
 }
 
@@ -174,6 +181,9 @@ pub fn catalog() -> Vec<Scenario> {
     let mut tired = base("low-endurance-sprinters", "Exhausted survivor against two sprinters",
         FIELD, vec![s(22.0, 0.0, 2, "sprinter", 2.0)]);
     tired.setup = vec!["endurance 0.15"];
+    let mut yard = base("yard-fast", "The end of a fenced yard, eight fast shamblers coming down it", YARD, vec![s(0.0, -10.0, 8, "fast", 2.5)]);
+    yard.turns = false;
+    list.push(yard);
     let breach = base("indoor-breach", "Inside a house that fast shamblers have already entered",
         INDOOR, vec![s(2.0, 1.0, 2, "fast", 0.5), s(-11.0, 0.0, 6, "fast", 3.0)]);
     let mut fighting = base("fighting-stays-manual", "Aiming at approaching zombies: ZedWatch only warns",
@@ -291,6 +301,18 @@ fn fights() -> Vec<Scenario> {
             vec![s(5.0, -3.0, 1, "crawler", 0.0), s(11.0, 4.0, 1, "shambler", 0.0), s(-14.0, 2.0, 1, "fast", 0.0)],
             Some("Base.Axe"), 3, 100),
     ];
+    // Zombies that come over a low fence lie on the floor on our side of it for seconds: the place to strike them.
+    let fence = |name, summary, spawns, weapon, kills, seconds| {
+        let mut sc = fight(name, summary, FENCE, spawns, Some(weapon), kills, seconds);
+        sc.turns = false;
+        sc
+    };
+    list.extend([
+        fence("fight-fence-shamblers", "Three shamblers coming over a low fence one after the other, and an axe",
+            vec![s(-7.0, 0.0, 1, "shambler", 0.0), s(-11.0, 1.0, 1, "shambler", 0.0), s(-15.0, -1.0, 1, "shambler", 0.0)], "Base.Axe", 3, 100),
+        fence("fight-fence-fast", "Two fast shamblers coming over a low fence together, and a baseball bat",
+            vec![s(-7.0, -1.0, 1, "fast", 0.0), s(-7.0, 1.0, 1, "fast", 0.0)], "Base.BaseballBat", 2, 75),
+    ]);
     let wave = |name, summary, at, weapon, kills| {
         let mut sc = fight(name, summary, at, vec![s(12.0, 0.0, 3, "shambler", 2.0)], Some(weapon), kills, 300);
         sc.waves = waves(25.0, 25.0, 10, 17.0, 3);
@@ -443,36 +465,32 @@ fn rotation(name: &str, round: u32) -> f32 {
     if round <= 1 { 0.0 } else { (h % 3600) as f32 / 3600.0 * std::f32::consts::TAU }
 }
 
-fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> {
-    let mut out = Outcome { scenario: sc.name.into(), round, min_closest: 999.0, ..Default::default() };
-    let mut saw_zombies = false;
-    session.client("zw reset")?;
-    session.client("idle")?;
-    // Give a seated survivor time to finish standing up.
-    std::thread::sleep(Duration::from_secs(3));
-    session.client("idle")?;
-    session.client("unencumber")?;
-    session.client("unequip")?;
-    session.server("strip")?;
+/// Put the survivor where `sc` starts, and wait until the server has it there (a teleport can lag, more so across
+/// floors): zombies are placed relative to where the server has it.
+fn place(session: &mut Session, sc: &Scenario) -> Result<()> {
     session.client(&format!("tp {} {} {}", sc.place.0, sc.place.1, sc.floor))?;
     std::thread::sleep(Duration::from_secs(3));
-    // Zombies are placed relative to where the server has the player: wait until the
-    // teleport has reached the server (it can lag, more so across floors).
     let want = format!("{},{},{}", sc.place.0.floor(), sc.place.1.floor(), sc.floor);
     for _ in 0..10 {
         let at = session.server("lua local p = ZWLabServer.player(); return math.floor(p:getX())..','..math.floor(p:getY())..','..math.floor(p:getZ())")?;
         if at.ends_with(&want) { break; }
         std::thread::sleep(Duration::from_secs(1));
     }
-    out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
-    session.server("clear 150")?;
-    session.client("cleanup 150")?;
-    // Heal on both sides: body damage is server-authoritative, but bleeding is also tracked
-    // by the client, and a survivor left bleeding dies during the next scenario.
+    Ok(())
+}
+
+/// Heal the survivor on both sides: body damage is server-authoritative, but bleeding is also tracked by the client,
+/// and a survivor left bleeding dies during the next scenario.
+fn heal(session: &mut Session) -> Result<()> {
     session.server("heal")?;
     session.server("endurance 1")?;
     session.client("heal")?;
     session.client("endurance 1")?;
+    Ok(())
+}
+
+/// ZedWatch's options in `sc`, and what else it sets up in the survivor.
+fn arm(session: &mut Session, sc: &Scenario) -> Result<()> {
     session.client("zw opt debug true")?;
     for (k, v) in &sc.options {
         session.client(&format!("zw opt {k} {v}"))?;
@@ -488,6 +506,36 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         }
         session.client(cmd)?;
     }
+    Ok(())
+}
+
+/// What the survivor is at as `sc` starts.
+fn begin(session: &mut Session, sc: &Scenario) -> Result<()> {
+    match sc.start {
+        Start::Busy => { session.client("busy")?; }
+        Start::Sitting => { session.client("sit")?; }
+        _ => {}
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    Ok(())
+}
+
+fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> {
+    let mut out = Outcome { scenario: sc.name.into(), round, min_closest: 999.0, ..Default::default() };
+    session.client("zw reset")?;
+    session.client("idle")?;
+    // Give a seated survivor time to finish standing up.
+    std::thread::sleep(Duration::from_secs(3));
+    session.client("idle")?;
+    session.client("unencumber")?;
+    session.client("unequip")?;
+    session.server("strip")?;
+    place(session, sc)?;
+    out.terrain = session.client("terrain 10")?.split("ok terrain ").last().unwrap_or("").to_string();
+    session.server("clear 150")?;
+    session.client("cleanup 150")?;
+    heal(session)?;
+    arm(session, sc)?;
     for (item, count, how) in &sc.items {
         session.server(&format!("give {item} {count}"))?;
         if *how != "carry" {
@@ -496,44 +544,70 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
             std::thread::sleep(Duration::from_millis(1500));
         }
     }
-    match sc.start {
-        Start::Busy => { session.client("busy")?; }
-        Start::Sitting => { session.client("sit")?; }
-        _ => {}
-    }
-    std::thread::sleep(Duration::from_secs(2));
-    let angle = rotation(sc.name, round);
-    // Zombies the server creates do not always reach the client. Check the client's count
-    // and recreate the group (up to three times) when part of it never arrived.
+    begin(session, sc)?;
+    let angle = if sc.turns { rotation(sc.name, round) } else { 0.0 };
+    // Zombies the server creates do not always reach the client, and ones of an earlier scenario
+    // can still be about: start from none, check the client's count, and create the group again
+    // (up to SPAWN_ATTEMPTS times) until it has all of it and no more. A round that never does
+    // is a lab error, not a result.
     let expected: u32 = sc.spawns.iter().map(|sp| sp.count).sum();
-    for attempt in 0..3 {
+    let mut seen = 0;
+    for attempt in 0..SPAWN_ATTEMPTS {
+        if attempt > 0 {
+            println!("    note: the client saw {seen} of {expected} zombies; spawning again");
+            session.server("clear 150")?;
+            session.client("cleanup 150")?;
+            // The survivor may have met the first of them and gone: it starts where the scenario does, as it was.
+            session.client("zw reset")?;
+            session.client("idle")?;
+            place(session, sc)?;
+            heal(session)?;
+            arm(session, sc)?;
+            begin(session, sc)?;
+        }
+        let left = zombies_near(session)?;
+        if left > 0 {
+            seen = left;
+            continue;
+        }
+        // The survivor meets them as they arrive, so what it does and takes counts from here on.
+        session.client("resetHits")?;
         for sp in &sc.spawns {
             spawn(session, sp, angle)?;
         }
-        std::thread::sleep(Duration::from_millis(2500));
-        let seen: u32 = session.client("lua return #ZWLab.zombiesNear(45)")?
-            .rsplit(' ').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-        if expected == 0 || seen * 10 >= expected * 9 || attempt == 2 {
+        // The server has them at once; they reach the client over the next seconds, a horde over more of them.
+        let patience = Instant::now() + SPAWN_PATIENCE + SPAWN_PATIENCE_EACH * expected;
+        loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            seen = zombies_near(session)?;
+            if staged(seen, expected) || Instant::now() >= patience {
+                break;
+            }
+        }
+        if staged(seen, expected) {
             break;
         }
-        println!("    note: the client saw {seen} of {expected} zombies; spawning again");
-        session.server("clear 60")?;
-        session.client("cleanup 60")?;
-        std::thread::sleep(Duration::from_millis(1000));
     }
+    if !staged(seen, expected) {
+        out.verdict = format!("lab error: the client saw {seen} of the {expected} zombies set up");
+        session.server("clear 150").ok();
+        session.client("cleanup 150").ok();
+        return Ok(out);
+    }
+    let mut saw_zombies = false;
     if sc.aggro {
         session.client("aggro 45")?;
     }
     if matches!(sc.start, Start::Manual) {
         session.client("zw on")?;
     }
-    session.client("resetHits")?;
     let started = Instant::now();
     let deadline = started + Duration::from_secs(sc.seconds);
     let mut last_status = String::new();
     let mut keys = sc.keys.clone();
     let mut waves = sc.waves.clone();
     let mut final_mode = String::new();
+    let mut hunted = Instant::now();
     while Instant::now() < deadline {
         while let Some(&(at, key, hold)) = keys.first() {
             if started.elapsed().as_secs_f32() < at { break; }
@@ -547,9 +621,14 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
             spawn(session, &sp, angle)?;
             spawned = true;
         }
-        if spawned {
-            std::thread::sleep(Duration::from_millis(1000));
+        // Waves are put on alert as they arrive, and zombies that were to hunt the survivor and lost
+        // it start again.
+        if spawned || (sc.aggro && hunted.elapsed() >= HUNT_EVERY) {
+            if spawned {
+                std::thread::sleep(Duration::from_millis(1000));
+            }
             session.client("aggro 45")?;
+            hunted = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(1500));
         let line = match session.client("status") {
@@ -588,7 +667,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     session.client("aim off").ok();
     session.client("fight off").ok();
     // A survival run with no zombie anywhere near tested nothing: count it as a lab error.
-    if !sc.spawns.is_empty() && !saw_zombies && out.verdict.is_empty() {
+    if !sc.spawns.is_empty() && !saw_zombies && out.kills == 0 && out.verdict.is_empty() {
         out.verdict = "lab error: no zombies reached the survivor's area".into();
     }
     if let Some(tactic) = sc.expect_tactic
@@ -601,11 +680,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     if !final_ok && out.verdict.is_empty() {
         out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));
     }
-    // Kills are only required of zombies that actually reached the client.
-    let required = if sc.waves.is_empty() { sc.expect_kills.min(out.max_seen.max(out.kills)) } else { sc.expect_kills };
-    if required < sc.expect_kills {
-        println!("    note: only {} zombie(s) reached the client; {required} kill(s) required", out.max_seen);
-    }
+    let required = sc.expect_kills;
     out.passed = if sc.expect_hands_off {
         out.verdict.is_empty() && !out.engaged
     } else {
@@ -633,6 +708,27 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         std::thread::sleep(Duration::from_secs(5));
     }
     Ok(out)
+}
+
+/// How often zombies that hunt the survivor are told of it again.
+const HUNT_EVERY: Duration = Duration::from_secs(8);
+/// How often a scenario's zombies are created when they did not all reach the client within SPAWN_PATIENCE, and
+/// SPAWN_PATIENCE_EACH more for each of them.
+const SPAWN_ATTEMPTS: u32 = 4;
+const SPAWN_PATIENCE: Duration = Duration::from_secs(10);
+const SPAWN_PATIENCE_EACH: Duration = Duration::from_millis(200);
+/// How often a round that ended in a lab error is played.
+const ROUND_ATTEMPTS: u32 = 3;
+
+/// The zombies the client sees within 45 tiles.
+fn zombies_near(session: &mut Session) -> Result<u32> {
+    Ok(session.client("lua return #ZWLab.zombiesNear(45)")?.rsplit(' ').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
+/// Is a group of `expected` zombies staged when the client sees `seen`? A small group in full, and none
+/// besides; of a horde, nine in ten.
+fn staged(seen: u32, expected: u32) -> bool {
+    expected == 0 || (seen * 10 >= expected * 9 && seen <= expected + expected / 10)
 }
 
 /// Place one group of zombies relative to the survivor, rotated by the round's angle.
@@ -672,9 +768,16 @@ pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scen
     for round in start_round..start_round + rounds {
         for sc in scenarios {
             println!("scenario {} (round {round}): {}", sc.name, sc.summary);
-            let outcome = run_one(&mut session, sc, round).unwrap_or_else(|e| Outcome {
-                scenario: sc.name.into(), round, verdict: format!("lab error: {e:#}"), ..Default::default()
-            });
+            let mut outcome = Outcome::default();
+            for attempt in 0..ROUND_ATTEMPTS {
+                outcome = run_one(&mut session, sc, round).unwrap_or_else(|e| Outcome {
+                    scenario: sc.name.into(), round, verdict: format!("lab error: {e:#}"), ..Default::default()
+                });
+                if !outcome.verdict.starts_with("lab error") {
+                    break;
+                }
+                println!("  {} round {round}: {}{}", sc.name, outcome.verdict, if attempt + 1 < ROUND_ATTEMPTS { "; playing it again" } else { "" });
+            }
             outcomes.push(outcome);
             write_report(&session.dir, &outcomes)?;
         }

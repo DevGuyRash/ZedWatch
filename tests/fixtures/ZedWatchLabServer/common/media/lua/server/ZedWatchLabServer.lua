@@ -30,6 +30,32 @@ local speedSetters = {
     shambler = function(z) z:doFakeShambler(3) end,
 }
 
+-- The health the engine gives a new zombie (IsoZombie.resetForReuse) under the sandbox's
+-- toughness: addZombiesInOutfit sets the health it is given, whatever the zombie came with.
+function Lab.health()
+    local toughness = SandboxVars.ZombieLore and SandboxVars.ZombieLore.Toughness or 2
+    if toughness == 1 then return 3.5 + ZombRandFloat(0, 0.3) end
+    if toughness == 3 then return 0.5 + ZombRandFloat(0, 0.3) end
+    if toughness == 4 then return ZombRandFloat(0.5, 3.5) + ZombRandFloat(0, 0.3) end
+    return 1.8 + ZombRandFloat(0, 0.3)
+end
+
+-- An open square at (x, y) or the nearest to it: a zombie made in a tree's or a wall's square stands
+-- in it. (Where trees are changes from session to session.)
+function Lab.openSquare(x, y, z)
+    for r = 0, 4 do
+        for dy = -r, r do
+            for dx = -r, r do
+                if math.max(math.abs(dx), math.abs(dy)) == r then
+                    local sq = getCell():getGridSquare(x + dx, y + dy, z)
+                    if sq and sq:isFree(false) and not sq:HasTree() then return x + dx, y + dy end
+                end
+            end
+        end
+    end
+    return x, y
+end
+
 -- spawn <dx> <dy> <count> <speed> [spread] [crawler]
 -- Places zombies at an offset from the first online player, on that player's floor.
 function Lab.spawn(dx, dy, count, speed, spread, crawler)
@@ -39,7 +65,8 @@ function Lab.spawn(dx, dy, count, speed, spread, crawler)
     for _ = 1, count do
         local x = math.floor(p:getX() + dx + (spread > 0 and ZombRandFloat(-spread, spread) or 0))
         local y = math.floor(p:getY() + dy + (spread > 0 and ZombRandFloat(-spread, spread) or 0))
-        local list = addZombiesInOutfit(x, y, p:getZ(), 1, nil, 50, crawler, false, false, false, false, false, 1.0)
+        x, y = Lab.openSquare(x, y, math.floor(p:getZ()))
+        local list = addZombiesInOutfit(x, y, p:getZ(), 1, nil, 50, crawler, false, false, false, false, false, Lab.health())
         if list then
             for i = 0, list:size() - 1 do
                 local z = list:get(i)

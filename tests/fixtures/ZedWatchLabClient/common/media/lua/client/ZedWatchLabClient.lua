@@ -128,7 +128,8 @@ function Lab.profileSummary(p, weapon)
         local unread = {}
         for name in pairs(Sense.unread) do unread[#unread + 1] = name end
         table.sort(unread)
-        return string.format(" dmg=%.3f mods=%.3f cfg=%.3f/%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f blow=%.2f/%.2f/%d/%d/%d unread=%s", prof.damage or 0,
+        return string.format(" dmg=%.3f len=%s stomp=%.3f shoes=%s str=%d mods=%.3f cfg=%.3f/%.3f swing=%.3f speed=%.3f thermo=%.3f engine=%.3f blow=%.2f/%.2f/%d/%d/%d unread=%s", prof.damage or 0,
+            tostring(prof.length), prof.stomp or 0, tostring(Sense.stompPower(p)), c.strength or 0,
             (not prof.unarmed) and Sense.damageMods(p, weapon) or 1, cfg.damageBase, cfg.damageLevel, prof.swing or 0,
             Rules.combatSpeed(c, Rules.doom), c.thermo or 1, p:calculateCombatSpeed(),
             blow.pain or 1, blow.trait or 1, blow.panic or 0, blow.stress or 0, blow.tired or 0, #unread > 0 and table.concat(unread, ",") or "-")
@@ -161,7 +162,13 @@ function commands.heal()
     return healthSummary(p)
 end
 
-function commands.resetHits() Lab.hits, Lab.kills = 0, 0; return "0" end
+function commands.resetHits()
+    Lab.hits, Lab.kills = 0, 0
+    -- The sandbox's rules for zombies' health and armour, which the traced blows are judged by.
+    local lore = SandboxVars.ZombieLore or {}
+    say("LORE", "armour=" .. tostring(lore.ZombiesArmorFactor), "most=" .. tostring(lore.ZombiesMaxDefense), "toughness=" .. tostring(lore.Toughness))
+    return "0"
+end
 
 -- Kills near the survivor, from the game's own death event.
 Events.OnZombieDead.Add(function(zombie)
@@ -202,13 +209,18 @@ end
 
 Lab.deaths = Lab.deaths or 0
 
--- Make zombies within `radius` notice the player through the engine's own spotting logic
--- (the worst case: every zombie is already hunting us).
+-- Make zombies within `radius` hunt the player (the worst case: every zombie is already after us):
+-- through the engine's own spotting logic, and where that rolls against it, by giving them the
+-- player for a target. Those that have lost it start again.
 function commands.aggro(args)
     local p = Lab.player()
     local n = 0
     for _, z in ipairs(Lab.zombiesNear(tonumber(args[1] or 40))) do
         z:spotted(p, true)
+        if z:getTarget() ~= p then
+            z:setTarget(p)
+            z:pathToCharacter(p)
+        end
         n = n + 1
     end
     return n
@@ -419,10 +431,80 @@ Events.OnPlayerUpdate.Add(function(player)
 end)
 
 -- Combat trace: every state change of the survivor and of each zombie within four tiles,
--- stamped with the game clock in milliseconds, plus landed blows and swings. ZedWatch's
--- close-combat model is calibrated against these timings (bite start to outcome to damage,
--- hit reactions, shove staggers, lunges).
-Lab.zstate = {}
+-- stamped with the game clock in milliseconds, plus landed blows and swings, where the
+-- survivor and those zombies are every frame they move, and every change in a zombie's
+-- health. ZedWatch's close-combat model is calibrated against these (bite start to outcome to
+-- damage, hit reactions, shove staggers, lunges, pushes, blow damage). Once a second, every
+-- zombie within twelve tiles; once for each, what its clothes keep off each part it can be hit on.
+Lab.zstate, Lab.zpos, Lab.zhp, Lab.zarm = {}, {}, {}, {}
+Lab.nextNear = 0
+
+-- What zombie z's clothes keep off a melee blow at each body part (percent), as the engine adds
+-- it up (CombatManager.calculateTotalDefense, before the sandbox's factor and cap): half its
+-- scratch and all its bite defence, parts 0 to 16.
+function Lab.armour(z)
+    local out, any = {}, false
+    for i = 0, 16 do
+        local ok, v = pcall(function() return z:getBodyPartClothingDefense(i, false, false) * 0.5 + z:getBodyPartClothingDefense(i, true, false) end)
+        if not ok then return "error:" .. tostring(v) end
+        out[#out + 1] = string.format("%.0f", v)
+        if v > 0 then any = true end
+    end
+    return any and table.concat(out, ",") or "none"
+end
+
+-- Every zombie within twelve tiles that climbs over a fence or through a window: what becomes of it
+-- (the engine's outcome), whether it has come over (`started`) and fallen on the floor (`flopped`), whether it
+-- lies on it (`prone`) and where it is, at every change, and what it does once it is done (`over`).
+Lab.zclimb = {}
+function Lab.traceClimbs(p, now)
+    local list = getCell():getZombieList()
+    for i = 0, list:size() - 1 do
+        local z = list:get(i)
+        local id = z:getOnlineID()
+        local st = z:getCurrentStateName() or ""
+        local what = st:find("ClimbOverFence", 1, true) and "Fence" or (st:find("ClimbThroughWindow", 1, true) and "Window" or nil)
+        local d = IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY())
+        local key
+        if what and d <= 12 and not z:isDead() then
+            key = table.concat({ what, z:getVariableString("Climb" .. what .. "Outcome") or "-",
+                "started=" .. tostring(z:getVariableBoolean("Climb" .. what .. "Started")),
+                "flopped=" .. tostring(z:getVariableBoolean("Climb" .. what .. "Flopped")), "prone=" .. tostring(z:isProne()) }, " ")
+        elseif Lab.zclimb[id] then
+            key = "over " .. st
+        end
+        if key and Lab.zclimb[id] ~= key then
+            say("ZCLIMB", now, id, key, string.format("d=%.2f", d), string.format("at=%.2f,%.2f", z:getX(), z:getY()),
+                string.format("zf=%.2f,%.2f", z:getForwardDirectionX(), z:getForwardDirectionY()), "remote=" .. tostring(z:isRemoteZombie()))
+        end
+        Lab.zclimb[id] = what and key or nil
+    end
+end
+
+-- Every zombie within twelve tiles, once a second: where it is, what it does, whether it comes.
+function Lab.traceNear(p, now)
+    if now < Lab.nextNear then return end
+    Lab.nextNear = now + 1000
+    local list = getCell():getZombieList()
+    for i = 0, list:size() - 1 do
+        local z = list:get(i)
+        local d = IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY())
+        if d <= 12 and not z:isDead() then
+            local id = z:getOnlineID()
+            local sq = z:getCurrentSquare()
+            say("ZNEAR", now, id, z:getCurrentStateName() or "", string.format("d=%.2f", d),
+                string.format("at=%.2f,%.2f,%d", z:getX(), z:getY(), math.floor(z:getZ())), string.format("hp=%.2f", z:getHealth()),
+                string.format("seen=%.1f", z:getTargetSeenTime()), "me=" .. tostring(z:getTarget() == p), "crawl=" .. tostring(z:isCrawling()),
+                "floor=" .. tostring(z:isOnFloor()), "fake=" .. tostring(z:isFakeDead()), "remote=" .. tostring(z:isRemoteZombie()),
+                "free=" .. tostring(sq ~= nil and sq:isFree(false)), "tree=" .. tostring(sq ~= nil and sq:HasTree()),
+                "path=" .. tostring(z:getPath2() ~= nil), "walk=" .. tostring(z:getWalkType()))
+            if not Lab.zarm[id] then
+                Lab.zarm[id] = true
+                say("ZARM", now, id, "outfit=" .. tostring(z:getOutfitName()), "def=" .. Lab.armour(z))
+            end
+        end
+    end
+end
 function Lab.traceStates(p)
     local now = getTimestampMs()
     local ps = p:getCurrentStateName() or ""
@@ -446,6 +528,19 @@ function Lab.traceStates(p)
         say("LOOK", now, string.format("%.1f", gap))
         Lab.lookGap = gap > 2 or nil
     end
+    local px, py = p:getX(), p:getY()
+    if not Lab.ppos or math.abs(px - Lab.ppos[1]) + math.abs(py - Lab.ppos[2]) > 0.01 then
+        Lab.ppos = { px, py }
+        say("PP", now, string.format("%.3f,%.3f", px, py))
+    end
+    -- The melee delay running down after a strike.
+    local md = p:getMeleeDelay()
+    if md > 0 or Lab.mdelay then
+        say("MD", now, string.format("%.3f", md))
+        Lab.mdelay = md > 0 or nil
+    end
+    Lab.traceNear(p, now)
+    Lab.traceClimbs(p, now)
     local seen = {}
     local list = getCell():getZombieList()
     for i = 0, list:size() - 1 do
@@ -454,6 +549,16 @@ function Lab.traceStates(p)
         if d <= 4 and not z:isDead() then
             local id = z:getOnlineID()
             seen[id] = true
+            local zp = Lab.zpos[id]
+            if not zp or math.abs(z:getX() - zp[1]) + math.abs(z:getY() - zp[2]) > 0.01 then
+                Lab.zpos[id] = { z:getX(), z:getY() }
+                say("ZP", now, id, string.format("%.3f,%.3f", z:getX(), z:getY()))
+            end
+            local hp = z:getHealth()
+            if Lab.zhp[id] and math.abs(hp - Lab.zhp[id]) > 1e-4 then
+                say("ZHP", now, id, string.format("%.4f", Lab.zhp[id]), string.format("%.4f", hp))
+            end
+            Lab.zhp[id] = hp
             local st = z:getCurrentStateName() or ""
             local oc = z:getAttackOutcome() or ""
             local k = st .. "|" .. oc
@@ -467,7 +572,8 @@ function Lab.traceStates(p)
                 local ldot = d > 1e-3 and (dx * lx + dy * ly) / d or 1
                 say("ZSTATE", now, id, st, oc ~= "" and oc or "-", string.format("d=%.2f", d),
                     string.format("hp=%.2f", z:getHealth()), string.format("seen=%.1f", z:getTargetSeenTime()),
-                    string.format("dot=%.2f", dot), string.format("look=%.2f", ldot), "crawl=" .. tostring(z:isCrawling()))
+                    string.format("dot=%.2f", dot), string.format("look=%.2f", ldot), "crawl=" .. tostring(z:isCrawling()),
+                    "front=" .. tostring(z:isFallOnFront()), string.format("zf=%.2f,%.2f", z:getForwardDirectionX(), z:getForwardDirectionY()))
             elseif st == "AttackState" and oc == "success" then
                 -- A bite that got through, every frame until its clip ends: where it stands
                 -- against the look when it lands (the guard's test) and against the facing,
@@ -480,36 +586,68 @@ function Lab.traceStates(p)
         end
     end
     for id in pairs(Lab.zstate) do
-        if not seen[id] then Lab.zstate[id] = nil end
+        if not seen[id] then Lab.zstate[id], Lab.zpos[id], Lab.zhp[id] = nil, nil, nil end
     end
 end
 
-Events.OnHitZombie.Add(function(zombie, attacker)
+-- A blow that hit a zombie, as the engine settles it: how far off, its health before it, how many
+-- blows it has taken before (`ht`), where the engine says it landed (`head`, `legs`: a floor blow),
+-- whether it is critical, aimed at the floor or a shove; how the zombie lies or stands (`front`,
+-- its facing `zf`) and where it is against the survivor (`rel`) and the survivor's facing (`pf`),
+-- which decide the part a floor blow hits; and whether another machine simulates it.
+Events.OnHitZombie.Add(function(zombie, attacker, part, weapon)
     local p = Lab.player()
     if not p or attacker ~= p then return end
     say("ZHIT", getTimestampMs(), zombie:getOnlineID(),
         string.format("d=%.2f", IsoUtils.DistanceTo(zombie:getX(), zombie:getY(), p:getX(), p:getY())),
-        string.format("hp=%.2f", zombie:getHealth()))
+        string.format("hp=%.4f", zombie:getHealth()), "ht=" .. tostring(zombie:getHitTime()),
+        "head=" .. tostring(zombie:getHitHeadWhileOnFloor()), "legs=" .. tostring(zombie:isHitLegsWhileOnFloor()),
+        "crit=" .. tostring(p:isCriticalHit()), "floor=" .. tostring(p:isAimAtFloor()), "shove=" .. tostring(p:isDoShove()),
+        "front=" .. tostring(zombie:isFallOnFront()), "crawl=" .. tostring(zombie:isCrawling()), "prone=" .. tostring(zombie:isProne()),
+        string.format("zf=%.3f,%.3f", zombie:getForwardDirectionX(), zombie:getForwardDirectionY()),
+        string.format("rel=%.3f,%.3f", zombie:getX() - p:getX(), zombie:getY() - p:getY()),
+        string.format("pf=%.3f,%.3f", p:getForwardDirectionX(), p:getForwardDirectionY()),
+        "remote=" .. tostring(zombie:isRemoteZombie()), "w=" .. tostring(weapon and weapon:getType()))
 end)
 
 Events.OnWeaponSwing.Add(function(character, weapon)
     if character ~= Lab.player() then return end
-    say("SWING", getTimestampMs(), weapon and weapon:getType() or "hands", tostring(character:isDoShove()))
+    -- What it struck with, whether it is a shove, the combat speed the engine rolled for it, and the
+    -- zombies near: how far off, whether the engine sees a clear line to each, and what it does.
+    local px, py = character:getX(), character:getY()
+    local near = {}
+    local list = getCell():getZombieList()
+    for i = 0, list:size() - 1 do
+        local z = list:get(i)
+        local d = IsoUtils.DistanceTo(z:getX(), z:getY(), px, py)
+        if d <= 2.5 and not z:isDead() then
+            local los = tostring(LosUtil.lineClear(getCell(), math.floor(px), math.floor(py), math.floor(character:getZ()),
+                math.floor(z:getX()), math.floor(z:getY()), math.floor(z:getZ()), false))
+            near[#near + 1] = string.format("%s:%.2f:%s:%s", tostring(z:getOnlineID()), d, los, z:getCurrentStateName() or "")
+        end
+    end
+    say("SWING", getTimestampMs(), weapon and weapon:getType() or "hands", tostring(character:isDoShove()),
+        string.format("cs=%.4f", character:getCombatSpeed()), "near=" .. (#near > 0 and table.concat(near, ",") or "-"))
 end)
 
 -- Damage is measured from body health: in multiplayer the damage events are not raised on
 -- the client, but the replicated health and wound counts are authoritative for scoring.
+Lab.BITE_MS = 1000
 function Lab.trackHealth(p)
+    local now = getTimestampMs()
+    for _, z in ipairs(Lab.zombiesNear(2.5)) do
+        if z:getCurrentStateName() == "AttackState" then Lab.biteT = now end
+    end
     local body = p:getBodyDamage()
     local hp = body:getOverallBodyHealth()
     local wounds = body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
-    -- A new wound or a sudden drop is a zombie hit only with a zombie in attack range; slow
-    -- bleeding is not, and wounds with no zombie near are vegetation scratches (Build 42).
+    -- A new wound or a sudden drop is a zombie hit only with a zombie at hand that is biting, or just was (all 68
+    -- traced ones came in the frame of a bite); slow bleeding is not, and other wounds are vegetation scratches
+    -- (Build 42), whoever is near.
     if Lab.lastHp and (hp < Lab.lastHp - 3 or wounds > (Lab.lastWounds or 0)) then
-        local near = false
-        for _, z in ipairs(Lab.zombiesNear(2.5)) do near = true end
+        local bitten = Lab.biteT ~= nil and now - Lab.biteT <= Lab.BITE_MS
         local detail = string.format("hp=%.1f->%.1f wounds=%d->%d", Lab.lastHp, hp, Lab.lastWounds or 0, wounds)
-        if near then
+        if bitten then
             Lab.hits = Lab.hits + 1
             say("DAMAGE", detail, Lab.status())
         else
