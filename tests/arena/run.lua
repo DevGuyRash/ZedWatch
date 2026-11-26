@@ -108,6 +108,7 @@ if weaponArg == "classes" then
     return
 end
 local total, survivedTotal, failed = 0, 0, {}
+local bitesAll, bittenRounds, killsAll, spawnedAll = 0, 0, 0, 0
 for _, sc in ipairs(scenarios) do
     if not filter or filter == "" or sc.name:find(filter, 1, true) then
         local survived, bites, kills, spawned, falls, bumps, decisions, ms, p95, max = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
@@ -135,6 +136,8 @@ for _, sc in ipairs(scenarios) do
                 if res.firstBite then firsts[#firsts + 1] = res.firstBite end
             end
             bites, kills, spawned = bites + res.bites, kills + res.kills, spawned + res.spawned
+            bitesAll, killsAll, spawnedAll = bitesAll + res.bites, killsAll + res.kills, spawnedAll + res.spawned
+            if res.bites > 0 then bittenRounds = bittenRounds + 1 end
             falls, bumps, decisions = falls + res.falls, bumps + res.bumps, decisions + res.decisions
             ms = ms + res.msMean * res.decisions
             if res.msP95 > p95 then p95 = res.msP95 end
@@ -171,6 +174,9 @@ if ratchet and #hunted > 0 then
     print(string.format("ARENA hunted rounds: %d/%d survived", kept, played))
     if #now > 0 then above[#above + 1] = "hunted rounds now survived (mark them in tests/arena/hunted.lua): " .. table.concat(now, ", ") end
 end
+-- The scoreboard: the objective as numbers (docs/direction.md): bites, what was removed of what came, and how long a round took.
+print(string.format("ARENA score: %d bites in %d of %d rounds, %d of %d zombies killed (%.0f%%)", bitesAll, bittenRounds, total, killsAll, spawnedAll,
+    spawnedAll > 0 and 100 * killsAll / spawnedAll or 0))
 print(string.format("ARENA %d/%d survived", survivedTotal, total))
 if #above > 0 then print("ARENA above the recorded baseline (raise it in tests/arena/baseline.lua): " .. table.concat(above, ", ")) end
 if #failed > 0 then error((ratchet and "below the recorded baseline: " or "not survived: ") .. table.concat(failed, ", "), 0) end

@@ -262,19 +262,6 @@ T.case("a zombie that may not come is struck where it stands, not waited for", f
     T.eq(Brain.state({ x = 0, y = 0, fx = 1, fy = 0, endurance = 1 }, { e }, axe, {}).zeds[1].mayStay, nil, "coming")
 end)
 
-T.case("in a fight one standing off is close combat only at arm's length", function()
-    -- Three tiles off ((3 - 1.05) / 0.6 = 3.25 s away), 4 s without coming nearer: a fight walks
-    -- up to it (Combat.position) and an escape still weighs it, as it could lunge; at 1.4 tiles it
-    -- is close combat either way, and before it stands off (3 s) too.
-    local function e(d, stalled)
-        return { { x = d, y = 0, dist = d, speed = 0.6, approach = 0, targetsMe = true, seen = 5, stalledFor = stalled } }
-    end
-    T.eq(Brain.closeQuarters(e(3, 4), true), false, "a fight, standing off")
-    T.eq(Brain.closeQuarters(e(3, 4)), true, "an escape")
-    T.eq(Brain.closeQuarters(e(3, 3), true), true, "not standing off yet")
-    T.eq(Brain.closeQuarters(e(1.4, 4), true), true, "at arm's length")
-end)
-
 T.case("the reflex strikes a crawler on the floor that the blow would kill, before its own attack takes hold", function()
     -- Doom. An axe's floor blow reaches 1.2 - 0.05 + 0.1 = 1.25 tiles and lands, the engine
     -- answering 0.05 + 0.02 s late, floorHitAt in (Sim.timed), well inside the 0.833 s the
@@ -443,18 +430,6 @@ T.case("a turn carried on shows in the look until it closes on the new facing", 
     local near = {}
     at(near, 30, 0, 0)
     T.eq(at(near, 29, 200, 0.1), 0, "not turning about")
-end)
-
-T.case("leaving a fight takes three verdicts and starting one two", function()
-    local m = {}
-    T.eq((Brain.verdict(m, true, "3 manageable", false)), false, "first winnable verdict: settling")
-    T.eq((Brain.verdict(m, true, "3 manageable", false)), true, "second: fight")
-    local f = {}
-    T.eq((Brain.verdict(f, false, "too many", true)), true, "first lost verdict: keep fighting")
-    T.eq((Brain.verdict(f, false, "too many", true)), true, "second: still")
-    T.eq((Brain.verdict(f, false, "too many", true)), false, "third: leave")
-    T.eq((Brain.verdict({}, false, "several sprinters", true)), false, "several sprinters: leave now")
-    T.eq((Brain.verdict({}, true, "cornered", false)), true, "cornered strikes at once")
 end)
 
 -- Choosing under doom -----------------------------------------------------------------

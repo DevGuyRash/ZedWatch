@@ -1,0 +1,497 @@
+-- ZedWatch rollout: one option played forward in a coarse world. Pure Lua over plain tables: no game API.
+--
+-- The planner (Planner.lua) has options: fight where it stands, walk out to meet what comes, fight backing off along a
+-- way, leave along a way at a gait, leave and climb, hide behind a door. Each is played here over the next seconds
+-- in the same model close combat is played in (Rules, Model), only coarser: zombies are points that come at the
+-- survivor at their own paces, lunge within lunge range, start a bite within its reach and land it after its clips'
+-- time; the survivor's strikes take what Rules.timed says, land where its look has turned to, hold what they hit for
+-- the reaction the profile measured, and guard its front while they last. Nothing here is a threshold: every number
+-- is the engine's (Rules.engine), measured (the profile) or the survivor's own (the weapon, the character, Model).
+--
+--   Rollout.cast(view, R)     the moment as a coarse world under rules R (doom: the worst measured; normal: the median)
+--   Rollout.play(cast, option) -> outcome
+--
+-- An option: { fight (it strikes what comes into reach), meet (it walks up to what it means to strike), kite (it
+--   backs off along `path` while two would be on it at once), path = { n, x, y, t (s until it is at each point),
+--   bars = { { t, holds } } }, gait, speed (its pace), then_ (the pace left once a sprint's endurance is spent, down to
+--   sprintLeast), delay (s it stays before it sets off), act = { seconds, away, landing }, horizon, say (a function
+--   told what happens, for tracing a play) }.
+--   Without `fight` the survivor goes along the path and the play ends where the path does (after `act`, something done
+--   standing there: a climb, a window); a bar is a fence, a wall or a door put between it and what follows: once it is
+--   across (at path time t), those behind need `holds` seconds more (math.huge: they do not get across at all).
+-- An outcome: { bites, at (s, the first bite), kills, cleared (s until nothing was left to kill), time (s played),
+--   spent (endurance), endurance, slack (s until anything could touch the survivor where the play left it), caught (s
+--   until, going on as it went, a faster zombie has caught it up), close (tiles: how near anything that could bite
+--   came), left
+--   (zombies still coming), away (out of every zombie's reach), first = { kind = "strike"|"meet"|"back"|"wait",
+--   target (the entry), x, y } (what the survivor did first: positioning, for the controller) }.
+
+local Rules = require "ZedWatch/Rules"
+local Model = require "ZedWatch/Model"
+local Threat = require "ZedWatch/Threat"
+local Combat = require "ZedWatch/Combat"
+
+local Rollout = {}
+
+Rollout.DT = 0.25        -- s a step of the coarse world while anything is near ...
+Rollout.FAR_DT = 0.5     -- ... and while nothing is
+Rollout.HORIZON = 30     -- s an option is played at most
+Rollout.ZEDS = 24        -- the zombies played: those that could be at the survivor soonest
+
+local sqrt, acos, huge, max, min = math.sqrt, math.acos, math.huge, math.max, math.min
+
+local function dist(ax, ay, bx, by)
+    local dx, dy = ax - bx, ay - by
+    return sqrt(dx * dx + dy * dy)
+end
+
+local function rising(z)
+    return (z.state or ""):find("GetUp", 1, true) ~= nil
+end
+
+-- The moment as a coarse world. `v` is a view (Brain's: me, summary, prof, character, learned, toughness, walk, run,
+-- sprint, busy).
+function Rollout.cast(v, R)
+    local me, prof = v.me, v.prof
+    local tm = Rules.timed(prof, v.character, R)
+    local doom = R.name == "doom"
+    local clear = (v.level or Combat.WINNABLE) >= Combat.CLEAR
+    local angle = prof.unarmed and R.shoveCone or prof.angle or R.shoveCone
+    local c = {
+        R = R, x = me.x, y = me.y, fx = me.lx or me.fx or 1, fy = me.ly or me.fy or 0,
+        endurance = me.endurance or 1, busy = v.busy or 0,
+        walk = v.walk or Model.playerPrior.walk, run = v.run or Model.playerPrior.run, sprint = v.sprint or Model.playerPrior.sprint,
+        unarmed = prof.unarmed or false, canStomp = me.canStomp ~= false,
+        range = prof.unarmed and R.shoveReach or (prof.range or 1) - R.rangeMargin,
+        cone = acos(max(-1, min(1, angle))),
+        swing = prof.unarmed and tm.shove or tm.swing, hitAt = prof.unarmed and tm.shoveHitAt or tm.hitAt,
+        delay = prof.unarmed and tm.shoveDelay or tm.delay,
+        shove = tm.shove, shoveHitAt = tm.shoveHitAt, shoveDelay = tm.shoveDelay,
+        floorSwing = prof.unarmed and R.stompTime or tm.floorSwing, floorHitAt = prof.unarmed and R.stompHit or tm.floorHitAt,
+        floorDelay = prof.unarmed and R.stompDelay / R.delayRate or tm.floorDelay,
+        floorReach = prof.unarmed and R.stompReach or Rules.floorReach(prof, R),
+        cost = prof.endurance or 0,
+        perBlow = prof.unarmed and 0 or (prof.damage or 0) * (v.learned or 1) * R.damage,
+        floorBlow = prof.unarmed and (prof.stomp or Rules.stomp(v.character, R))
+            or (prof.damage or 0) * (v.learned or 1) * R.damage * max(R.floorBonus, R.crits > 0 and prof.critMultiplier or 0),
+        -- How often a strike knocks its zombie over: a shove by the game's roll, a weapon's blow when it is critical
+        -- (each by the share of that the profile lets come true: none at the worst).
+        knock = prof.unarmed and Rules.shoveKnock(v.character or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance),
+            heavy = me.heavyLoad, panic = me.panic }) * R.knockdown or (prof.crit or 0) * R.crits,
+        zx = {}, zy = {}, zv = {}, zl = {}, zw = {}, zh = {}, zk = {}, zt = {}, zc = {}, zf = {}, zs = {}, zm = {}, ref = {},
+    }
+    local list, key = {}, {}
+    for i, z in ipairs(v.summary.all) do
+        if not z.otherFloor and not z.dead then
+            list[#list + 1] = z
+            key[z] = Combat.reachTime(me, z) + i * 1e-9
+        end
+    end
+    table.sort(list, function(a, b) return key[a] < key[b] end)
+    local n = min(#list, Rollout.ZEDS)
+    for i = 1, n do
+        local z = list[i]
+        local held = z.stateFor or 0
+        local wait, floor, stays = 0, false, false
+        if z.climbing then
+            wait = max(0, Rules.climbing(z.climb or { kind = "window" }, held, R).over)
+        elseif not z.crawling and (z.down or rising(z)) then
+            wait, floor = Rules.downLeft(z.state, held, R), z.down and true or false
+        elseif z.staggered then
+            local st = z.state or ""
+            local kind = st:find("Stagger", 1, true) and R.shoveStagger or st:find("Bumped", 1, true) and R.bumpStagger
+                or z.crawling and R.crawlerHit or R.hitReaction
+            wait = max(0, kind - held)
+        end
+        -- One that has not noticed the survivor, or stands off: at the worst it comes in the moment noticing takes; as
+        -- likely as not it stays where it is until the survivor is on it.
+        if not z.engaged then
+            if doom then wait = wait + Threat.NOTICE else stays = true end
+        elseif not doom and not z.down and not z.staggered and Combat.staying(z) then
+            stays = true
+        end
+        c.zx[i], c.zy[i], c.zv[i] = z.x, z.y, max(z.speed or 0.6, 0.05)
+        c.zl[i] = z.crawling and 0 or max(z.speed or 0, (z.lunge or R.lungeSpeed or 0) * R.lungeShare)
+        c.zw[i], c.zf[i], c.zs[i] = wait, floor, stays
+        -- One that stays is walked up to (an option's `meet`) when it stands off, when it is as good as on the survivor
+        -- already, or when the player wants the area cleared.
+        -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
+        -- shelter or into its hands), nor one the path finder found no way to.
+        local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.unreachable
+        c.zm[i] = not apart and (not stays or z.engaged or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
+        c.zh[i] = z.health or Rules.zombieHealth(R, v.toughness)
+        c.zk[i], c.zt[i], c.zc[i] = z.hits or 0, z.takes or 1, z.crawling and true or false
+        c.ref[i] = z
+    end
+    c.n = n
+    return c
+end
+
+-- Where a path is at path time `pt` (from segment k on): x, y, k.
+local function along(path, pt, k)
+    local n, pts = path.n, path.t
+    while k < n and pts[k] < pt do k = k + 1 end
+    local t1 = pts[k]
+    if pt >= t1 then return path.x[k], path.y[k], k end
+    local t0, x0, y0 = 0, path.x0, path.y0
+    if k > 1 then t0, x0, y0 = pts[k - 1], path.x[k - 1], path.y[k - 1] end
+    local f = t1 > t0 and (pt - t0) / (t1 - t0) or 1
+    return x0 + (path.x[k] - x0) * f, y0 + (path.y[k] - y0) * f, k
+end
+
+function Rollout.play(c, opt)
+    local R = c.R
+    local H = opt.horizon or Rollout.HORIZON
+    local n = c.n
+    local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
+    local held, bite, dead, drop, lands, fair = {}, {}, {}, {}, {}, {}
+    for i = 1, n do
+        zx[i], zy[i], zw[i], zh[i], zk[i], zs[i], zf[i] = c.zx[i], c.zy[i], c.zw[i], c.zh[i], c.zk[i], c.zs[i], c.zf[i]
+        held[i], drop[i] = 0, 0
+    end
+    local zv, zl, zt, zc, zm = c.zv, c.zl, c.zt, c.zc, c.zm
+    local x, y, fx, fy, e = c.x, c.y, c.fx, c.fy, c.endurance
+    local t, free, strikeFrom = 0, c.busy, c.busy
+    local guardFrom, guardTill, gx, gy = 0, -1, 1, 0
+    local blowAt, blowOn, blowKind
+    local path = opt.path
+    local pt, pk, pathEnd = 0, 1, path and path.t[path.n] or 0
+    local bars, bar = path and path.bars, 1
+    local going, goFrom, gvx, gvy = false, 0, 0, 0
+    local act, actTill = opt.act, nil
+    -- (What it is committed to keeps it where it is until it is free.)
+    local fight, kite, meet, delay = opt.fight, opt.kite, opt.meet, max(opt.delay or 0, c.busy)
+    local lungeRange, bodyGap = R.lungeRange, R.bodyGap
+    local late = (R.latency or 0) + (R.jitter or 0)
+    -- A bite lands this long after its zombie is within reach (a crawler's attack takes hold), and what stops it must
+    -- land R.timing sooner; after a strike the soonest answer to another is a shove.
+    local biteLead, crawlLead = R.biteNear + R.biteLand, R.biteNear + R.crawlerReact
+    local shoveIn = R.shoveAfter / R.delayRate + c.shoveHitAt + R.timing
+    local gaitCost = Model.enduranceCost[opt.gait or "walk"] or 0
+    local out = { bites = 0, kills = 0, spent = 0, swings = 0 }
+    local close = huge
+    if path then path.x0, path.y0 = c.x, c.y end
+
+    local function setOff(ux, uy, t0)
+        if going and gvx * ux + gvy * uy > 0 then gvx, gvy = ux, uy; return end
+        local turn = going and R.moveBack or ((fx * ux + fy * uy) < 0.7 and R.moveTurn or R.moveStart)
+        going, goFrom, gvx, gvy = true, t0 + turn, ux, uy
+    end
+
+    while t < H - 1e-9 do
+        -- Who is where: the nearest that could bite (`near`), the bite soonest to land (`urgent`), one reeling or
+        -- on the floor in reach (`lying`), the one soonest in reach (`first`), the nearest that will not come by
+        -- itself (`stayer`), and when each one's bite could land at the soonest (`lands`).
+        local near, nearD, urgent, urgentAt, lying, lyingD, stayer, stayerD
+        local first, firstIn, nearest = nil, huge, huge
+        local coming = 0
+        for i = 1, n do
+            if not dead[i] then
+                local dx, dy = zx[i] - x, zy[i] - y
+                local d = sqrt(dx * dx + dy * dy)
+                if zs[i] then
+                    lands[i] = huge
+                    if zm[i] and (not stayerD or d < stayerD) then stayer, stayerD = i, d end
+                else
+                    coming = coming + 1
+                    if d < nearest then nearest = d end
+                    local reach = (zc[i] or zf[i]) and c.floorReach or c.range
+                    local away = zw[i] > 0 and zw[i] or (held[i] > t and held[i] - t or 0)
+                    if away <= 0 then
+                        if d < close then close = d end
+                        if bite[i] and (not urgentAt or bite[i] < urgentAt) then urgent, urgentAt = i, bite[i] end
+                        if d <= reach and (not nearD or d < nearD) then near, nearD = i, d end
+                    elseif d <= reach and (not lyingD or d < lyingD) and (c.canStomp or not zf[i]) then
+                        lying, lyingD = i, d
+                    end
+                    local pace = max(zv[i], d <= lungeRange and zl[i] or 0)
+                    local comes = away + max(0, d - reach) / pace
+                    if comes < firstIn then first, firstIn = i, comes end
+                    lands[i] = bite[i] and bite[i] - t
+                        or away + max(0, d - (zc[i] and R.crawlerReach or R.biteReach)) / pace + (zc[i] and crawlLead or biteLead)
+                end
+            end
+        end
+        if fight and coming == 0 and not (meet and stayer) then out.cleared = t; break end
+
+        local dt = (nearest < lungeRange + 2 or blowAt or urgent) and Rollout.DT or Rollout.FAR_DT
+        if path and not fight and pt < pathEnd and pathEnd - pt < dt then dt = max(0.05, pathEnd - pt) end
+        -- (The survivor acts the moment it is free, not a step later.)
+        if fight and free > t + 0.05 and free < t + dt then dt = free - t end
+        -- (... and strikes what comes into reach as it does.)
+        if fight and firstIn > 0.05 and firstIn < dt then dt = firstIn end
+        local t1 = t + dt
+        local move, tx, ty, treach
+
+        if fight then
+            if not blowAt and t >= free - 1e-9 then
+                local target, kind, d
+                if urgent then
+                    target, d = urgent, sqrt((zx[urgent] - x) ^ 2 + (zy[urgent] - y) ^ 2)
+                    -- A bite under way is answered with what lands before it: a blow, else a shove.
+                    kind = (zc[urgent] or zf[urgent]) and "floor" or (c.unarmed or not fair[urgent] and max(t, strikeFrom) + c.hitAt > urgentAt - R.timing) and "shove" or "swing"
+                elseif near then
+                    target, d, kind = near, nearD, (zc[near] or zf[near]) and "floor" or c.unarmed and "shove" or "swing"
+                elseif lying then
+                    target, d, kind = lying, lyingD, (zc[lying] or zf[lying]) and "floor" or (c.unarmed and "shove" or "swing")
+                end
+                local press, hitAt, takes, ux, uy
+                if target then
+                    ux, uy = (zx[target] - x) / max(d, 1e-6), (zy[target] - y) / max(d, 1e-6)
+                    local dot = fx * ux + fy * uy
+                    local off = acos(dot > 1 and 1 or (dot < -1 and -1 or dot))
+                    hitAt = kind == "floor" and c.floorHitAt or kind == "shove" and c.shoveHitAt or c.hitAt
+                    takes = kind == "floor" and c.floorSwing or kind == "shove" and c.shove or c.swing
+                    local turn = max(0, (off - c.cone) / R.turnRate - hitAt)
+                    local from = kind == "shove" and min(strikeFrom, free + R.shoveAfter / R.delayRate) or strikeFrom
+                    press = max(t, from) + (going and R.moveStop or 0) + turn + late
+                    -- Backing off is open: is striking this one now leaving another's bite unanswered? One whose bite
+                    -- would land before this strike is over and a shove after it has landed, unless the strike guards
+                    -- against it (from the front, landing while it lasts).
+                    if kite and path and pt < pathEnd and target ~= urgent then
+                        local answered = press - t + takes + shoveIn
+                        for i = 1, n do
+                            if i ~= target and not dead[i] and lands[i] < answered then
+                                local ox, oy = zx[i] - x, zy[i] - y
+                                local od = max(1e-6, sqrt(ox * ox + oy * oy))
+                                local guarded = kind ~= "floor" and (ox * ux + oy * uy) / od >= R.guardDot and lands[i] + R.biteLate <= press - t + takes
+                                if not guarded then target = nil; break end
+                            end
+                        end
+                        if not target then move = "path" end
+                    end
+                end
+                if target then
+                    blowAt, blowOn, blowKind = press + hitAt, target, kind
+                    free = press + takes
+                    if opt.say then opt.say(string.format("%.2f press %s on z%d d=%.2f lands %.2f free %.2f%s", t, kind, target, d, blowAt, free, fair[target] and " (fair)" or "")) end
+                    strikeFrom = free + (kind == "floor" and c.floorDelay or kind == "shove" and c.shoveDelay or c.delay)
+                    if kind ~= "floor" then guardFrom, guardTill, gx, gy = press, free, ux, uy end
+                    fx, fy, going = ux, uy, false
+                    e, out.spent, out.swings = e - c.cost, out.spent + c.cost, out.swings + 1
+                    if not out.first then out.first = { kind = "strike", target = c.ref[target] } end
+                elseif move == "path" then
+                    if not out.first then out.first = { kind = "back" } end
+                elseif kite and path and pt < pathEnd and first then
+                    -- Nothing in reach yet: with two coming so close together that the second's bite would be on it
+                    -- before the first's blow is over and answered, it backs off now.
+                    local answered = firstIn + c.swing + shoveIn
+                    for i = 1, n do
+                        if i ~= first and not dead[i] and lands[i] < answered then move = "path"; break end
+                    end
+                    if move and not out.first then out.first = { kind = "back" } end
+                end
+                if not target and not move and meet and ((first and zm[first]) or stayer) then
+                    local m = (first and zm[first]) and first or stayer
+                    local reach = (zc[m] or zf[m]) and c.floorReach or c.range
+                    if sqrt((zx[m] - x) ^ 2 + (zy[m] - y) ^ 2) > reach then
+                        move, tx, ty, treach = "to", zx[m], zy[m], reach
+                        if not out.first then out.first = { kind = "meet", target = c.ref[m] } end
+                    end
+                end
+                if not target and not move then
+                    going = false
+                    if first then
+                        local fd = max(1e-6, sqrt((zx[first] - x) ^ 2 + (zy[first] - y) ^ 2))
+                        fx, fy = (zx[first] - x) / fd, (zy[first] - y) / fd
+                    end
+                    if not out.first then out.first = { kind = "wait", target = first and c.ref[first] or nil } end
+                end
+            end
+        elseif t < delay - 1e-9 then
+            -- (It stays where it is for now: a way out judged for later.)
+            if delay < t1 then t1 = delay; dt = t1 - t end
+        elseif path and pt < pathEnd then
+            move = "path"
+        elseif act and not actTill then
+            actTill = t + act.seconds
+            going = false
+        elseif not act or t >= actTill - 1e-9 then
+            break
+        end
+
+        -- The survivor goes.
+        if move == "path" then
+            local nx, ny = along(path, pt + dt, pk)
+            local ux, uy = nx - x, ny - y
+            local len = sqrt(ux * ux + uy * uy)
+            if len > 1e-6 then
+                if fight or not going then
+                    setOff(ux / len, uy / len, t)
+                    if t1 > goFrom then pt = pt + (t1 - max(t, goFrom)) end
+                else
+                    gvx, gvy = ux / len, uy / len
+                    pt = pt + dt
+                end
+                x, y, pk = along(path, pt, pk)
+                fx, fy = gvx, gvy
+            else
+                pt = pt + dt
+            end
+            e, out.spent = e - gaitCost * dt, out.spent + max(0, gaitCost * dt)
+            while bars and bars[bar] and bars[bar].t <= pt do
+                local holds = bars[bar].holds
+                for i = 1, n do
+                    if not dead[i] then
+                        -- (One a tall fence cuts off is out of the play, as a dead one is, but no kill.)
+                        if holds == huge then dead[i] = true else zw[i] = zw[i] + holds end
+                    end
+                end
+                bar = bar + 1
+            end
+        elseif move == "to" then
+            local ux, uy = tx - x, ty - y
+            local d = sqrt(ux * ux + uy * uy)
+            setOff(ux / d, uy / d, t)
+            if t1 > goFrom then
+                local len = min(c.walk * (t1 - max(t, goFrom)), max(0, d - treach * 0.9))
+                x, y = x + gvx * len, y + gvy * len
+                fx, fy = gvx, gvy
+            end
+        end
+
+        -- A blow lands: on what is still in reach, from where the survivor now stands.
+        if blowAt and blowAt <= t1 then
+            local i, kind = blowOn, blowKind
+            if not dead[i] then
+                local dx, dy = zx[i] - x, zy[i] - y
+                local d = sqrt(dx * dx + dy * dy)
+                if fair[i] or d <= (kind == "floor" and c.floorReach or c.range) + ((bite[i] or d <= lungeRange) and kind ~= "floor" and R.lungeBonus or 0) then
+                    if kind == "shove" then
+                        held[i] = blowAt + R.shoveStagger
+                        if d > 1e-6 then zx[i], zy[i] = zx[i] + dx / d * R.shovePush, zy[i] + dy / d * R.shovePush end
+                        drop[i] = drop[i] + c.knock
+                        if drop[i] >= 1 then drop[i], zw[i], zf[i], held[i] = 0, R.downFall + R.downLie + R.downGetUp, true, 0 end
+                    else
+                        local dmg = (kind == "floor" and c.floorBlow or c.perBlow) * Rules.enduranceDamage(e) * zt[i] * Rules.hitWeight(zk[i] + 1, R)
+                        zh[i], zk[i] = zh[i] - dmg, zk[i] + 1
+                        if zh[i] <= 1e-9 then
+                            dead[i] = true
+                            out.kills = out.kills + 1
+                        elseif zc[i] then
+                            held[i] = blowAt + R.crawlerHit
+                        elseif kind ~= "floor" then
+                            held[i] = blowAt + R.hitReaction
+                            -- (Knock-downs come as often as the chance says: every so many blows, not by dice.)
+                            drop[i] = drop[i] + c.knock
+                            if drop[i] >= 1 then drop[i], zw[i], zf[i], held[i] = drop[i] - 1, R.downFall + R.downLie + R.downGetUp, true, 0 end
+                        end
+                    end
+                    zs[i] = false
+                    if bite[i] and (fair[i] or blowAt <= bite[i] - R.timing) then bite[i], fair[i] = nil, nil end
+                end
+            end
+            if opt.say then opt.say(string.format("%.2f blow %s on z%d: health %.2f held %.2f dead=%s", blowAt, kind, i, zh[i], held[i], tostring(dead[i]))) end
+            blowAt = nil
+        end
+
+        -- The zombies come.
+        local running = move == "path" and going and t1 > goFrom and (opt.gait == "run" or opt.gait == "sprint")
+        for i = 1, n do
+            if not dead[i] and not zs[i] then
+                local dx, dy = x - zx[i], y - zy[i]
+                local d = sqrt(dx * dx + dy * dy)
+                if zw[i] > 0 then
+                    zw[i] = zw[i] - dt
+                    if zw[i] <= 0 then zf[i] = false end
+                elseif bite[i] then
+                    if bite[i] <= t1 then
+                        local at = bite[i]
+                        local guarded = guardFrom <= at and guardTill >= at + R.biteLate and (-dx * gx - dy * gy) / max(d, 1e-6) >= R.guardDot
+                        if fair[i] and blowAt and blowOn == i then
+                            -- (Its answer is on its way: the blow that lands settles it.)
+                        elseif d > (zc[i] and R.crawlerLandReach or R.landReach) or guarded then
+                            bite[i], fair[i] = nil, nil
+                            held[i] = at + (zc[i] and R.crawlerAgain - R.crawlerReact or R.biteFailDone - R.biteLand)
+                        elseif held[i] > at then
+                            -- (A blow landed on it first, too late to stop the bite by the engine's rule, but one on one.)
+                            bite[i] = nil
+                            if not fair[i] then out.bites, out.at = 1, at end
+                            fair[i] = nil
+                        else
+                            bite[i] = nil
+                            out.bites, out.at = 1, at
+                            if opt.say then opt.say(string.format("%.2f BITE by z%d d=%.2f free %.2f guard %.2f..%.2f fair=%s blowOn=%s", at, i, d, free, guardFrom, guardTill, tostring(fair[i]), tostring(blowAt and blowOn))) end
+                        end
+                    end
+                elseif held[i] > t then
+                    -- it reels
+                else
+                    local reach = zc[i] and R.crawlerReach or R.biteReach
+                    local v = zv[i]
+                    if d <= lungeRange and zl[i] > v then v = zl[i] end
+                    local len = min(v * dt, d - bodyGap)
+                    if len > 0 then
+                        zx[i], zy[i] = zx[i] + dx / d * len, zy[i] + dy / d * len
+                    end
+                    -- On the run the survivor bumps one on its feet this near, and may fall (Rules.bumpFall: at the worst it
+                    -- does; sprinting it always does): a way that leads into one is no way.
+                    if running and not zc[i] and d - max(len, 0) <= R.bumpReach and R.bumpFall > 0 then
+                        out.bites, out.at, out.bumped = 1, t1, true
+                    end
+                    if d - max(len, 0) <= reach then
+                        local comes = t + max(0, d - reach) / v
+                        bite[i] = comes + (zc[i] and crawlLead or biteLead)
+                        -- One on one, the survivor free as it comes, close combat has it: its blow lands before the bite
+                        -- (Brain plays that exchange move by move under the worst, and the arena's worst world has never
+                        -- shown it lost). What can go wrong at this grain is another whose bite could land before that
+                        -- exchange is over.
+                        local mine = fight and ((not blowAt and free <= comes + 1e-9) or blowOn == i and blowAt ~= nil)
+                        if mine then
+                            local over = comes - t + c.swing + shoveIn
+                            for j = 1, n do
+                                if j ~= i and not dead[j] and not zs[j] and lands[j] < over then mine = false; break end
+                            end
+                        end
+                        fair[i] = mine
+                        if opt.say then opt.say(string.format("%.2f z%d starts a bite at %.2f, lands %.2f fair=%s", t, i, comes, bite[i], tostring(fair[i]))) end
+                    end
+                end
+            elseif zs[i] and not dead[i] then
+                local dx, dy = x - zx[i], y - zy[i]
+                if dx * dx + dy * dy <= lungeRange * lungeRange then zs[i] = false end
+            end
+        end
+        t = t1
+        if out.bites > 0 then break end
+    end
+
+    -- Where the play leaves it: how soon anything could touch the survivor if it stayed.
+    -- And, going on as it went, when the first that is faster would have caught it up (`caught`, from the play's start):
+    -- a way that only puts off being caught is no way out. A sprint lasts while there is endurance for it.
+    local slack, left, caught = huge, 0, huge
+    local pace = (not fight and path) and (opt.speed or 0) or 0
+    local sprintEnds = (gaitCost > 0 and opt.gait == "sprint") and t + max(0, e - (opt.sprintLeast or 0)) / gaitCost or huge
+    for i = 1, n do
+        if not dead[i] then
+            left = left + 1
+            if not zs[i] then
+                local d = sqrt((zx[i] - x) ^ 2 + (zy[i] - y) ^ 2)
+                local out_ = zw[i] + max(0, held[i] - t)
+                local s = out_ + max(0, d - Model.REACH) / zv[i]
+                if s < slack then slack = s end
+                if pace > 0 then
+                    local at
+                    if zv[i] > pace then
+                        at = t + out_ + max(0, d - Model.REACH) / (zv[i] - pace)
+                    elseif sprintEnds < huge and zv[i] > (opt.then_ or 0) then
+                        -- (Its sprint over, it goes on at the pace it has left, the gap what the sprint made it.)
+                        local gap = d + (pace - zv[i]) * max(0, sprintEnds - t - out_)
+                        at = sprintEnds + max(0, gap - Model.REACH) / (zv[i] - (opt.then_ or 0))
+                    end
+                    if at and at < caught then caught = at end
+                end
+            end
+        end
+    end
+    out.time, out.endurance, out.left, out.x, out.y, out.caught, out.close = t, e, left, x, y, caught, close
+    if act and out.bites == 0 then
+        out.away = act.away or false
+        if act.away then slack = huge end
+        if act.landing then slack = act.landing - t end
+    end
+    out.slack = slack
+    return out
+end
+
+return Rollout

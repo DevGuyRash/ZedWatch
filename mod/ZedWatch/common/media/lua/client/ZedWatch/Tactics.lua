@@ -1,5 +1,7 @@
--- ZedWatch tactics: what to do once in control.
---   evade    pursuers exist: pick the best escape destination and the slowest safe gait
+-- ZedWatch tactics: carrying out the plan once in control. What to do is the planner's (Planner.decide: every option
+-- played forward, Tactics.choose); how it is done in the game is here.
+--   fight    the plan is a fight: close combat (Fight.step)
+--   evade    the plan is a way out: along it at its gait
 --   hide     zombies nearby have not noticed us but could see us: slip out of their sight
 --   lurk     zombies nearby cannot see us: stay still and low
 --   standby  nothing around: hold position; tidy the inventory if over-encumbered
@@ -16,6 +18,8 @@ local Planner = require "ZedWatch/Planner"
 local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
 local Fight = require "ZedWatch/Fight"
+local Combat = require "ZedWatch/Combat"
+local Climb = require "ZedWatch/Climb"
 
 local Tactics = {}
 
@@ -49,19 +53,51 @@ local function avoidList(ctl, t)
     return keep
 end
 
-function Tactics.plan(ctl, player, snap, s, t, wantHide)
-    -- Getting out past a horde or a closing ring is judged at a jog: the route gait rises to
-    -- what the chosen way out needs.
-    local speed = Planner.judgeSpeed(snap.me, s, ctl.model, ctl.gait)
-    local t0 = getTimestampMs()
-    local best, list = Planner.plan({
-        me = snap.me, summary = s, world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
-        current = ctl.goal, mySpeed = speed, wantHide = wantHide,
-        avoid = avoidList(ctl, t),
-    })
+-- The plan (Planner.decide): the moment as close combat sees it (Fight.view), the ground, and what the game offers
+-- here (Tactics.offers), every option played forward. A whole plan in one frame is a hitch the player sees, so with a plan
+-- in hand the next is made in slices, one a frame (the planner pauses between its stages; Tactics.planStep takes it
+-- up again), and takes over when it is done; the first, and one asked for `now`, is made at once.
+-- Returns the choice, or nil while it is being made.
+function Tactics.choose(ctl, player, snap, s, t, now)
+    if ctl.planning and not now then return Tactics.planStep(ctl) end
+    Combat.toughness = Sense.lore().toughness
+    local sliced = not now and ctl.plan ~= nil and coroutine ~= nil
+    local ctx = {
+        view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
+        current = ctl.plan, avoid = avoidList(ctl, t), extras = Tactics.offers(ctl, player, snap, s, t),
+        interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
+        sprint = ctl.opts.allowSprint ~= false, sprintLeast = ctl.opts.minSprintEndurance,
+        pause = sliced and coroutine.yield or nil,
+    }
     ctl.lastPlanT = t
-    if best then best.why = string.format("%s, %d ms", best.why, getTimestampMs() - t0) end
-    return best, list
+    if not sliced then
+        local t0 = getTimestampMs()
+        local choice, options = Planner.decide(ctx)
+        choice.why = string.format("%s, %d options, %d ms", choice.why, #options, getTimestampMs() - t0)
+        return choice
+    end
+    ctl.planning = { co = coroutine.create(function() return Planner.decide(ctx) end), ms = 0, most = 0, slices = 0 }
+    return Tactics.planStep(ctl)
+end
+
+-- One more slice of the plan being made. Returns the choice once it is done.
+function Tactics.planStep(ctl)
+    local p = ctl.planning
+    if not p then return nil end
+    local t0 = getTimestampMs()
+    local ok, choice, options = coroutine.resume(p.co)
+    local ms = getTimestampMs() - t0
+    p.ms, p.slices = p.ms + ms, p.slices + 1
+    if ms > p.most then p.most = ms end
+    if not ok then
+        ctl.planning = nil
+        log("error in the plan:", tostring(choice))
+        return nil
+    end
+    if coroutine.status(p.co) ~= "dead" then return nil end
+    ctl.planning = nil
+    choice.why = string.format("%s, %d options, %d ms in %d slices (most %d)", choice.why, #options, p.ms, p.slices, p.most)
+    return choice
 end
 
 local function go(ctl, player, goal, t)
@@ -91,7 +127,7 @@ local function needsReplan(ctl, t)
         ctl.badGoals = ctl.badGoals or {}
         table.insert(ctl.badGoals, { x = ctl.goal.x, y = ctl.goal.y, until_ = t + Tactics.BAD_GOAL_SECONDS, failed = true })
     end
-    return not ctl.goal or status ~= "working" or t - (ctl.lastPlanT or -1e9) >= Tactics.PLAN_INTERVAL
+    return t - (ctl.lastPlanT or -1e9) >= Tactics.PLAN_INTERVAL or (status == "failed" and ctl.goal ~= nil)
 end
 
 -- Window escape -----------------------------------------------------------------------------
@@ -151,36 +187,32 @@ local function windowSteps(player, window, budget, emergencyOk)
     return steps, time
 end
 
--- Choose a window whose far side is safer than anything reachable on foot.
-function Tactics.windowEscape(ctl, player, snap, s, t)
+-- The windows here as options for the planner: gone to, worked at standing still for as long as their steps take, and
+-- on the far side then whatever could be there by then.
+local function windowOffers(ctl, player, snap, s, t, out)
     local me = snap.me
-    -- Window work takes seconds of standing still: never with a zombie already at hand.
-    if s.nearest < 2.5 then return false end
     local mySpeed = ctl.model:playerSpeed("run")
-    local best, bestScore
     for _, e in ipairs(Tactics.entries(ctl, player, t)) do
         if e.kind == "window" and (ctl.badWindows[e.obj] or -1) < t then
             local nearX, nearY, farX, farY = e.outX, e.outY, e.x, e.y
             if me.indoors then nearX, nearY, farX, farY = e.x, e.y, e.outX, e.outY end
             local walk = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed
-            local budget = arrival(s, nearX, nearY) - walk - 0.8
-            local steps, time = windowSteps(player, e.obj, budget, ctl.opts.glassEmergency and s.level >= Threat.CRITICAL)
-            if steps and walk < 8 and budget >= time then
-                local farArrival = arrival(s, farX, farY)
-                local score = farArrival - (walk + time) - walk * 0.3
-                if score > 1.5 and (not bestScore or score > bestScore) then
-                    best, bestScore = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } }, score
-                end
+            local steps, time = windowSteps(player, e.obj, arrival(s, nearX, nearY) - walk, ctl.opts.glassEmergency)
+            if steps then
+                out[#out + 1] = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
+                    window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
+                    act = { seconds = time, landing = arrival(s, farX, farY) } }
             end
         end
     end
-    if not best then return false end
-    ctl.window = { plan = best, stage = "approach", started = t, wasIndoors = me.indoors }
+end
+
+local function takeWindow(ctl, player, snap, x, t)
+    ctl.window = { plan = x.window, stage = "approach", started = t, wasIndoors = snap.me.indoors }
     ctl.tactic = "window"
-    Motor.goTo(ctl.motor, player, best.near.x, best.near.y, me.z, t)
+    Motor.goTo(ctl.motor, player, x.x, x.y, snap.me.z, t)
     ctl.moving = true
-    log("window escape:", table.concat(best.steps, ","), string.format("margin %.1fs", bestScore))
-    return true
+    log("window escape:", table.concat(x.window.steps, ","))
 end
 
 local function queueWindowSteps(ctl, player, plan)
@@ -253,8 +285,6 @@ end
 
 Tactics.CLIMB_INTERVAL = 2.0
 
-local Climb = require "ZedWatch/Climb"
-
 function Tactics.climbs(ctl, player, t)
     if t - (ctl.climbsT or -1e9) >= Tactics.CLIMB_INTERVAL then
         ctl.climbOptions = Sense.climbs(player, 10)
@@ -276,45 +306,37 @@ local function arrivalOnFloor(snap, model, x, y, z)
     return best
 end
 
--- Climb a sheet rope or ladder out of reach (zombies never climb either), or down one away
--- from pursuers on our floor. Returns true when a climb was started.
-function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
-    if s.nearest < 1.5 then return false end
-    local me = snap.me
+-- The ropes and ladders here as options for the planner (zombies climb neither): gone to; going up, out of reach once
+-- the first moments at the foot are over; going down, away from this floor once past the sill; and at the far end
+-- then whatever could be there by then. Each with its chance to end in a fall (a ladder has none).
+local function climbOffers(ctl, player, snap, s, t, out)
     local climber = Sense.climber(player)
-    local runSpeed = ctl.model:playerSpeed("run")
-    local best, bestMargin, bestWhy
     for _, opt in ipairs(Tactics.climbs(ctl, player, t)) do
         local key = opt.x .. "," .. opt.y .. "," .. opt.z
         -- Never climb back down out of a refuge while nothing is up here with us.
-        local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and s.nearest > 6
+        local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and #s.engaged == 0
         if (ctl.badClimbs[key] or -1) < t and not leavesRefuge then
-            local walk = Planner.dist(me.x, me.y, opt.x, opt.y) / runSpeed
-            -- A route the path finder must plan queues behind every zombie's own path
-            -- requests; a clear straight line is steered at once.
-            if not Motor.lineClear(me.x, me.y, opt.x, opt.y, me.z) then walk = walk + 0.8 end
+            local up = not opt.down
+            local seconds = Climb.seconds(climber, opt.floors or 1, up)
+            if opt.window then opt.exposed = Rules.facts.windows.climb + Tactics.STEP_GAP end
+            local exposed = up and Climb.exposedSeconds(climber) or (opt.exposed or 0)
             -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
             local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
-            if opt.window then opt.exposed = Rules.facts.windows.climb + Tactics.STEP_GAP end
-            local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
-            if ok and walk < 6 and (not bestMargin or margin > bestMargin) then
-                best, bestMargin, bestWhy = opt, margin, why
-            elseif ctl.opts.debug and t - (ctl.climbDebugT or -1e9) > 2 then
-                ctl.climbDebugT = t
-                log(string.format("climb rejected: %s %s at %.1f,%.1f: %s (margin %.1fs, walk %.1fs)", opt.kind,
-                    opt.down and "down" or "up", opt.x, opt.y, ok and "too far" or why, margin, walk))
-            end
+            out[#out + 1] = { name = string.format("%s %s, %d floor(s)", opt.kind, up and "up" or "down", opt.floors or 1), kind = "climb",
+                x = opt.x, y = opt.y, z = opt.z, climb = opt, key = key,
+                fall = opt.kind == "ladder" and 0 or Climb.fallRisk(climber, opt.floors or 1, up),
+                act = { seconds = exposed, away = true, landing = landing < 1e9 and landing - (seconds - exposed) or nil } }
         end
     end
-    if not best then return false end
-    ctl.climb = { opt = best, stage = "approach", started = t, z = me.z, key = best.x .. "," .. best.y .. "," .. best.z }
+end
+
+local function takeClimb(ctl, player, snap, x, t)
+    ctl.climb = { opt = x.climb, stage = "approach", started = t, z = snap.me.z, key = x.key }
     ctl.tactic = "climb"
     ctl.gait = "run"
-    Motor.goTo(ctl.motor, player, best.x, best.y, best.z, t, 0.35)
+    Motor.goTo(ctl.motor, player, x.x, x.y, x.z, t, 0.35)
     ctl.moving = true
-    log(string.format("%s %s escape: %s (margin %.1fs, %d floor(s))", best.kind, best.down and "down" or "up",
-        bestWhy, bestMargin, best.floors))
-    return true
+    log(x.name, "escape")
 end
 
 local function giveUpClimb(ctl, t, why)
@@ -482,9 +504,10 @@ function Tactics.tieStep(ctl, player, snap, s, t)
     end
     local w = tie.entry.obj
     if w.haveSheetRope and w:haveSheetRope() then
+        -- (Tied: the rope is there for the next plan to take.)
         ctl.tie = nil
-        ctl.climbsT = -1e9
-        return Tactics.climbEscape(ctl, player, snap, s, t, true)
+        ctl.climbsT, ctl.lastPlanT = -1e9, -1e9
+        return false
     end
     if Motor.actionBusy(ctl.motor, player) then return true end
     if Planner.dist(me.x, me.y, tie.entry.x, tie.entry.y) < 1.0 and not tie.queued then
@@ -554,26 +577,30 @@ local function doorWork(ctl, player, snap, s, t)
     return work
 end
 
--- Sheltering makes sense unless an open door will let a pursuer in before we can shut it.
--- Hiding behind doors works against a few pursuers that lose interest; a growing crowd
--- thumps its way in and pins the survivor inside. Against more than this many, leave
--- while an escape route nobody can cut off exists (checked every two seconds).
-Tactics.SHELTER_MAX = 6
+-- Our own building, nobody in it yet, as an option for the planner: the door that pursuers reach first is gone to
+-- and shut (with every door shut, staying is the option), and behind shut doors the survivor is out of their reach.
+-- How long a door holds against how many is not in the model yet (docs/direction.md): once one is in, this is no
+-- option any more.
+local function shelterOffers(ctl, player, snap, s, t, out)
+    local me = snap.me
+    if not me.building or breached(s) then return end
+    local work = doorWork(ctl, player, snap, s, t)
+    local door = work[1]
+    if not door then
+        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z, act = { seconds = 0, away = true } }
+    else
+        out[#out + 1] = { name = "shut the door", kind = "shelter", x = door.entry.x, y = door.entry.y, z = me.z,
+            act = { seconds = Tactics.STEP_GAP, away = #work == 1 } }
+    end
+end
 
-function Tactics.shelterViable(ctl, player, snap, s, t)
-    if not snap.me.building or breached(s) then return false end
-    if #s.engaged > Tactics.SHELTER_MAX then
-        if t - (ctl.shelterCheckT or -1e9) > 2 then
-            ctl.shelterCheckT = t
-            local best = Tactics.plan(ctl, player, snap, s, t, false)
-            ctl.shelterLeave = best ~= nil and best.terms.intercept < 0.3
-        end
-        if ctl.shelterLeave then return false end
-    end
-    for _, w in ipairs(doorWork(ctl, player, snap, s, t)) do
-        if w.open and not w.reachable and w.theirs < 10 then return false end
-    end
-    return true
+-- What the game offers here, as options for the planner (Planner.decide's extras).
+function Tactics.offers(ctl, player, snap, s, t)
+    local out = {}
+    if ctl.opts.climb then climbOffers(ctl, player, snap, s, t, out) end
+    if ctl.opts.windows then windowOffers(ctl, player, snap, s, t, out) end
+    if ctl.opts.closeDoors then shelterOffers(ctl, player, snap, s, t, out) end
+    return out
 end
 
 -- The interior square farthest from pursuers that none of them can see.
@@ -928,78 +955,79 @@ function Tactics.decide(ctl, player, snap, s, t)
         if Tactics.organize(ctl, player, t, budget) then return end
         if Fight.arm(ctl, player, s, t) then return end
     end
-    -- Fight when the fight can be won, or when there is no way out.
-    -- Sheltering behind closed doors beats fighting in the open; once a zombie is inside or
-    -- at the window, it is fought where it comes in.
-    -- A climb out of reach beats any fight against a crowd. Zombies close by that have not
-    -- noticed us yet will in a moment, so they count toward the crowd.
-    local crowd = #s.engaged
-    if crowd > 0 then
-        for _, z in ipairs(s.idle) do
-            if not z.down and z.dist < 8 then crowd = crowd + 1 end
+    -- One plan for the moment (Planner.decide): fight, leave along a way at a gait, or take what the game offers here.
+    -- Anew every PLAN_INTERVAL and whenever the way under way has failed, never in the middle of a strike.
+    local level = ctl.opts.combatLevel or Combat.WINNABLE
+    local threatened = s.level >= Threat.THREAT or Fight.downedNear(s)
+    -- (With the area to be cleared, or a zombie as good as on it, one that has not noticed is a matter for the plan too.)
+    local planned = threatened or (s.level == Threat.AWARE and level >= Combat.WINNABLE
+        and (level >= Combat.CLEAR or s.nearest <= Rules.engine.lungeRange + 1) and (snap.me.endurance or 1) >= Combat.REST_ENDURANCE)
+    if planned then
+        if not ctl.plan or ctl.planning or needsReplan(ctl, t) then
+            local choice = Tactics.choose(ctl, player, snap, s, t)
+            if choice then
+                ctl.plan = choice
+                if ctl.opts.debug then log("plan:", choice.kind, choice.why) end
+            end
         end
+    else
+        ctl.plan, ctl.planning = nil, nil
     end
-    -- Without a weapon, a fight is slow and risky even against one: a safe climb wins.
-    local unarmed = Sense.weaponProfile(player, player:getPrimaryHandItem()).unarmed
-    local worthIt = crowd >= 3 or (unarmed and crowd >= 1 and s.level >= Threat.DANGER)
-    if s.level >= Threat.THREAT and worthIt and ctl.opts.climb
-        and (Tactics.climbEscape(ctl, player, snap, s, t, false) or Tactics.tieRope(ctl, player, snap, s, t)) then
-        return
-    end
-    if s.level >= Threat.THREAT or Fight.downedNear(s) then
-        local cornered = (s.coverage or 0) > 0.75 or (ctl.trappedT or -1e9) > t - 2
-        local sheltered = Tactics.shelterViable(ctl, player, snap, s, t)
-        if (not sheltered or s.nearest < 2.5) and Fight.step(ctl, player, snap, s, t, cornered) then return end
-    end
-
-    if s.level >= Threat.THREAT and Tactics.shelterViable(ctl, player, snap, s, t) then
-        Tactics.shelter(ctl, player, snap, s, t)
-    elseif s.level >= Threat.THREAT and s.nearest > 1.5 and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t)
-        and Tactics.unstick(ctl, player, snap, s, t) then
-        ctl.tactic = "evade"
-        -- The goal that got us stuck is not worth chasing again for a while.
-        if ctl.stuckGoal then
-            table.insert(ctl.badGoals, { x = ctl.stuckGoal.x, y = ctl.stuckGoal.y, until_ = t + Tactics.BAD_GOAL_SECONDS })
+    local plan = ctl.plan
+    if plan then
+        ctl.planWhy = plan.why
+        if plan.kind == "extra" then
+            local x = plan.extra
+            -- (A climb and a window are carried out by their own steps, and what comes after them is planned afresh; behind
+            -- shut doors the plan stands until the next.)
+            if x.kind == "shelter" then Tactics.shelter(ctl, player, snap, s, t); return end
+            ctl.plan = nil
+            if x.kind == "climb" then takeClimb(ctl, player, snap, x, t); return end
+            if x.kind == "window" then takeWindow(ctl, player, snap, x, t); return end
         end
-    elseif s.level >= Threat.THREAT then
+        -- With nothing safe, on an upper floor: our own rope out of a window.
+        if not plan.safe and ctl.opts.climb and Tactics.tieRope(ctl, player, snap, s, t) then return end
+        -- The way out: the plan's own, or the best there is while a fight is on (close combat weighs its moves against it).
+        local route = plan.kind == "go" and plan or plan.route
+        ctl.routeGoal, ctl.routeGoalT, ctl.routeGait = route, t, route and route.gait or nil
+        if Fight.step(ctl, player, snap, s, t) then return end
+        if plan.kind == "hold" then
+            ctl.tactic = "lurk"
+            stopMoving(ctl, player)
+            ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
+            Fight.rest(ctl, player, snap, s, t)
+            return
+        end
+        if not route then return end
         ctl.secure, ctl.hideGoal = nil, nil
         ctl.tactic = "evade"
-        local wantSneak = ctl.opts.allowSneak and not s.seen and s.sinceSeen > 3 and s.nearestEngaged > 12
-        ctl.gait, ctl.gaitReason = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)
+        if s.nearest > 1.5 and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t) and Tactics.unstick(ctl, player, snap, s, t) then
+            -- The goal that got us stuck is not worth chasing again for a while.
+            if ctl.stuckGoal then
+                table.insert(ctl.badGoals, { x = ctl.stuckGoal.x, y = ctl.stuckGoal.y, until_ = t + Tactics.BAD_GOAL_SECONDS })
+            end
+            return
+        end
+        -- (With a zombie at hand it does not sprint on; nor into a wall's climb, which is refused sprinting.)
+        ctl.gait, ctl.gaitReason = Gait.clear(route.gait, s.all), plan.why
+        if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
         if ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
         -- A zombie at arm's length gets shoved; a lone leader gets hit (kiting).
         if Fight.opportunity(ctl, player, snap, s, t) then return end
-        if needsReplan(ctl, t) then
-            local best = Tactics.plan(ctl, player, snap, s, t, false)
-            if best then
-                local trapped = best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75 or best.trapped
-                if trapped then ctl.trappedT = t end
-                -- A rope or ladder out of reach ends the chase outright: take it whenever a
-                -- crowd is after us or the ground routes are contested.
-                if (trapped or #s.engaged >= 3) and ctl.opts.climb and Tactics.climbEscape(ctl, player, snap, s, t, trapped) then return end
-                if (trapped or #s.engaged >= 3) and ctl.opts.climb and Tactics.tieRope(ctl, player, snap, s, t) then return end
-                if trapped and ctl.opts.windows and Tactics.windowEscape(ctl, player, snap, s, t) then return end
-                go(ctl, player, best, t)
-            end
+        if not ctl.goal or ctl.motor.status ~= "working" or Planner.dist(ctl.goal.x, ctl.goal.y, route.x, route.y) > 0.5 then
+            go(ctl, player, { x = route.x, y = route.y, z = route.z or snap.me.z, way = route.way, why = plan.why }, t)
         end
-        if ctl.goal then
-            local canSprint = snap.me.canSprint ~= false
-            local routeGait, why = Gait.forRoute(s, snap.me, ctl.goal, ctl.model, ctl.opts, canSprint, snap.me.canRun ~= false)
-            if Model.GAIT_RANK[routeGait] > Model.GAIT_RANK[ctl.gait] then
-                ctl.gait, ctl.gaitReason = routeGait, why
-                ctl.gaitState.gait, ctl.gaitState.lowerSince = routeGait, nil
-            end
-        end
-        ctl.gait = Gait.clear(ctl.gait, s.all)
-        -- A wall climb is pending and climbing is refused while sprinting.
-        if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
-    elseif s.level == Threat.AWARE and Fight.hunt(ctl, player, snap, s, t) then
-        -- hunting a lone zombie (clear-the-area setting)
     elseif s.level == Threat.AWARE and exposedTo(s, snap) then
         ctl.tactic = "hide"
         ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
         if needsReplan(ctl, t) then
-            local best = Tactics.plan(ctl, player, snap, s, t, true)
+            ctl.lastPlanT = t
+            local watchers = {}
+            for _, z in ipairs(s.idle) do
+                if not z.down and #watchers < 12 then watchers[#watchers + 1] = z end
+            end
+            local best = Planner.hide({ view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb),
+                pois = Tactics.entries(ctl, player, t), watchers = watchers, gait = ctl.gait })
             if best then go(ctl, player, best, t) end
         end
     elseif s.level == Threat.AWARE then

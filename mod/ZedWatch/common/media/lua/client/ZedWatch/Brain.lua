@@ -65,7 +65,6 @@ Brain.REFLEX_INSIDE = 0.05     -- this little beyond a blow's least reach still 
 Brain.REFLEX_SHOVE = 0.6        -- armed, the reflex shoves rather than swings (another near) only this close
 Brain.REFLEX_CRAWLERS = true    -- the reflex strikes a crawler in reach of a floor blow too (judged in the arena)
 Brain.MEASURED_LUNGE = 0.3      -- a lunging zombie measured closing faster than this is timed by that speed
-Brain.EXIT_THINKS, Brain.ENTER_THINKS = 3, 2
 
 local dist = Sim.dist
 
@@ -188,20 +187,7 @@ function Brain.state(me, entries, prof, opts)
     -- The weapon's strikes timed for this character under R (Rules.timing): from its type's
     -- animations and the character's combat speed, or scaled to the swing time learned in game.
     local c = opts.character
-    local cw = {}
-    for k, v in pairs(c or {}) do cw[k] = v end
-    cw.weaponType, cw.unarmed = prof.weaponType or cw.weaponType, prof.unarmed
-    if prof.baseSpeed then cw.baseSpeed = prof.baseSpeed end
-    if prof.axe ~= nil then cw.axe = prof.axe end
-    if prof.twoHanded ~= nil then cw.twoHanded = prof.twoHanded end
-    local tm = Rules.timing(cw, R)
-    local k = 1
-    if prof.swing and not prof.unarmed and not c then k = prof.swing / tm.swing end
-    local timed = {
-        swing = tm.swing * k, hitAt = tm.hitAt * k, hitEarly = tm.hitEarly * k,
-        floorSwing = tm.floorSwing * k, floorHitAt = tm.floorHitAt * k, floorHitEarly = tm.floorHitEarly * k, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
-        delay = tm.delay, floorDelay = tm.floorDelay, shoveDelay = tm.shoveDelay,
-    }
+    local timed, cw = Rules.timed(prof, c, R)
     local H = opts.horizon or Brain.horizon(timed, R)
     local refs = {}
     for _, z in ipairs(entries) do
@@ -882,34 +868,36 @@ local function nearby(s, near)
     return out
 end
 
--- A positioning decision (Combat.position) as an action.
-function Brain.positionAction(d, v)
-    local me = v.me
-    if d.kind == "advance" then
-        return { kind = "move", x = d.to.x, y = d.to.y, speed = v.walk or Model.playerPrior.walk, entry = d.target, trigger = true }
-    elseif d.kind == "approach" then
-        return { kind = "engage", entry = d.target, speed = v.walk or Model.playerPrior.walk }
-    elseif d.kind == "wait" then
-        return { kind = "ambush", entry = d.target, dur = 0.6 }
-    elseif d.kind == "retreat" then
+-- Where to be while they come (the planner's choice: Rollout's first move) as an action.
+function Brain.positionAction(p, v)
+    local first = p.first or {}
+    local e = first.target
+    local walk = v.walk or Model.playerPrior.walk
+    if first.kind == "meet" and e then
+        -- One that comes is met on the way, the blow pressed the moment it is in reach; one that does not is walked up to.
+        if Combat.staying(e) or e.down or e.crawling then return { kind = "engage", entry = e, speed = walk } end
+        return { kind = "move", x = e.x, y = e.y, speed = walk, entry = e, trigger = true }
+    elseif first.kind == "back" and p.back then
         local fast = false
         for _, o in ipairs(v.summary.all) do
-            if not o.down and ((o.class == Model.FAST and o.dist < 5) or (o.class == Model.SPRINTER and o.dist < 12)) then fast = true end
+            if not o.down and (o.speed or 0) > walk then fast = true end
         end
-        return { kind = "move", x = d.to.x, y = d.to.y, speed = fast and (v.run or Model.playerPrior.run) or (v.walk or Model.playerPrior.walk), dur = 0.8, retreat = true }
+        return { kind = "move", x = p.back.x, y = p.back.y, speed = fast and (v.run or Model.playerPrior.run) or walk, dur = 0.8, retreat = true }
+    elseif e then
+        return { kind = "ambush", entry = e, dur = 0.6 }
     end
     return { kind = "wait", dur = 0.2 }
 end
 
--- One think step of a fight. Returns { own (the fight owns the turn), action, why,
--- fightWhy (why we fight), mode, over (a fight just ended) }.
+-- One think step of a fight. `v.plan` is the planner's choice (Planner.decide): the fight is its to start and to
+-- end. Returns { own (the fight owns the turn), action, why, fightWhy (why we fight), mode, over (a fight just ended) }.
 function Brain.fightStep(v, memory)
-    local ok, why = Combat.viable(v.summary, v.me, v.prof, v.level or Combat.WINNABLE, v.cornered, v.learned, v.walk)
-    ok, why = Brain.verdict(memory, ok, why, v.fighting)
-    if not ok then memory.position = nil; return { own = false, why = why, over = v.fighting } end
-    -- Cornered by a crowd the fight cannot win: strike or step when that beats running, and
-    -- otherwise leave moving to the escape planner and its gait.
-    if why == "cornered" then
+    local p = v.plan
+    if not p or p.kind ~= "fight" then return { own = false, why = p and p.why or "no plan", over = v.fighting } end
+    local why = p.why
+    -- With nothing safe the fight is one at arm's length: strike or step when that beats running, and
+    -- otherwise leave moving to the way out and its gait.
+    if not p.safe then
         if not v.free then return { own = v.fighting, why = why, fightWhy = why } end
         if not Brain.closeQuarters(v.summary.all) then return { own = false, why = why } end
         local a, sw, st, out = Brain.close(v, "survive", v.routeGoal)
@@ -918,17 +906,11 @@ function Brain.fightStep(v, memory)
     end
     if not v.free then return { own = true, why = why, fightWhy = why } end
     if Brain.closeQuarters(v.summary.all, true) then
-        memory.position = nil
         local a, sw, st, out = Brain.close(v, "fight")
         return { own = true, action = a, why = sw, fightWhy = why, mode = "fight", state = st, out = out }
     end
     -- Farther out: where to be while they come.
-    local level = v.level or Combat.WINNABLE
-    local d = Combat.position(v.me, nearby(v.summary, v.near), v.prof, {
-        fight = level >= Combat.WINNABLE, learned = v.learned, walk = v.walk, last = memory.position,
-    })
-    memory.position = d
-    return { own = true, action = Brain.positionAction(d, v), why = d.kind .. ": " .. d.why, fightWhy = why, mode = "position" }
+    return { own = true, action = Brain.positionAction(p, v), why = (p.first and p.first.kind or "wait") .. ": " .. why, fightWhy = why, mode = "position" }
 end
 
 -- One think step while escaping: an action when a strike, shove or step at close quarters
@@ -938,29 +920,6 @@ function Brain.escapeStep(v)
     local a, why, st, out = Brain.close(v, "escape", v.routeGoal, Brain.escapeAllow(v.level or Combat.WINNABLE))
     if a.route then return nil, why, st, out end
     return a, why, st, out
-end
-
--- Hysteresis between fighting and leaving: the verdict wavers as zombies move, and flapping
--- between the two is worse than either. Leaving takes EXIT_THINKS verdicts in a row and
--- starting a fight ENTER_THINKS (close combat is simulated either way); several sprinters
--- mean leave now. `memory` keeps the counts. Returns the settled verdict.
-function Brain.verdict(memory, ok, why, fighting)
-    if fighting then
-        memory.wantIn = 0
-        if ok then
-            memory.notViable = 0
-        elseif why ~= "several sprinters" and (memory.notViable or 0) < Brain.EXIT_THINKS - 1 then
-            memory.notViable = (memory.notViable or 0) + 1
-            ok = true
-        end
-    elseif ok and why ~= "cornered" and why ~= "finish the downed" then
-        memory.notViable = 0
-        memory.wantIn = (memory.wantIn or 0) + 1
-        if memory.wantIn < Brain.ENTER_THINKS then ok, why = false, "settling" end
-    else
-        memory.wantIn = 0
-    end
-    return ok, why
 end
 
 return Brain

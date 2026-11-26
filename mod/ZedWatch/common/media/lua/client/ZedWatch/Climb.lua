@@ -67,23 +67,4 @@ function Climb.exposedSeconds(c)
     return Climb.seconds(c, Climb.BITE_HEIGHT, true)
 end
 
--- Is this climb a safe escape? `walk` = seconds to the foot of the climb, `arrive` = when
--- the first zombie reaches it, `landing` = when the first zombie reaches the far end
--- (1e9 when none can). Returns ok, margin, why.
-function Climb.judge(c, opt, walk, arrive, landing, emergency)
-    local up = not opt.down
-    local risk = opt.kind == "ladder" and 0 or Climb.fallRisk(c, opt.floors or 1, up)
-    if risk > (emergency and 0.35 or 0.1) then return false, 0, string.format("%.0f%% chance to fall", risk * 100) end
-    local climb = Climb.seconds(c, opt.floors or 1, up)
-    -- Going up, only the first moments are exposed; going down, the whole climb ends where
-    -- zombies on the ground may be waiting.
-    -- Climbing out of a window onto a rope keeps us at the sill for `opt.exposed` seconds.
-    local exposed = up and Climb.exposedSeconds(c) or (opt.exposed or 0)
-    local margin = arrive - (walk + exposed) - 0.8
-    -- The far end must be clear when we get there, whichever way we climb.
-    margin = math.min(margin, landing - (walk + climb) - 1.0)
-    if margin < 0 then return false, margin, "they would reach us first" end
-    return true, margin - risk * 10, up and "climb out of reach" or "climb down and away"
-end
-
 return Climb

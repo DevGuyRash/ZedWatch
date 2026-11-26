@@ -682,6 +682,26 @@ function Rules.timing(c, R)
     }
 end
 
+-- A weapon's strikes timed for a character under R: its profile (`prof`: Sense.weaponProfile's) says what it is, the
+-- character how fast it swings; without a character, a swing time the profile carries (learned in game) scales the
+-- blow. One place for every grain the model is played at (Brain.state, Rollout.cast).
+function Rules.timed(prof, c, R)
+    local cw = {}
+    for k, v in pairs(c or {}) do cw[k] = v end
+    cw.weaponType, cw.unarmed = prof.weaponType or cw.weaponType, prof.unarmed
+    if prof.baseSpeed then cw.baseSpeed = prof.baseSpeed end
+    if prof.axe ~= nil then cw.axe = prof.axe end
+    if prof.twoHanded ~= nil then cw.twoHanded = prof.twoHanded end
+    local tm = Rules.timing(cw, R)
+    local k = 1
+    if prof.swing and not prof.unarmed and not c then k = prof.swing / tm.swing end
+    return {
+        swing = tm.swing * k, hitAt = tm.hitAt * k, hitEarly = tm.hitEarly * k,
+        floorSwing = tm.floorSwing * k, floorHitAt = tm.floorHitAt * k, floorHitEarly = tm.floorHitEarly * k, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
+        delay = tm.delay, floorDelay = tm.floorDelay, shoveDelay = tm.shoveDelay,
+    }, cw
+end
+
 -- Seconds a swing commits the survivor (Rules.timing's swing).
 function Rules.swingSeconds(c, R)
     return Rules.timing(c, R).swing
@@ -750,6 +770,12 @@ function Rules.stomp(c, R)
     local tired = c.tired or 0
     if tired > 0 then blow = blow * (R.tiredCuts[tired] or R.tiredCuts[#R.tiredCuts]) end
     return blow * R.damageBase * R.zombiesReceive * R.meleeReduction
+end
+
+-- How far a blow aimed at the floor reaches with a weapon (bare hands stomp: Rules.engine.stompReach): its reach and the
+-- tenth of a tile the engine's floor check adds.
+function Rules.floorReach(prof, R)
+    return prof.range - R.rangeMargin + 0.1
 end
 
 -- The part of a zombie lying in `pose` ("back", "front" or "crawl": GameFacts.poses) that a floor blow

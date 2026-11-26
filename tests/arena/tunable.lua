@@ -38,17 +38,9 @@ T.LIST = {
     { path = "Brain.SWING_AHEAD", min = 0, max = 1.5, step = 0.1 },
     { path = "Brain.CHARGE", min = 0, max = 4, step = 0.5 },
     { path = "Brain.CHARGE_PAST", min = 0.5, max = 2, step = 0.25 },
-    -- The fight verdict and positioning (Combat).
-    { path = "Combat.MARGIN", min = 0, max = 1.2, step = 0.1 },
-    { path = "Combat.KITE_SPEED", min = 0.6, max = 2.5, step = 0.2 },
-    { path = "Combat.KITE_SHARE", min = 0.1, max = 1.5, step = 0.1 },
-    { path = "Combat.CHASE_SHARE", min = 0.1, max = 1.5, step = 0.1 },
-    { path = "Combat.EASE", min = 0.2, max = 1, step = 0.1 },
-    { path = "Combat.SPACED_BY", min = 0, max = 1, step = 0.1 },
-    { path = "Combat.MAX_FIGHT", min = 2, max = 9, step = 1 },
 }
 
-local MODULES = { Brain = "ZedWatch/Brain", Combat = "ZedWatch/Combat" }
+local MODULES = { Brain = "ZedWatch/Brain" }
 
 local byPath = {}
 for _, t in ipairs(T.LIST) do byPath[t.path] = t end

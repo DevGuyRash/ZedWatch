@@ -5,11 +5,11 @@
 -- and roll at its worst for the survivor) with a seeded random source that rolls the dice
 -- the profile leaves to chance and starts every action up to `jitter` seconds late. The
 -- survivor is driven exactly as in the game: every think step Threat assesses what Sim
--- observes, Brain.fightStep decides whether and how to fight (Combat's verdict with
--- hysteresis, simulated moves at close quarters, positioning farther out), and otherwise
--- the survivor escapes along Planner's route at Gait's pace with Brain.escapeStep; between
--- think steps Brain.reflex strikes a zombie at hand. Brain plans with the doom rules too, so
--- what is tested is whether its worst-case plans survive a world that is no kinder.
+-- observes; every Arena.PLAN seconds Planner.decide plays every option forward (Rollout) and
+-- chooses: a fight, which Brain.fightStep then fights (simulated moves at close quarters,
+-- the plan's positioning farther out), or a way out at a gait, run with Brain.escapeStep;
+-- between think steps Brain.reflex strikes a zombie at hand. Brain plans with the doom rules
+-- too, so what is tested is whether its worst-case plans survive a world that is no kinder.
 --
 -- Arena.run(scenario) -> result. A scenario:
 --   { name, about, profile ("doom"|"normal"|"happy"), rules (overrides), seed, jitter,
@@ -31,6 +31,7 @@ local Brain = require "ZedWatch/Brain"
 local Combat = require "ZedWatch/Combat"
 local Threat = require "ZedWatch/Threat"
 local Planner = require "ZedWatch/Planner"
+local Route = require "ZedWatch/Route"
 local Gait = require "ZedWatch/Gait"
 local Model = require "ZedWatch/Model"
 
@@ -65,6 +66,9 @@ local function hasCategory(w, name)
     for _, c in ipairs(w.categories or {}) do if c == name then return true end end
     return false
 end
+
+-- Seconds from one plan to the next (the game's: Tactics.PLAN_INTERVAL).
+Arena.PLAN = 0.6
 
 -- Whether blows hit several zombies (the sandbox's MultiHitZombies, off by default and in most presets).
 Arena.MULTI_HIT = false
@@ -298,8 +302,8 @@ function Arena.run(sc)
 
     local memory = Threat.newMemory()
     local fight = {}
-    local gaitState = Gait.newState()
-    local tactic, routeGoal, planT, trappedT, lastRoute = nil, nil, -1e9, -1e9, nil
+    local world = sc.world or openWorld
+    local tactic, routeGoal, planT, lastRoute, choice, pursued = nil, nil, -1e9, nil, nil, false
     local tThink, lastThink = 0, -1e9
     local stats = { decisions = 0, ms = 0, msMax = 0, all = {} }
     local onlyShove = level == Combat.NEVER
@@ -379,7 +383,7 @@ function Arena.run(sc)
                 strength = char.strength, heavyLoad = char.heavy, panic = char.panic, canStomp = true }
             local view = {
                 me = me, summary = s, prof = weapon, character = char, level = level, toughness = toughness,
-                cornered = (s.coverage or 0) > 0.75 or trappedT > w.t - 2, fighting = tactic == "fight",
+                fighting = tactic == "fight",
                 free = Sim.isFree(w), busy = math.max(0, w.me.free - w.t), guard = math.max(0, w.me.guard - w.t),
                 strikeIn = math.max(0, w.me.strikeFrom - w.t), shoveIn = math.max(0, w.me.shoveFrom - w.t),
                 shoving = w.me.shoving, floor = math.max(0, w.me.floorUntil - w.t), moving = w.me.moving, vx = w.me.vx, vy = w.me.vy, goIn = math.max(0, w.me.go - w.t),
@@ -398,6 +402,39 @@ function Arena.run(sc)
                 end
             end
             local c0 = clock and clock() or 0
+            -- The plan (Planner.decide): anew every PLAN seconds, and at once when zombies come or the last are gone.
+            -- (Not in the middle of a strike: what it is committed to is not a plan's to change, and its blow is yet to land.)
+            if #s.all > 0 and (not choice or view.free and (w.t - planT >= Arena.PLAN - 1e-9 or (#s.engaged > 0) ~= pursued)) then
+                view.busy = math.max(0, w.me.free - w.t)
+                local options
+                choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think, sprint = true })
+                planT, pursued = w.t, #s.engaged > 0
+                if trace then say("plan", choice.kind, choice.why) end
+                if trace == "explain" then
+                    for k, o in ipairs(options) do
+                        if o.kind ~= "go" or k <= 3 then
+                            local d, n = o.doom, o.normal
+                            say("   option", o.kind, o.name or o.gait, o.safe and "safe" or "unsafe", string.format("worst: bites=%d at=%s kills=%d cleared=%s slack=%.1f t=%.1f first=%s",
+                                d.bites, d.at and string.format("%.2f", d.at) or "-", d.kills, d.cleared and string.format("%.1f", d.cleared) or "-", math.min(d.slack, 99), d.time, d.first and d.first.kind or "-"),
+                                n and string.format("usual: bites=%d kills=%d cleared=%s spent=%.3f first=%s", n.bites, n.kills, n.cleared and string.format("%.1f", n.cleared) or "-", n.spent, n.first and n.first.kind or "-") or "")
+                        end
+                    end
+                end
+            elseif #s.all == 0 then
+                choice = nil
+            end
+            view.plan = choice
+            -- The way out: the choice's own, or the best there is while a fight is on.
+            local route = choice and (choice.kind == "go" and choice or choice.route) or nil
+            if route then
+                local to = route.way and Route.next(route.way, mx, my) or route
+                -- (With a zombie at hand it does not sprint on.)
+                local gait = Gait.clear(route.gait, s.all)
+                routeGoal = { x = to.x, y = to.y, speed = model:playerSpeed(gait) }
+            else
+                routeGoal = nil
+            end
+            view.routeGoal = routeGoal
             local r = Brain.fightStep(view, fight)
             explain(r.out)
             if trace and r.state then
@@ -409,36 +446,18 @@ function Arena.run(sc)
                 end
                 say("state", r.mode, string.format("busy=%.2f moving=%s", r.state.me.busy, tostring(r.state.me.moving)), table.concat(parts, " "))
             end
-            if trace and not r.own and #s.engaged > 0 then say("leave", r.why) end
             if r.own then
                 tactic = "fight"
                 if r.action then apply(r.action, r.why) end
-            elseif #s.engaged > 0 then
+            elseif choice and (choice.kind == "go" or choice.kind == "fight") and routeGoal then
                 tactic = "evade"
-                local gait = Gait.choose(gaitState, s, me, model, { allowSprint = true, minSprintEndurance = 0.25 }, w.t, false)
-                if w.t - planT >= 0.6 then
-                    local best = Planner.plan({ me = { x = mx, y = my, z = 0 }, summary = s, world = openWorld,
-                        current = routeGoal, mySpeed = Planner.judgeSpeed(me, s, model, gait) })
-                    if best then
-                        if best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75 then trappedT = w.t end
-                        local routeGait = Gait.forRoute(s, me, best, model, { allowSprint = true }, true, true)
-                        if Model.GAIT_RANK[routeGait] > Model.GAIT_RANK[gait] then gait = routeGait end
-                        routeGoal = { x = best.x, y = best.y, speed = model:playerSpeed(gait) }
-                    end
-                    planT = w.t
-                end
-                -- (With a zombie at hand it does not sprint on, either.)
-                if routeGoal and routeGoal.speed > model:playerSpeed("run") and Gait.clear("sprint", s.all) ~= "sprint" then
-                    routeGoal = { x = routeGoal.x, y = routeGoal.y, speed = model:playerSpeed("run") }
-                end
-                view.routeGoal = routeGoal
                 local a, why, _, eout = Brain.escapeStep(view)
                 explain(eout)
                 if a then
                     apply(a, why)
                     lastRoute = nil
-                elseif routeGoal and Sim.isFree(w) and (lastRoute ~= routeGoal or not w.me.moving) then
-                    apply({ kind = "move", x = routeGoal.x, y = routeGoal.y, speed = routeGoal.speed, dur = 0.6 })
+                elseif Sim.isFree(w) and (not lastRoute or lastRoute.x ~= routeGoal.x or lastRoute.y ~= routeGoal.y or lastRoute.speed ~= routeGoal.speed or not w.me.moving) then
+                    apply({ kind = "move", x = routeGoal.x, y = routeGoal.y, speed = routeGoal.speed, dur = Arena.PLAN })
                     lastRoute = routeGoal
                 end
             else

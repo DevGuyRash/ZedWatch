@@ -34,36 +34,3 @@ T.case("load and weight slow a climb up but not down", function()
     T.near(Climb.speed(heavy, true), 0.025, 1e-9, "up")
     T.near(Climb.speed(heavy, false), 0.08, 1e-9, "down")
 end)
-
-T.case("a climb is safe only when we are off the ground before they arrive", function()
-    local rope = { kind = "rope", down = false, floors = 1 }
-    -- Off the ground after 0.25 / 0.008 / 30 = 1.04 s. Walk 2 s, zombie in 5 s:
-    -- margin 5 - 3.04 - 0.8 = 1.16 s.
-    local ok, margin = Climb.judge(fit, rope, 2, 5, 1e9)
-    T.truthy(ok, "safe")
-    T.near(margin, 5 - (2 + 0.25 / 0.008 / 30) - 0.8, 1e-6, "margin")
-    T.eq((Climb.judge(fit, rope, 2, 3.5, 1e9)), false, "too close")
-end)
-
-T.case("climbing down needs the ground below clear for the whole climb", function()
-    local down = { kind = "rope", down = true, floors = 1 }
-    -- Down at 0.08: 4.17 s. Zombie on our floor in 10 s; one below reaches the bottom in 5 s:
-    -- 5 - (1 + 4.17) - 1 < 0.
-    T.eq((Climb.judge(fit, down, 1, 10, 5)), false, "met at the bottom")
-    T.truthy((Climb.judge(fit, down, 1, 10, 12)), "clear below")
-end)
-
-T.case("never climb up into zombies waiting at the top", function()
-    local rope = { kind = "rope", down = false, floors = 1 }
-    -- Up at 0.08: 4.17 s. A zombie at the top reaches the landing in 3 s: 3 - (1 + 4.17) - 1 < 0.
-    T.eq((Climb.judge(fit, rope, 1, 10, 3)), false, "zombie upstairs")
-    T.truthy((Climb.judge(fit, rope, 1, 10, 1e9)), "nobody upstairs")
-end)
-
-T.case("climbing out of a window onto a rope counts the time at the sill", function()
-    -- Walk 1 s, zombie at the window in 4.5 s: without the sill 4.5 - 1 - 0.8 = 2.7 s;
-    -- with 2.2 s at the sill 0.5 s, still positive; at 3.5 s it is not.
-    local viaWindow = { kind = "rope", down = true, floors = 1, exposed = 2.2 }
-    T.truthy((Climb.judge(fit, viaWindow, 1, 4.5, 1e9)), "just in time")
-    T.eq((Climb.judge(fit, viaWindow, 1, 3.5, 1e9)), false, "too late")
-end)

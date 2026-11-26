@@ -680,7 +680,7 @@ function Sense.armour(ctl, z, t)
     return a
 end
 
--- A zombie this close (tiles) is told apart by whether it is in a building (Combat.position walks up
+-- A zombie this close (tiles) is told apart by whether it is in a building (the planner walks up
 -- to nothing on the other side of a wall): as far as the fight looks (Fight.NEAR).
 Sense.NEAR_INDOORS = 20
 

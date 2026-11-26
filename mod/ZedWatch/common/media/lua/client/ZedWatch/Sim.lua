@@ -725,9 +725,7 @@ end
 Sim.sees = sees
 
 -- A weapon blow's reach on a zombie on the floor: a little further than on a standing one.
-function Sim.floorReach(prof, R)
-    return prof.range - R.rangeMargin + 0.1
-end
+Sim.floorReach = Rules.floorReach
 
 -- How zombie z on the floor lies: its pose and where its head is toward, seen from a survivor to
 -- whom it is toward (ux, uy).

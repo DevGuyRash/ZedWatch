@@ -1,65 +1,43 @@
--- ZedWatch destination planner. Pure Lua: all terrain knowledge comes through `world`.
+-- ZedWatch planner: the one decision about what the survivor does. Pure Lua: all terrain knowledge comes through
+-- `world`, everything else through the view.
 --
--- world interface (Sense implements it over the live cell; tests use a grid double):
+-- One objective (docs/direction.md): never bitten; within that, what threatens the survivor removed soonest at the
+-- least cost. One way of deciding: every option there is (fight where it stands, walk out to meet what comes, fight
+-- backing off along a way, leave along a way at a gait, something the game offers on the way: a climb, a window, a
+-- door to shut) is played forward in the model (Rollout.lua), under the worst the game has been measured to do
+-- (Rules.doom) and under what it usually does (Rules.normal). An option is safe when the worst leaves the survivor
+-- unbitten; among the safe ones the one that usually removes the most, soonest, at the least endurance is taken; with
+-- none safe, the one that usually ends unbitten, or is bitten latest. Nothing here weighs one thing against another
+-- by a typed weight, and no threshold says when a fight is too big: the play does.
+--
+-- world interface (Sense implements it over the live cell; tests and the arena use a grid double):
 --   world:walkable(x, y, z)          -> boolean
---   world:cover(x, y, z)             -> 0 (open) .. 1 (tree); bushes and brush in between
+--   world:cover(x, y, z)             -> 0 (open) .. 1 (tree)
 --   world:losClear(x0, y0, x1, y1, z) -> boolean, true when sight passes between the points
 --   world:indoors(x, y, z)           -> boolean
 --   world:step(x0, y0, x1, y1, z)    -> Route's, where there is one: goals the straight line does not lead to are
---                                       judged by the way that does
---
--- Every candidate destination is scored on what keeps a survivor alive: nobody can cut the
--- route off, the destination is not crowded or a dead end, forests are avoided unless their
--- cover is worth more than their drag, and once pursuers lose sight of us we prefer places
--- they cannot see from where they last saw us.
+--                                       played along the way that does
 
 local Model = require "ZedWatch/Model"
-local Threat = require "ZedWatch/Threat"
+local Rules = require "ZedWatch/Rules"
 local Route = require "ZedWatch/Route"
+local Combat = require "ZedWatch/Combat"
+local Rollout = require "ZedWatch/Rollout"
 
 local Planner = {}
 
+-- Where ways out are looked for: a search's resolution, not a judgement.
 Planner.DIRECTIONS = 16
-Planner.RADII = { 3, 6, 10, 15, 22 }
+Planner.RADII = { 6, 12, 22 }
+Planner.BREAKOUT_RADII = { 30, 38 }  -- ... and farther, when nothing nearer is safe
 Planner.SAMPLE_STEP = 1.5
-Planner.SAFETY = 1.6          -- seconds a zombie must be from any route point when we pass it
-Planner.LOS_CANDIDATES = 12   -- line-of-sight checks only for the best preliminary candidates
-Planner.IDLE_NOTICE_DELAY = Threat.NOTICE
-Planner.IDLE_WEIGHT = 0.6
--- A horde (this many standing zombies within the relevant radius) closes into a ring that
--- no nearby destination escapes: look past it, and weigh every bearing by the whole horde
--- behind it, not only the nearest few dozen the route checks see.
-Planner.HORDE = 30
-Planner.BREAKOUT_RADII = { 30, 38 }
--- A closing ring: pursuers on every side of the survivor (covering this share of the
--- directions around it). Every destination still inside the ring is a trap that closes in
--- seconds, so the way out is looked for past it, and enclosure weighs RING_ENCLOSURE times
--- as much.
-Planner.RING = 0.75
-Planner.RING_ENCLOSURE = 3
+Planner.NEAR_BAD = 3.5               -- tiles: a goal this near one the path finder just failed on is not tried again yet
+Planner.REFINE = 4                   -- the leading ways are played at every gait, the rest only at a jog
+Planner.KITE_WAYS = 1                -- ... and the best of them fought along, backing off
+Planner.SAME = 2.5                   -- tiles: a goal this near the one under way is the one under way
+Planner.SLICE = 4                    -- plays between two pauses of a plan made in slices (a frame's worth in the game)
 
-Planner.W = {
-    progress = 3.0,     -- moving away from pursuers
-    intercept = 9.0,    -- some zombie can reach a route point before us
-    through = 4.0,      -- the way leads past a zombie at hand
-    crowd = 2.5,        -- zombies around the destination (idle ones included)
-    tree = 3.0,         -- forest drag along the route (moving through trees also scratches)
-    hidden = 4.0,       -- destination out of sight of pursuers and the last-seen spot
-    open = 1.5,         -- room to keep moving from the destination
-    travel = 0.06,      -- per second of travel: prefer the nearer of equal options
-    stick = 2.0,        -- keep the current goal unless something is clearly better
-    detour = 1.0,       -- straight line blocked: the real path is longer and less certain
-    noway = 20.0,       -- nothing found leads there
-    pocket = 6.0,       -- in a pocket (walls, fences) every way out of which pursuers cut off
-    entry = 2.5,        -- a door or window that can be put between us and pursuers
-    enclosure = 5.0,    -- share of directions around the destination blocked by zombies
-    mass = 1.0,         -- per ten zombies of a horde on the destination's bearing
-}
-
-Planner.ENCLOSURE_RADIUS = 9
-Planner.ENCLOSURE_CANDIDATES = 24
-
-local sqrt, exp = math.sqrt, math.exp
+local sqrt, huge = math.sqrt, math.huge
 
 local function dist(ax, ay, bx, by)
     local dx, dy = ax - bx, ay - by
@@ -68,16 +46,9 @@ end
 Planner.dist = dist
 
 -- Candidate destinations: rings around the player, points of interest, and the current goal.
--- `far` adds the breakout rings beyond a horde.
-function Planner.candidates(me, world, pois, current, far)
+function Planner.candidates(me, world, pois, current, radii)
     local out = {}
-    local radii = Planner.RADII
-    if far then
-        radii = {}
-        for _, r in ipairs(Planner.RADII) do radii[#radii + 1] = r end
-        for _, r in ipairs(Planner.BREAKOUT_RADII) do radii[#radii + 1] = r end
-    end
-    for _, r in ipairs(radii) do
+    for k, r in ipairs(radii or Planner.RADII) do
         for i = 0, Planner.DIRECTIONS - 1 do
             local a = (i + (r % 2) * 0.5) * (2 * math.pi / Planner.DIRECTIONS)
             local x = math.floor(me.x + math.cos(a) * r) + 0.5
@@ -86,385 +57,396 @@ function Planner.candidates(me, world, pois, current, far)
             -- entry candidates): an interior square behind a wall is walkable but may be
             -- unreachable, and chasing it pins the survivor against the wall.
             if world:walkable(x, y, me.z) and (me.indoors or not world:indoors(x, y, me.z)) then
-                out[#out + 1] = { x = x, y = y, z = me.z, kind = "ring" }
+                out[#out + 1] = { x = x, y = y, z = me.z, kind = "ring", ring = k, dir = i, radius = r }
             end
         end
     end
     for _, poi in ipairs(pois or {}) do
         out[#out + 1] = { x = poi.x, y = poi.y, z = poi.z or me.z, kind = poi.kind, poi = poi }
     end
-    if current and world:walkable(current.x, current.y, me.z) then
+    if current and current.x and world:walkable(current.x, current.y, me.z) then
         out[#out + 1] = { x = current.x, y = current.y, z = me.z, kind = "current" }
     end
     return out
 end
 
--- Points along the straight route from `me` to `c`, every SAMPLE_STEP tiles (the last at c),
--- and when we reach each at mySpeed. Route checks share them.
-function Planner.samples(me, c, mySpeed)
-    local length = dist(me.x, me.y, c.x, c.y)
-    local steps = math.max(1, math.ceil(length / Planner.SAMPLE_STEP))
-    local px, py, tMe = {}, {}, {}
-    for k = 1, steps do
-        local f = k / steps
-        px[k], py[k] = me.x + (c.x - me.x) * f, me.y + (c.y - me.y) * f
-        if mySpeed then tMe[k] = (length * f) / mySpeed end
-    end
-    return { n = steps, x = px, y = py, t = tMe, length = length }
-end
-
--- The same along a way round (Route.to), from the point of it the survivor is nearest to on; where a step takes longer than
--- it is far (a fence's vault, a climb), the point before it counts until the survivor leaves it too.
-function Planner.along(way, me, mySpeed)
-    local first, near = Route.near(way, me.x, me.y)
-    local done = way.at[first] - near
-    local px, py, tMe, n = {}, {}, {}, 0
-    local out = { x = px, y = py, t = tMe, length = way.length - done, bent = true }
-    local lx, ly, lat = me.x, me.y, done
-    for k = first, way.n do
-        local x, y, at = way.x[k], way.y[k], way.at[k]
-        local far = dist(lx, ly, x, y)
-        if at - lat - far > 0.5 then
-            n = n + 1
-            px[n], py[n], tMe[n] = lx, ly, (at - far - done) / mySpeed
-        end
+-- The survivor's way to `c` as a path for the rollout: its points and when it is at each going at `speed`, slower among
+-- trees as the game has it (GameFacts.trees), waiting where a step takes time on top (a fence's vault, a tall fence's
+-- climb), and each such crossing as a bar to what follows: a tall fence for good (zombies do not climb one), anything else
+-- for as long as it took the survivor. `way` is Route.to's (nil: straight), `floodSpeed` the pace its extras were counted at.
+function Planner.path(me, c, way, speed, gait, world, floodSpeed)
+    local px, py, pt, bars = {}, {}, {}, nil
+    local n, t, lx, ly = 0, 0, me.x, me.y
+    local trees = Rules.facts.trees
+    local slow = (gait == "walk" or gait == "sneak") and trees.walk or trees.run
+    local function leg(x, y)
+        local pace = speed
+        if world:cover(x, y, me.z) >= 1 then pace = speed * slow end
+        t = t + dist(lx, ly, x, y) / pace
         n = n + 1
-        px[n], py[n], tMe[n] = x, y, (at - done) / mySpeed
-        if at - done <= Planner.THROUGH or not out.ahead then out.ahead = { x = x, y = y } end
-        lx, ly, lat = x, y, at
+        px[n], py[n], pt[n] = x, y, t
+        lx, ly = x, y
     end
-    out.n = n
-    return out
-end
-
--- The zombies route checks weigh, prepared once per plan: upright ones, with the moment they
--- react (pursuers at once, idle ones after noticing), their pace and their weight.
-function Planner.prepare(zeds)
-    local out = {}
-    for _, z in ipairs(zeds) do
-        if not z.down then
-            out[#out + 1] = { x = z.x, y = z.y, delay = z.engaged and 0 or Planner.IDLE_NOTICE_DELAY,
-                speed = math.max(z.speed, 0.05), weight = z.engaged and 1 or Planner.IDLE_WEIGHT }
+    if way then
+        local lat = 0
+        for k = 1, way.n do
+            local x, y, at = way.x[k], way.y[k], way.at[k]
+            local far = dist(lx, ly, x, y)
+            local extra = at - lat - far
+            if extra > 0.3 then
+                local seconds = extra / (floodSpeed or speed)
+                t = t + seconds
+                n = n + 1
+                px[n], py[n], pt[n] = lx, ly, t
+                bars = bars or {}
+                bars[#bars + 1] = { t = t + far / speed, holds = (way.wall and way.wall.k == k) and huge or seconds }
+            end
+            leg(x, y)
+            lat = at
+        end
+    else
+        local length = dist(me.x, me.y, c.x, c.y)
+        local steps = math.max(1, math.ceil(length / Planner.SAMPLE_STEP))
+        for k = 1, steps do
+            leg(me.x + (c.x - me.x) * k / steps, me.y + (c.y - me.y) * k / steps)
         end
     end
-    return out
+    return { n = n, x = px, y = py, t = pt, bars = bars, length = way and way.length or dist(me.x, me.y, c.x, c.y) }
 end
 
--- Route risk: for each route sample, how soon after we pass it could a zombie be on it?
--- Within SAFETY seconds counts, sooner counts more. Zombies chase where we are, as the
--- engine's path finding does, rather than heading for points ahead of us, so each one is
--- followed along its pursuit curve as we run the route. Pursuers react at once; idle zombies
--- need a moment to notice and count for less. Lunges are left to close combat (Brain), which
--- plays them out: counted here on top of the safety margin, they mark nearly every way out
--- as cut off (measured in the arena). `samples` (Planner.samples) and `prepared`
--- (Planner.prepare) may be passed in when known.
-function Planner.interception(me, c, zeds, mySpeed, samples, prepared)
-    samples = samples or Planner.samples(me, c, mySpeed)
-    prepared = prepared or Planner.prepare(zeds)
-    local steps, px, py, tMe = samples.n, samples.x, samples.y, samples.t
-    local reach, safety = Model.REACH, Planner.SAFETY
-    local whole = samples.length / mySpeed + safety
-    local bent = samples.bent
-    local mx, my = me.x, me.y
-    local dx, dy = c.x - mx, c.y - my
-    local l2 = dx * dx + dy * dy
-    local total = 0
-    for i = 1, #prepared do
-        local z = prepared[i]
-        local zx, zy, delay, speed = z.x, z.y, z.delay, z.speed
-        -- A zombie that cannot reach even the nearest point of the route before the whole
-        -- route is done cannot cut any part of it off: skip the per-sample check (chasing
-        -- us, it is never nearer a point than heading straight for it would bring it).
-        local gap
-        if bent then
-            gap = (zx - mx) * (zx - mx) + (zy - my) * (zy - my)
-            for k = 1, steps do
-                local ex, ey = zx - px[k], zy - py[k]
-                local d = ex * ex + ey * ey
-                if d < gap then gap = d end
-            end
-            gap = sqrt(gap) - reach
-        else
-            local f = 0
-            if l2 > 0 then
-                f = ((zx - mx) * dx + (zy - my) * dy) / l2
-                if f > 1 then f = 1 end
-                if f < 0 then f = 0 end
-            end
-            local qx, qy = zx - (mx + dx * f), zy - (my + dy * f)
-            gap = sqrt(qx * qx + qy * qy) - reach
+-- Is option a better than b? Each carries: safe (unbitten under the worst), kills and cleared (what it usually
+-- removes, and by when), spent (endurance), away (it ends out of every reach), rank (its gait's), close (how near
+-- anything came on the way, under the worst), slack (s until anything
+-- could touch the survivor where it ends, under the worst), harm (bites it usually takes) and at (when the worst bites).
+-- Times are told apart by the coarse world's step, no finer than it plays.
+local function step(t) return t == huge and huge or math.floor(t / Rollout.DT + 0.5) end
+
+function Planner.better(a, b)
+    if a.safe ~= b.safe then return a.safe end
+    if a.safe then
+        -- (Of two that are safe only by their way out, the one that usually goes unbitten.)
+        if a.kills > 0 and b.kills > 0 and a.harm ~= b.harm then return a.harm < b.harm end
+        if a.kills ~= b.kills then return a.kills > b.kills end
+        if a.kills > 0 then
+            local ac, bc = step(a.cleared), step(b.cleared)
+            if ac ~= bc then return ac < bc end
+            if a.spent ~= b.spent then return a.spent < b.spent end
         end
-        if gap < 0 then gap = 0 end
-        if delay + gap / speed < whole then
-            local worst = 0
-            local ux, uy, tPrev = mx, my, 0
-            for k = 1, steps do
-                local tk = tMe[k]
-                -- Since the last sample it has chased where we were then (once it reacts).
-                local run = tk - (tPrev > delay and tPrev or delay)
-                if run > 0 then
-                    local ex, ey = ux - zx, uy - zy
-                    local d = sqrt(ex * ex + ey * ey)
-                    if d > 1e-6 then
-                        local len = speed * run
-                        if len > d then len = d end
-                        zx, zy = zx + ex / d * len, zy + ey / d * len
-                    end
-                end
-                local ex, ey = zx - px[k], zy - py[k]
-                local r = sqrt(ex * ex + ey * ey) - reach
-                if r < 0 then r = 0 end
-                local after = (tk < delay and delay - tk or 0) + r / speed
-                local excess = (safety - after) / safety
-                if excess > worst then worst = excess end
-                ux, uy, tPrev = px[k], py[k], tk
-            end
-            if worst > 0 then
-                if worst > 2 then worst = 2 end
-                total = total + worst * z.weight
-            end
+        if a.away ~= b.away then return a.away end
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        if a.close ~= b.close then return a.close > b.close end
+        if a.slack ~= b.slack then return a.slack > b.slack end
+        return a.order < b.order
+    end
+    if a.harm ~= b.harm then return a.harm < b.harm end
+    local aa, ba = step(a.at), step(b.at)
+    if aa ~= ba then return aa > ba end
+    if a.kills ~= b.kills then return a.kills > b.kills end
+    return a.order < b.order
+end
+
+local GAITS = { "walk", "run", "sprint" }
+
+-- Decide. ctx: { view (Brain's view of the moment), world, pois, current (the choice under way), avoid (goals the path
+--   finder failed on: { x, y }), extras (what the game offers here, as options: { name, x, y, z, way, act = { seconds, away,
+--   landing }, fall (its chance to end in one), ... }), interval (s until the next decision can take effect), sprint (it
+--   may), explain (keep every option played) }
+-- Returns the choice: { kind = "fight"|"go"|"extra"|"hold", safe, why, doom, normal (the outcomes), and for
+--   fight: first (Rollout's: where to be while they come), back (the point it backs off to), meet, kite
+--   go:    x, y, z, way, gait, speed
+--   extra: extra (the one taken), gait, speed }, and with ctx.explain the list of everything played.
+function Planner.decide(ctx)
+    local v, world = ctx.view, ctx.world
+    local me, s = v.me, v.summary
+    local level = v.level or Combat.WINNABLE
+    local doom, normal = Rollout.cast(v, Rules.doom), Rollout.cast(v, Rules.normal)
+    local interval = ctx.interval or Rules.engine.think
+    -- (Where the plan may be put down and taken up a frame later: `ctx.pause`, a coroutine's yield in the game. It is
+    -- put down between its stages and after every few plays, so that no frame carries more than a few.)
+    local pause = ctx.pause or function() end
+    local played = 0
+    local function breathe()
+        played = played + 1
+        if played % Planner.SLICE == 0 then pause() end
+    end
+    local options, order = {}, 0
+    local speeds = { walk = v.walk or Model.playerPrior.walk, run = v.run or Model.playerPrior.run, sprint = v.sprint or Model.playerPrior.sprint }
+    local canRun = me.canRun ~= false
+    local jog = canRun and "run" or "walk"
+
+    -- A way is safe when the worst leaves the survivor unbitten on it and, where it ends, either the ground goes on
+    -- (time to decide anew, and nothing faster behind that would catch it up within the horizon) or nothing gets there
+    -- within the horizon: a way that ends against a wall with pursuers coming is a trap, however clear its few steps.
+    local sprintLeast = ctx.sprintLeast or 0
+    local function leave(c, gait, extra)
+        local play = { path = Planner.path(me, c, c.way, speeds[gait], gait, world, speeds[jog]), gait = gait, speed = speeds[gait],
+            then_ = speeds[jog], sprintLeast = sprintLeast, act = extra }
+        local out = Rollout.play(doom, play)
+        breathe()
+        local safe, at = out.bites == 0, out.at
+        if safe and c.onward == false then
+            safe = out.time + out.slack >= Rollout.HORIZON
+            at = not safe and out.time + out.slack or nil
+        elseif safe then
+            safe = out.slack >= interval and out.caught > Rollout.HORIZON
+            at = out.caught <= Rollout.HORIZON and out.caught or nil
         end
+        return play, out, safe, at
     end
-    return total
-end
+    local function add(o)
+        order = order + 1
+        o.order = order
+        o.kills, o.cleared, o.spent, o.away, o.harm = o.kills or 0, o.cleared or huge, o.spent or 0, o.away or false, o.harm or 0
+        o.at, o.slack = o.at or o.doom.at or huge, math.min(o.doom.slack, Rollout.HORIZON)
+        -- (How near the worst lets anything come, to the half tile.)
+        o.close = math.floor(math.min(o.doom.close, 1e6) * 2 + 0.5)
+        options[#options + 1] = o
+        return o
+    end
+    -- What an option usually does, played once it matters.
+    local function usual(o)
+        if o.normal then return end
+        o.normal = Rollout.play(normal, o.play)
+        o.kills, o.cleared, o.spent = o.normal.kills, o.normal.cleared or huge, o.normal.spent
+        o.harm = o.normal.bites + (o.fall or 0)
+    end
 
--- How much the way to `c` leads past zombies at hand: each upright one ahead within the next THROUGH tiles counts by
--- how near the way passes it (PASS tiles and more: not at all). With pursuers at the survivor's heels, every way
--- is as cut off as any other (interception) and as far from them in the end (progress), the one through them too.
-Planner.THROUGH, Planner.PASS = 3, 1.2
-function Planner.through(me, c, prepared)
-    local dx, dy = c.x - me.x, c.y - me.y
-    local l = sqrt(dx * dx + dy * dy)
-    if l < 1e-6 then return 0 end
-    dx, dy = dx / l, dy / l
-    local ahead = math.min(l, Planner.THROUGH)
-    local total = 0
-    for i = 1, #prepared do
-        local z = prepared[i]
-        local ex, ey = z.x - me.x, z.y - me.y
-        local along = ex * dx + ey * dy
-        if along > 0 and along < ahead then
-            local side = math.abs(ex * dy - ey * dx)
-            if side < Planner.PASS then total = total + (1 - side / Planner.PASS) * z.weight end
+    -- Ways out: every candidate at a jog under the worst, then the leading ones at every gait: the slowest that is
+    -- safe is the one to go at.
+    local ground = world.step and Route.flood(me, world, speeds[jog]) or nil
+    local function ways(radii, current)
+        local list = {}
+        local all = Planner.candidates(me, world, ctx.pois, current, radii)
+        -- Does the ground go on from a goal? It does where the next ring's goal the same way lies about as much
+        -- farther on by foot as it does on the map (the farthest ring's are taken to: nothing is known beyond).
+        local reach, last = {}, #radii
+        for _, c in ipairs(all) do
+            if ground then c.reach = Route.to(ground, c) end
+            if c.ring then reach[c.ring * 100 + c.dir] = c end
         end
-    end
-    return total
-end
-
-function Planner.crowd(c, zeds, prepared)
-    prepared = prepared or Planner.prepare(zeds)
-    local total = 0
-    local cx, cy = c.x, c.y
-    for i = 1, #prepared do
-        local z = prepared[i]
-        local ex, ey = cx - z.x, cy - z.y
-        total = total + exp(-sqrt(ex * ex + ey * ey) / 5) * z.weight
-    end
-    return total
-end
-
--- Mean change in distance from each pursuer per tile travelled, weighted by urgency.
-function Planner.progress(me, c, engaged, length)
-    if #engaged == 0 then return 0 end
-    length = math.max(1, length or dist(me.x, me.y, c.x, c.y))
-    local sum, weights = 0, 0
-    for _, z in ipairs(engaged) do
-        local w = 1 / (1 + (z.ttc or 10))
-        sum = sum + w * (dist(c.x, c.y, z.x, z.y) - z.dist) / length
-        weights = weights + w
-    end
-    return sum / weights
-end
-
-function Planner.routeCover(me, c, world, samples)
-    samples = samples or Planner.samples(me, c)
-    local steps, px, py = samples.n, samples.x, samples.y
-    local total, blocked = 0, false
-    for k = 1, steps do
-        total = total + world:cover(px[k], py[k], me.z)
-        if k < steps and not world:walkable(px[k], py[k], me.z) then blocked = true end
-    end
-    return total / steps, blocked
-end
-
--- Share of the circle around (x, y) blocked by non-downed zombies within `radius`, each
--- covering +-35 degrees (36 bins of 10 degrees). A destination still inside a closing ring
--- scores high; one at the ring's gap scores low.
-function Planner.enclosure(x, y, zeds, radius)
-    local bins, blocked = {}, 0
-    for _, z in ipairs(zeds) do
-        if not z.down then
-            local dx, dy = z.x - x, z.y - y
-            if dx * dx + dy * dy <= radius * radius then
-                local centre = math.floor((math.atan2(dy, dx) + math.pi) / (2 * math.pi) * 36)
-                for k = centre - 3, centre + 3 do
-                    local b = (k + 36) % 36   -- Kahlua's % keeps a negative dividend's sign
-                    if not bins[b] then bins[b] = true; blocked = blocked + 1 end
-                end
+        local function length(c) return c.reach and c.reach.length or dist(me.x, me.y, c.x, c.y) end
+        for _, c in ipairs(all) do
+            if c.ring and c.ring < last and c.reach ~= false then
+                local on = reach[(c.ring + 1) * 100 + c.dir]
+                c.onward = on ~= nil and on.reach ~= false and not (on.reach and on.reach.wall and not (c.reach and c.reach.wall))
+                    and length(on) - length(c) <= dist(c.x, c.y, on.x, on.y) + Route.DETOUR
             end
         end
+        local function try(c)
+            if c.tried then return end
+            c.tried = true
+            for _, g in ipairs(ctx.avoid or {}) do
+                if dist(c.x, c.y, g.x, g.y) < Planner.NEAR_BAD then return end
+            end
+            if c.reach == false then return end
+            c.way = c.reach or nil
+            local play, out, safe, at = leave(c, jog)
+            local o = add({ kind = "go", c = c, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, safe = safe, at = at })
+            list[#list + 1] = o
+            return o
+        end
+        -- Every direction by one goal first (its middle ring's, or the one it has), with the points of interest and the
+        -- goal under way; then the leading directions' other rings. Playing every ring of every direction costs twice
+        -- the time and finds the same ways.
+        local middle = math.ceil(last / 2)
+        local first = {}
+        for _, c in ipairs(all) do
+            if not c.ring then
+                try(c)
+            else
+                local have = first[c.dir]
+                if not have or math.abs(c.ring - middle) < math.abs(have.ring - middle) then first[c.dir] = c end
+            end
+        end
+        local led = {}
+        for dir = 0, Planner.DIRECTIONS - 1 do
+            local o = first[dir] and try(first[dir])
+            if o then led[#led + 1] = o end
+        end
+        pause()
+        table.sort(led, Planner.better)
+        for k = 1, math.min(Planner.REFINE, #led) do
+            for ring = 1, last do
+                local c = reach[ring * 100 + led[k].c.dir]
+                if c then try(c) end
+            end
+        end
+        return list
     end
-    return blocked / 36
-end
-
--- Zombies of a horde on the bearing of `c` (its sector counts fully, the two beside it by
--- half), in tens.
-function Planner.mass(me, c, sectors)
-    local n = #sectors
-    if n == 0 then return 0 end
-    local k = Threat.sector(c.x - me.x, c.y - me.y, n)
-    -- Kahlua's % keeps the sign of the dividend (Java semantics): wrap by hand.
-    local left, right = k == 1 and n or k - 1, k == n and 1 or k + 1
-    return (sectors[k] + 0.5 * (sectors[left] + sectors[right])) / 10
-end
-
-local OPEN_X, OPEN_Y = {}, {}
-for i = 0, 7 do
-    local a = i * math.pi / 4
-    OPEN_X[i + 1], OPEN_Y[i + 1] = math.cos(a) * 3, math.sin(a) * 3
-end
-
-function Planner.openness(c, world)
-    local free = 0
-    for i = 1, 8 do
-        if world:walkable(c.x + OPEN_X[i], c.y + OPEN_Y[i], c.z) then free = free + 1 end
+    local gone = ways(Planner.RADII, ctx.current and ctx.current.kind == "go" and ctx.current or nil)
+    local anySafe = false
+    for _, o in ipairs(gone) do anySafe = anySafe or o.safe end
+    if not anySafe and #s.engaged > 0 then
+        for _, o in ipairs(ways(Planner.BREAKOUT_RADII)) do gone[#gone + 1] = o; anySafe = anySafe or o.safe end
     end
-    return free / 8
-end
-
--- Are pursuers closing a ring around the survivor?
-function Planner.closingRing(me, summary)
-    return #summary.engaged >= 3
-        and Planner.enclosure(me.x, me.y, summary.engaged, Planner.ENCLOSURE_RADIUS) >= Planner.RING
-end
-
--- The pace routes are judged at: the current gait's, raised to a jog when getting out past a
--- horde or a closing ring (at a walk every way past the ring looks cut off).
-function Planner.judgeSpeed(me, summary, model, gait)
-    local speed = model:playerSpeed(gait)
-    if #summary.engaged > 0 and me.canRun ~= false
-        and ((summary.horde or 0) >= Planner.HORDE or Planner.closingRing(me, summary)) then
-        speed = math.max(speed, model:playerSpeed("run"))
+    table.sort(gone, Planner.better)
+    -- (The leading ones, and the one under way.)
+    local refine = {}
+    for k = 1, math.min(Planner.REFINE, #gone) do refine[k] = gone[k] end
+    for _, o in ipairs(gone) do
+        if o.c.kind == "current" then refine[#refine + 1] = o end
     end
-    return speed
+    for _, o in ipairs(refine) do
+        for _, gait in ipairs(GAITS) do
+            local allowed = gait ~= o.gait and (gait == "walk" or (gait == "run" and canRun) or (gait == "sprint" and ctx.sprint and canRun and me.canSprint ~= false))
+            -- (A slower gait is worth playing where the jog is safe, a faster one where it is not.)
+            if allowed and (Model.GAIT_RANK[gait] < o.rank) == o.safe then
+                local play, out, safe, at = leave(o.c, gait)
+                add({ kind = "go", c = o.c, gait = gait, rank = Model.GAIT_RANK[gait], play = play, doom = out, safe = safe, at = at })
+            end
+        end
+    end
+
+    -- What the game offers on the way (a rope, a ladder, a window, a door to shut behind): gone to at a jog, then done.
+    for _, x in ipairs(ctx.extras or {}) do
+        local way
+        if ground then way = Route.to(ground, x) end
+        if way ~= false then
+            x.way = way or nil
+            local play, out, safe, at = leave(x, jog, x.act)
+            local falls = (x.fall or 0) > 0
+            -- (Standing at what it does there, nothing outpaces it: only what could reach it counts.)
+            safe = out.bites == 0 and not falls and out.slack >= interval
+            add({ kind = "extra", extra = x, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, fall = x.fall,
+                away = x.act and x.act.away or false, safe = safe, at = falls and 0 or out.at })
+        end
+    end
+
+    -- Fights: standing, walking out to meet, and backing off along the leading ways. A fight is safe when the worst
+    -- leaves the survivor unbitten in it, or leaves it a way out: one that is still safe taken only when the next
+    -- decision falls (close combat meanwhile plays every move under the worst itself: Brain).
+    if level > Combat.NEVER and (not v.prof.unarmed or me.canStomp ~= false) then
+        local exit
+        for k = 1, math.min(Planner.REFINE, #gone) do
+            local o = gone[k]
+            if o.safe then
+                local play = { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast, delay = interval }
+                local out = Rollout.play(doom, play)
+                if out.bites == 0 and out.slack >= interval and out.caught > Rollout.HORIZON then exit = o; break end
+            end
+        end
+        -- (With a way out open the worst need not be played: the fight is safe by it, and what it usually does ranks it.)
+        local function fight(name, play)
+            play.fight = true
+            local o
+            breathe()
+            if exit then
+                local usually = Rollout.play(normal, play)
+                o = add({ kind = "fight", name = name, rank = Model.GAIT_RANK.walk, play = play, doom = usually, normal = usually, safe = true, exit = exit,
+                    kills = usually.kills, cleared = usually.cleared, spent = usually.spent, harm = usually.bites })
+                o.at, o.slack, o.close = huge, Rollout.HORIZON, 0
+            else
+                local out = Rollout.play(doom, play)
+                o = add({ kind = "fight", name = name, rank = Model.GAIT_RANK.walk, play = play, doom = out, safe = out.bites == 0 })
+                usual(o)
+            end
+            return o
+        end
+        pause()
+        fight("stand", {})
+        fight("meet", { meet = true })
+        local kited = 0
+        for _, o in ipairs(gone) do
+            if kited >= Planner.KITE_WAYS then break end
+            if o.gait == jog then
+                kited = kited + 1
+                -- (Backing off is done at a jog: a zombie within lunge range comes faster than a walk.)
+                local path = Planner.path(me, o.c, o.c.way, speeds[jog], jog, world, speeds[jog])
+                local k = fight("back", { kite = true, meet = true, path = path })
+                k.c = o.c
+            end
+        end
+    end
+
+    pause()
+    -- With nothing safe, what each leading option usually comes to decides.
+    table.sort(options, Planner.better)
+    if options[1] and not options[1].safe then
+        for k = 1, math.min(Planner.REFINE * 2, #options) do usual(options[k]) end
+        table.sort(options, Planner.better)
+    end
+    local best = options[1]
+    if not best then return { kind = "hold", safe = true, why = "nothing to do" }, options end
+    -- "Only when cornered": a fight only where no way out is safe.
+    if level < Combat.WINNABLE and best.kind == "fight" then
+        for _, o in ipairs(options) do
+            if o.kind ~= "fight" and o.safe then best = o; break end
+        end
+    end
+    -- A way under way is kept while it is safe and what would replace it is only another way: turning from one to
+    -- another costs more than the better one gains.
+    local cur = ctx.current
+    if cur and cur.kind == "go" and best.kind == "go" and best.safe and dist(best.c.x, best.c.y, cur.x, cur.y) > Planner.SAME then
+        local kept
+        for _, o in ipairs(options) do
+            if o.kind == "go" and o.safe and dist(o.c.x, o.c.y, cur.x, cur.y) <= Planner.SAME and (not kept or Planner.better(o, kept)) then kept = o end
+        end
+        if kept then best = kept end
+    end
+
+    local choice = { safe = best.safe, doom = best.doom, normal = best.normal, trapped = not anySafe }
+    -- The best way out, whatever is chosen: what close combat weighs its moves against.
+    for _, o in ipairs(options) do
+        if o.kind == "go" then
+            choice.route = { x = o.c.x, y = o.c.y, z = o.c.z, way = o.c.way, gait = o.gait, speed = speeds[o.gait], safe = o.safe }
+            break
+        end
+    end
+    if best.kind == "fight" and (best.kills > 0 or not best.safe or best.doom.first and best.doom.first.kind == "strike") then
+        choice.kind, choice.name, choice.meet, choice.kite = "fight", best.name, best.play.meet, best.play.kite
+        choice.first = (best.normal and best.normal.first) or best.doom.first
+        if best.play.kite then
+            local p = best.play.path
+            choice.back = { x = p.x[math.min(p.n, 2)], y = p.y[math.min(p.n, 2)] }
+        end
+        choice.why = string.format("%s: %s, %d of %d in %.0fs%s", best.name, best.exit and "a way out stays open" or best.safe and "safe at the worst" or "nothing is safe",
+            best.kills, doom.n, best.cleared < huge and best.cleared or Rollout.HORIZON,
+            best.safe and "" or string.format(", bitten at %.1fs at the worst", best.at))
+        choice.exit = best.exit ~= nil
+    elseif best.kind == "fight" then
+        choice.kind, choice.why = "hold", "nothing comes"
+    elseif best.kind == "extra" then
+        choice.kind, choice.extra, choice.gait, choice.speed = "extra", best.extra, best.gait, speeds[best.gait]
+        choice.why = string.format("%s: %s, slack %.1fs", best.extra.name or "extra", best.safe and "safe at the worst" or "nothing is safe", best.slack)
+    else
+        local c = best.c
+        choice.kind, choice.x, choice.y, choice.z, choice.way = "go", c.x, c.y, c.z, c.way
+        choice.gait, choice.speed, choice.poi = best.gait, speeds[best.gait], c.poi
+        choice.why = string.format("to=%.0f,%.0f at a %s: %s, slack %.1fs%s%s", c.x, c.y, best.gait, best.safe and "safe at the worst" or "nothing is safe",
+            best.slack, best.safe and "" or string.format(", bitten at %.1fs at the worst", best.at),
+            c.way and string.format(", way=%.1f%s", c.way.length, c.way.wall and " over a fence" or "") or "")
+    end
+    return choice, options
 end
 
--- The ground is a pocket when little of what lies around can be walked to straight (`shut`: the share that cannot):
--- walls and fences on most sides. With every way out of it cut off (the candidates OUT tiles off and more tell), what
--- stays in it is as good as caught, however clear the few steps there: its candidates lose by how much the best way
--- out is cut off. Returns whether the survivor is trapped in one.
-Planner.OUT, Planner.SHUT = 9, 0.3
-function Planner.pocket(list, shut)
-    local by = (shut - Planner.SHUT) / (1 - Planner.SHUT)
-    if by <= 0 then return false end
-    local cut = 2
+-- Out of sight: the nearest square no watcher sees that the worst lets the survivor walk to. ctx as for decide, with
+-- `watchers` (the zombies whose sight counts) and `gait`. Returns a go choice, or nil.
+function Planner.hide(ctx)
+    local v, world = ctx.view, ctx.world
+    local me = v.me
+    local gait = ctx.gait or "walk"
+    local speed = gait == "sneak" and Model.playerPrior.sneak or v.walk or Model.playerPrior.walk
+    local doom = Rollout.cast(v, Rules.doom)
+    local ground = world.step and Route.flood(me, world, speed) or nil
+    local list = Planner.candidates(me, world, ctx.pois, nil, Planner.RADII)
+    for _, c in ipairs(list) do c.far = dist(me.x, me.y, c.x, c.y) end
+    table.sort(list, function(a, b) return a.far < b.far end)
     for _, c in ipairs(list) do
-        if c.length >= Planner.OUT and c.terms.noway == 0 and c.terms.intercept < cut then cut = c.terms.intercept end
-    end
-    for _, c in ipairs(list) do
-        c.terms.pocket = c.length < Planner.OUT and by * cut or 0
-        c.score = c.score - Planner.W.pocket * c.terms.pocket
-    end
-    return by > 0.5 and cut > 1.2
-end
-
--- Score all candidates. ctx: { me, summary, world, pois, current, mySpeed, wantHide }
--- Returns the best candidate (with .score and .why) and the scored list.
-function Planner.plan(ctx)
-    local me, summary, world = ctx.me, ctx.summary, ctx.world
-    local W = Planner.W
-    local horde = (summary.horde or 0) >= Planner.HORDE and #summary.engaged > 0
-    local ring = Planner.closingRing(me, summary)
-    local list = Planner.candidates(me, world, ctx.pois, ctx.current, horde or ring)
-    local mySpeed = math.max(ctx.mySpeed or Model.playerPrior.walk, 0.3)
-    -- How much concealment is worth: high when we cannot simply outpace the pursuers.
-    local outpaced = summary.pursuitSpeed >= mySpeed * 0.9
-    local hideValue = (#summary.engaged > 0 or ctx.wantHide) and (outpaced and 1.5 or 1.0) or 0.3
-    local prepared = Planner.prepare(summary.all)
-    local ground = world.step and Route.flood(me, world, mySpeed)
-    for _, c in ipairs(list) do
-        -- (nil: the straight line; false: nothing leads there.)
+        local seen = false
+        for _, z in ipairs(ctx.watchers or {}) do
+            if world:losClear(z.x, z.y, c.x, c.y, c.z) then seen = true; break end
+        end
         local way
         if ground then way = Route.to(ground, c) end
-        c.way = way or nil
-        local samples = way and Planner.along(way, me, mySpeed) or Planner.samples(me, c, mySpeed)
-        c.length = samples.length
-        local travel = samples.length
-        local cover, blocked = Planner.routeCover(me, c, world, samples)
-        c.terms = {
-            progress = Planner.progress(me, c, summary.engaged, samples.length),
-            intercept = Planner.interception(me, c, summary.all, mySpeed, samples, prepared),
-            through = Planner.through(me, samples.ahead or c, prepared),
-            crowd = Planner.crowd(c, summary.all, prepared),
-            tree = cover + world:cover(c.x, c.y, c.z) * 0.5,
-            open = Planner.openness(c, world),
-            travel = travel / mySpeed,
-            detour = (blocked or way) and 1 or 0,
-            noway = way == false and 1 or 0,
-            stick = (ctx.current and dist(c.x, c.y, ctx.current.x, ctx.current.y) < 2.5) and 1 or 0,
-            entry = (c.poi and c.poi.entry) and (c.poi.safehouse and 2 or 1) or 0,
-            mass = horde and Planner.mass(me, c, summary.sectors or {}) or 0,
-        }
-        local t = c.terms
-        -- Trees cost less when they are the way to break sight of slow pursuers, but never
-        -- little: moving through them slows the survivor and scratches every ~1.3 s.
-        local treeWeight = W.tree * ((summary.seen and not outpaced) and 0.7 or 1)
-        c.score = W.progress * t.progress - W.intercept * t.intercept - W.through * t.through - W.crowd * t.crowd
-            - treeWeight * t.tree + W.open * t.open - W.travel * t.travel - W.detour * t.detour - W.noway * t.noway
-            + W.stick * t.stick + W.entry * t.entry * hideValue - W.mass * t.mass
-        if t.open < 0.4 and not (c.poi and c.poi.entry) then c.score = c.score - 2 end
-        for _, bad in ipairs(ctx.avoid or {}) do
-            if dist(c.x, c.y, bad.x, bad.y) < 3.5 then c.score = c.score - 6 end
-        end
-    end
-    local trapped = ground and Planner.pocket(list, 1 - Route.openness(ground)) or false
-    table.sort(list, function(a, b) return a.score > b.score end)
-    -- Enclosure needs every zombie per candidate; refine the leading candidates only (in a
-    -- closing ring, every candidate: the way out may score poorly before it).
-    if #summary.engaged > 0 then
-        local weight = W.enclosure * (ring and Planner.RING_ENCLOSURE or 1)
-        for i = 1, ring and #list or math.min(Planner.ENCLOSURE_CANDIDATES, #list) do
-            local c = list[i]
-            c.terms.enclosure = Planner.enclosure(c.x, c.y, summary.all, Planner.ENCLOSURE_RADIUS)
-            c.score = c.score - weight * c.terms.enclosure
-        end
-        table.sort(list, function(a, b) return a.score > b.score end)
-    end
-    -- Line of sight is expensive; refine only the leading candidates. While hiding from
-    -- zombies that have not noticed us, every nearby zombie is a potential watcher.
-    local lastSeen = summary.lastSeen
-    local watchers = {}
-    local pool = (ctx.wantHide and #summary.engaged == 0) and summary.all or summary.engaged
-    for _, z in ipairs(pool) do
-        if z.dist < 20 or pool == summary.engaged then watchers[#watchers + 1] = z end
-    end
-    -- Each sight check is a Java call: the nearest dozen watchers decide concealment.
-    table.sort(watchers, function(a, b) return a.dist < b.dist end)
-    for i = #watchers, 13, -1 do watchers[i] = nil end
-    for i = 1, math.min(Planner.LOS_CANDIDATES, #list) do
-        local c = list[i]
-        local seenBy = 0
-        for _, z in ipairs(watchers) do
-            if dist(z.x, z.y, c.x, c.y) < 30 and world:losClear(z.x, z.y, c.x, c.y, c.z) then
-                seenBy = seenBy + 1
+        if not seen and way ~= false then
+            local out = Rollout.play(doom, { path = Planner.path(me, c, way or nil, speed, gait, world, speed), gait = gait })
+            if out.bites == 0 then
+                return { kind = "go", x = c.x, y = c.y, z = c.z, way = way or nil, gait = gait, speed = speed, safe = true,
+                    why = string.format("to=%.0f,%.0f out of sight", c.x, c.y) }
             end
         end
-        local fromLast = lastSeen and summary.sinceSeen < Threat.ENGAGE_MEMORY
-            and world:losClear(lastSeen.x, lastSeen.y, c.x, c.y, c.z) or false
-        local hidden = (seenBy == 0 and not fromLast) and 1 or -math.min(seenBy, 3) * 0.3
-        c.terms.hidden = hidden
-        c.score = c.score + W.hidden * hidden * hideValue
     end
-    table.sort(list, function(a, b) return a.score > b.score end)
-    local best = list[1]
-    if best then
-        local t = best.terms
-        best.why = string.format("to=%.0f,%.0f prog=%.2f int=%.2f crowd=%.2f encl=%.2f tree=%.2f hid=%s open=%.2f mass=%.1f%s%s",
-            best.x, best.y, t.progress, t.intercept, t.crowd, t.enclosure or 0, t.tree, tostring(t.hidden), t.open, t.mass,
-            ring and " ring" or "", best.way and string.format(" way=%.1f%s", best.way.length, best.way.wall and " over a fence" or "") or "")
-        best.trapped = trapped
-    end
-    return best, list
+    return nil
 end
 
 return Planner

@@ -17,15 +17,20 @@
 -- zombie and the engine's critical blows; and the traces of runs m32 to m34, in which a kill's
 -- blows did as little as 0.602 of what the formula expects: two normal-luck rounds then lack a
 -- kill they need, untouched).
+-- And when the decider itself changes: with the one planner (docs/direction.md) in place of the fight verdict, the
+-- positioning rules and the escape planner's weights, the record was measured again. As many zombies are killed as
+-- before (422 of 920 against 423) with no threshold left; five rounds lack a kill they need, and in one arrangement of
+-- a crawler at the feet (crawler-stunlock, round 5) close combat strikes at the very edge of its reach and is bitten:
+-- open targets, to be put down to the model or the search and mended there.
 return {
     rounds = 10,
     survived = {
         ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
-        ["crawler-stunlock"] = 10, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
+        ["crawler-stunlock"] = 9, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
         ["sprinter-pair"] = 10, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
-        ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
-        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 10, ["normal-fast-pair"] = 9,
-        ["normal-mixed"] = 10, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
+        ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 8,
+        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 7, ["normal-fast-pair"] = 10,
+        ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
     },
 }

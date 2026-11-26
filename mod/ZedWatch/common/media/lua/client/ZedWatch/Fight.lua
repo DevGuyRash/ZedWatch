@@ -39,7 +39,7 @@ function Fight.newState()
 end
 
 -- Walking up to zombie entry `e` at time t: one that the survivor comes no nearer to for a while
--- (no way to it) is left alone for a time (Combat.position skips it).
+-- (no way to it) is left alone for a time (the planner walks up to none such: Rollout.cast).
 local function approaching(f, e, t)
     local a = f.approach
     if not a or a.id ~= e.id or t - a.seenT > 1 or e.dist < a.d - 0.3 then
@@ -537,8 +537,9 @@ end
 
 -- Brain's view of the moment (see Brain.lua): the snapshot, the survivor's state, the
 -- weapon as this session knows it, the character, the fighting level, the escape route.
-function Fight.view(ctl, player, snap, s, t, cornered)
+function Fight.view(ctl, player, snap, s, t)
     local f = ctl.fight
+    markUnreachable(f, s.all, t)
     local prof, learned = Fight.profile(ctl, player)
     local R = Rules.doom
     local busy = 0
@@ -565,7 +566,7 @@ function Fight.view(ctl, player, snap, s, t, cornered)
         me = snap.me, summary = s, prof = prof, learned = learned, toughness = Combat.toughness,
         step = step and { x = step.x, y = step.y, speed = step.speed, left = step.till - t } or nil,
         character = Sense.character(player, prof.item),
-        level = ctl.opts.combatLevel or Combat.WINNABLE, cornered = cornered, fighting = ctl.tactic == "fight",
+        level = ctl.opts.combatLevel or Combat.WINNABLE, plan = ctl.plan, fighting = ctl.tactic == "fight",
         free = free, busy = busy, strikeIn = strikeIn, shoveIn = shoveIn, guard = (up and not recoil) and busy or 0, shoving = shoving,
         floor = (floor and not recoil) and busy or 0, idleFor = Sense.idleFor(player, t), carry = f.carry,
         moving = ctl.moving or false, vx = ctl.motion and ctl.motion.vx, vy = ctl.motion and ctl.motion.vy, goIn = goIn(ctl, player, t),
@@ -674,14 +675,12 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
     end
 end
 
--- Fight when Combat says it can be won (or there is no way out). Returns true while the
--- fight owns the turn.
-function Fight.step(ctl, player, snap, s, t, cornered)
+-- Fight when the plan is a fight (Planner.decide: ctl.plan). Returns true while the fight owns the turn.
+function Fight.step(ctl, player, snap, s, t)
     local f = ctl.fight
     local me = snap.me
     Combat.toughness = Sense.lore().toughness
-    local v = Fight.view(ctl, player, snap, s, t, cornered)
-    markUnreachable(f, s.all, t)
+    local v = Fight.view(ctl, player, snap, s, t)
     local t0 = getTimestampMs()
     local r = Brain.fightStep(v, f)
     if not r.own then
@@ -704,7 +703,7 @@ end
 -- While running away: a strike, shove or step at close quarters when Brain finds it clearly
 -- better than running the escape route. Returns true when the move was taken instead.
 function Fight.opportunity(ctl, player, snap, s, t)
-    local v = Fight.view(ctl, player, snap, s, t, false)
+    local v = Fight.view(ctl, player, snap, s, t)
     local t0 = getTimestampMs()
     local a, why, st = Brain.escapeStep(v)
     if ctl.opts.debug and st then log("sim state", Fight.describeSim(st, "escape")) end
@@ -712,56 +711,6 @@ function Fight.opportunity(ctl, player, snap, s, t)
     why = string.format("while escaping: %s, %d ms", why, getTimestampMs() - t0)
     Fight.execute(ctl, player, snap, a, t, v.prof, why)
     ctl.planWhy = why
-    return true
-end
-
--- With nothing chasing and endurance to spare, walk up to a lone idle zombie (no other
--- within 8 tiles of it) so it is dealt with on our terms, before it notices us; a blow on
--- an unaware zombie from behind is far more likely to be critical. "Clear the area" hunts
--- within 15 tiles; "winnable" only deals with one already within 4. Returns true while
--- hunting.
-Fight.HUNT_RADIUS = 15
-Fight.CLOSE_RADIUS = 4
-
-function Fight.hunt(ctl, player, snap, s, t)
-    local level = ctl.opts.combatLevel or 0
-    if level < Combat.WINNABLE or #s.engaged > 0 then return false end
-    local radius = level >= Combat.CLEAR and Fight.HUNT_RADIUS or Fight.CLOSE_RADIUS
-    local me = snap.me
-    if (me.endurance or 1) < Combat.REST_ENDURANCE or me.down then return false end
-    if Sense.weaponProfile(player, player:getPrimaryHandItem()).unarmed and me.canStomp == false then return false end
-    local target
-    for _, z in ipairs(s.idle) do
-        if not z.down and z.dist < radius and (not target or z.dist < target.dist) then
-            local alone = true
-            for _, o in ipairs(s.all) do
-                if o ~= z and not o.down and Planner.dist(o.x, o.y, z.x, z.y) < 8 then alone = false; break end
-            end
-            if alone then target = z end
-        end
-    end
-    if not target then return false end
-    ctl.tactic = "fight"
-    Motor.standUp(player)
-    local prof = Fight.profile(ctl, player)
-    -- The first blow must land: strike well inside weapon range, not at its edge.
-    local reach = math.max(0.6, prof.range - 0.3)
-    if target.dist <= reach then
-        if Sense.canStrike(player) then
-            ctl.fight.last = { kind = "hunt" }
-            Fight.strike(ctl, player, target.id, prof.name, t)
-            ctl.planWhy = "striking an unaware zombie"
-        end
-        return true
-    end
-    -- Sneak up when allowed: quieter, and it stays unaware longer.
-    ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
-    if not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, target.x, target.y) > 1.0 or ctl.motor.status ~= "working" then
-        ctl.goal = { x = target.x, y = target.y, z = me.z, why = "clearing a lone zombie" }
-        Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, math.max(0.5, reach - 0.1))
-        ctl.moving = true
-    end
-    ctl.fight.waitFor = { target = target.id, range = reach, name = prof.name, untilT = t + 0.6, floor = onFloor(target), prof = prof }
     return true
 end
 

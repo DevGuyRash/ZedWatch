@@ -23,7 +23,7 @@ function Controller.new(player)
     local t = Sense.now()
     return {
         mode = "armed", tactic = "standby", gait = "walk", reason = "watching",
-        model = Model.new(), memory = Threat.newMemory(), gaitState = Gait.newState(),
+        model = Model.new(), memory = Threat.newMemory(),
         motor = Motor.new(), opts = Options.values(),
         lastThinkT = 0, lastPlanT = -1e9, entriesT = -1e9, entries = {},
         lastInputT = t, lastAttackT = -1e9, moveSince = nil, aimSince = nil,
@@ -45,7 +45,7 @@ local function clearTransient(ctl)
     ctl.climb, ctl.tie, ctl.wall = nil, nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
-    ctl.fight.waitFor, ctl.trappedT = nil, nil
+    ctl.fight.waitFor, ctl.plan, ctl.planning = nil, nil, nil
     ctl.watch, ctl.blockedT, ctl.motor.noSteerUntil = nil, nil, nil
     ctl.fight.struck, ctl.fight.struckT, ctl.fight.step = {}, {}, nil
     ctl.fight.approach, ctl.fight.unreachable = nil, {}
@@ -58,7 +58,6 @@ function Controller.engage(ctl, player, reason)
     clearTransient(ctl)
     ctl.fight.killsAtEngage = ctl.fight.kills or 0
     ctl.tactic = "evade"
-    ctl.gaitState = Gait.newState()
     -- A key or aim already held when control is taken (fleeing, aiming in a fight) is not a
     -- request to give it back: only a fresh press after this moment counts.
     ctl.moveSince, ctl.aimSince = nil, nil
@@ -201,7 +200,7 @@ local function think(ctl, player, t)
         ctl.assist, ctl.reason = d.assist, d.reason
         if d.engage then Controller.engage(ctl, player, d.reason) end
         if ctl.assist and ctl.opts.hud and t - (ctl.adviceT or -1e9) > 1.0 then
-            ctl.advice = Tactics.plan(ctl, player, snap, s, t, false)
+            ctl.advice = Tactics.choose(ctl, player, snap, s, t, true)
             ctl.adviceT = t
         end
     end
@@ -253,6 +252,14 @@ function Controller.update(ctl, player)
         end
     end
     if ctl.mode == "engaged" then
+        -- A plan being made goes on a slice a frame, and takes over when it is done.
+        if ctl.planning then
+            local choice = Tactics.planStep(ctl)
+            if choice then
+                ctl.plan = choice
+                if ctl.opts.debug then log(ctl, "debug", "plan: " .. choice.kind .. " " .. choice.why) end
+            end
+        end
         local gait = ctl.moving and ctl.gait or ctl.holdGait or "walk"
         -- A running vault can trip the survivor; walk over fences unless a zombie is so close
         -- that the slower vault is the bigger risk.
