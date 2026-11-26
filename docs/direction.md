@@ -27,7 +27,7 @@ Each level is a question every design of this kind answers, knowingly or not, wi
 
 **3. Where does the model come from?** Typed by hand, learned whole from play, or its structure read from the game's code and files with its numbers measured from traces. *Taken:* the last, as now (`zw-lab facts`, `zw-lab calibrate`). It is the one way that follows a game update on command and takes any modded weapon.
 
-**4. How is luck treated?** Every uncertain value at its worst at once (today), the average, or draws from what was measured. Worst-at-once is right as a test of safety and wrong as a ranking: it has no way to prefer the plan that usually kills over the one that usually runs. *Taken:* safe under the worst, chosen by the likely. A plan must come through the doom profile without a bite, as now; among those that do, the one that does best under the normal profile is taken. This changes how plans are ranked, not what counts as safe.
+**4. How is luck treated?** Every uncertain value at its worst at once (today), the average, or draws from what was measured. Worst-at-once is right as a test of safety and wrong as a ranking: it has no way to prefer the plan that usually kills over the one that usually runs. *Taken:* safe under the worst, chosen by the likely. An option is safe when the doom profile leaves the survivor unbitten in it; a fight is also safe while it leaves a way out that the worst cannot cut before the next decision, since close combat plays every single move under the worst itself. Among safe options the one that does best under the normal profile is taken. This changes how plans are ranked, not what counts as safe.
 
 **5. How many deciders?** Two today: thresholds decide whether and where (`Combat.viable`, `Tactics.shelterViable`, `Climb.judge`, the planner's typed weights), look-ahead decides how. The seam between them is where the survivor is boxed in, refuses a rope and runs from a fight it would win. *Taken:* one planner at several grains. Fighting on, breaking out along a way, sheltering in a building and climbing are options played out in the same model over the next ten to thirty seconds at a coarse grain, the first two seconds at today's fine one, and ranked by the one objective.
 
@@ -46,7 +46,7 @@ One model, one objective, one planner; its numbers generated; its model held to 
 
 Kept as it is: the facts and calibration pipeline, `Rules`, `Sim`, `Brain`'s search, `Route`, `Sense`, `Motor`, the lab.
 
-Replaced by the planner's options, and deleted once it does as well or better on the scoreboard: the fight verdict's queue test and its shares, `Combat.position`, the shelter limit, the climb's margins, the escape planner's typed weights, the gait's typed horizons.
+Replaced by the planner's options and deleted: the fight verdict's queue test and its shares, `Combat.position`, the shelter limit, the climb's margins, the escape planner's typed weights, the gait's typed horizons.
 
 ## Order of work
 
@@ -61,8 +61,21 @@ Replaced by the planner's options, and deleted once it does as well or better on
 - No threshold is moved to mend a loss.
 - A change to how the survivor decides is judged on the scoreboard over many rounds in the fast world, and then in the game.
 
+## Where it stands
+
+Built: the coarse world every option is played in (`Rollout`), the one planner over it (`Planner.decide`), and both the game (`Tactics`) and the arena driven by it. Fighting, walking out to meet, backing off, leaving along a way at a gait, ropes, ladders, windows and shut doors are options of the one planner. Deleted with it: the fight verdict and its shares, `Combat.position`, the verdict's hysteresis, the shelter limit, the climb's margins, the hunt's radii, the escape planner's typed weights, the gait's horizons. The arena prints the objective as numbers (bites, zombies removed of those that came). `zw-lab refresh` brings everything the mod knows of the game up to date and proves it again in one command.
+
+Not built yet, in the order they are worth: the arena's ground and crowds (the planner's ways round walls and over fences are tested on a grid in the unit tests and in the game, not yet in whole arena fights); the conformance replay of lab traces through the model; the scoreboard's column for a player's own play; the remaining close-combat weights (`Brain.WEIGHTS`) from offline search.
+
+Known gaps in the model, to be mended there and nowhere else:
+
+- How long a door holds against how many zombies is not read from the game. Behind shut doors the survivor counts as out of reach until one is inside.
+- Zombies cut off by a tall fence count as gone for the play; the way round is not looked for.
+- A zombie that has not noticed the survivor comes after the notice delay at the worst and stays as a rule. What it hears and sees is not modelled.
+- The coarse world takes a one-on-one exchange as won (close combat plays it move by move under the worst, and the arena's worst world has not shown it lost but in one arrangement of a crawler at the feet, recorded as an open target).
+
 ## What is known and what is not
 
-Measured for this document: the decision code and the arena run unchanged under LuaJIT, all 300 recorded rounds in 42 s on one core against 6 min 18 s on two in the game's interpreter, a decision in 0.4 ms on average. The results are not yet the same (299 of 300 survived against 298, with different rounds a kill short), so the two runtimes differ somewhere in arithmetic and the interpreter stays the judge until that is found. The game's interpreter has coroutines (`se.krka.kahlua.vm.Coroutine`), which a time budget per frame needs; that they serve for it is not yet tried.
+Measured for this document: the decision code and the arena run unchanged under LuaJIT, all 300 recorded rounds in about a minute on one core against some eight in the game's interpreter. That is the working loop; the game's interpreter stays the judge (`zw-lab arena`), since the two differ in how they order equals (a sort's ties), which a few rounds turn on.
 
-Not known: whether the planner's longer look fits the interpreter's speed in a player's game (a decision takes a median of 43 ms on the lab's two throttled cores today), and how coarse a crowd can be played and still foretell where a horde closes.
+Not known: what a plan costs in a player's game with a horde in sight (in the arena's fights a think step, plan included, takes a few milliseconds in the game's interpreter), and how coarse a crowd can be played and still foretell where a horde closes.

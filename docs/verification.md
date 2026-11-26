@@ -807,3 +807,36 @@ Run m34 left three gaps. Two fast shamblers coming over a low fence together are
 ## Limits of this evidence
 
 One client at 25 to 38 fps in software rendering on Linux, kept to two of the machine's cores. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping, even though ZedWatch shoves a zombie at bite range. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
+
+## The one planner (twelfth round)
+
+The decider itself was replaced ([direction](direction.md)): the fight verdict and its shares, the positioning rules, the verdict's hysteresis, the hunt's radii, the shelter limit, the climb's margins, the escape planner's weights and the gait's horizons are gone, and one planner plays every option forward in a coarse world (`Rollout`) under the worst and the usual case and takes the best safe one. Nothing was tuned: the numbers in it are the engine's, the measurements and the survivor's own.
+
+### In the arena (the game's interpreter)
+
+| | Rounds survived | Rounds with a bite | Zombies killed |
+|---|---|---|---|
+| The record before (thresholds) | 298 of 300 | 0 | 423 of 920 |
+| The one planner | 292 of 300 | 1 | 422 of 920 |
+
+As many zombies are killed with no threshold left. What it does better: a minute of zombies from every side (`endless-minute`) ends with 16 killed where it was 7, both fast shamblers are killed in all ten `normal-fast-pair` rounds (nine before), the hunted rounds are all survived. What it does worse, recorded in `tests/arena/baseline.lua` as open targets: seven rounds lack a kill they need (`normal-trio` three, `standoff-and-fast` two, `normal-mixed` and `normal-stragglers` one each), where the plan wavers between fighting and leaving until the round is over; and in one arrangement of a crawler at the feet (`crawler-stunlock`, round 5) close combat strikes at the very edge of its reach and is bitten again and again. That one is close combat's own (the same code as before, in a moment the old opening never reached), and is to be mended there.
+
+The unit tests carry the planner's ways round walls and over fences on a grid (`test_planner`: out of a walled yard by its gate, over a fence that can be climbed, never into a corner with pursuers coming) and the coarse world's rules against values worked out by hand (`test_rollout`).
+
+A think step with a whole plan in it takes 1 to 26 ms on average in the game's interpreter on the lab's two cores, and up to 115 ms at the worst. In the game a plan is therefore made in slices, a few plays a frame (`Planner.SLICE`), and takes over when it is done.
+
+### In the game (run p1)
+
+The lab's client could not get a graphics context on the machine's card while this round was run (the card was in use), so p1 was played on the software renderer, at about four frames a second on the lab's two cores: enough to show the new code running in the real game, not enough to judge a fight by (the lab's own rule: under fifteen frames a second the timings are the machine's).
+
+| Scenario | Result |
+|---|---|
+| `field-shamblers` | untouched |
+| `indoor-start` | untouched, behind shut doors (the planner's option) |
+| `yard-fast` | untouched, out over the fence |
+| `rope-up-escape` | untouched, up the rope (the planner's option) |
+| `clear-lone-idle` | untouched, the zombie killed |
+| `fight-lone-shambler` | two hits at four frames a second: no verdict |
+
+No think step raised an error, and plans ran in slices as designed (coroutines work in the game's Lua). The whole catalog on the graphics card is still to be played on this code.
+

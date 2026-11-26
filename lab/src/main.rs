@@ -81,6 +81,11 @@ enum Cmd {
         #[arg(long)]
         accept_engine: bool,
     },
+    /// After a game update, or with new traces: everything the mod knows of the game brought up to date and proved
+    /// again, in one go. Reads the game's facts anew (as `facts`), measures anew from the lab's traces (as
+    /// `calibrate`), then runs the unit tests and the arena on the result. Nothing is typed by hand; where the
+    /// engine's own code has changed, `facts` stops and names what to re-read.
+    Refresh,
     /// Measure what no game file holds (how long zombies reel from blows and shoves, how long
     /// a bite leaves the survivor reeling) from the lab's combat traces into Measured.lua; with
     /// --check, fail when the committed file no longer matches the traces at hand.
@@ -206,6 +211,18 @@ fn main() -> Result<()> {
         }
         Cmd::Facts { check, accept_engine } => facts::run(&game::game_dir(cli.game.as_deref())?, check, accept_engine)?,
         Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
+        Cmd::Refresh => {
+            let game = game::game_dir(cli.game.as_deref())?;
+            println!("REFRESH 1/4 the game's facts");
+            facts::run(&game, false, false)?;
+            println!("REFRESH 2/4 what play has shown");
+            calibrate::run(&[], false)?;
+            println!("REFRESH 3/4 the unit tests");
+            kahlua::run(&game, None)?;
+            println!("REFRESH 4/4 the arena");
+            kahlua::arena(&game, None, "", 10, 0, "", 0)?;
+            println!("REFRESH done: review the diff of GameFacts.lua, Measured.lua and tests/arena/weapons.lua");
+        }
         Cmd::Tune { evidence, train_rounds, train_first, valid_rounds, valid_first, passes, workers, margin, resume } => tune::run(
             &game::game_dir(cli.game.as_deref())?,
             &evidence,
