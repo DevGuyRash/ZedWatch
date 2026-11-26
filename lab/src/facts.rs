@@ -992,6 +992,17 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
         let wall = seconds(&node("climbwall/start.xml")?, &index)? + over("climbwall/success.xml")?;
         let struggle = wall + seconds(&node("climbwall/struggle.xml")?, &index)?;
         writeln!(out, "    vaults = {{ walk = {}, run = {}, wall = {}, struggle = {} }},", num(walk), num(run), num(wall), num(struggle))?;
+        // ... and how much slower it walks and jogs among trees than on open ground: its in-trees clips' pace (their
+        // speed the engine's WalkSpeedTrees, 1 for most, and a jog's 1.1 of it) over its plain ones'.
+        let free = |file: &str| -> Result<f64> {
+            let clip = node(file)?;
+            let anim = clip.anim.as_deref().with_context(|| format!("{file} has no clip"))?;
+            let path = index.get(&anim.to_lowercase()).with_context(|| format!("no clip {anim}"))?;
+            Ok(root_travel(path)? / clip_seconds(path)?)
+        };
+        let walk_open = pace(&node("movement/defaultWalk.xml")?, &index, 1.0)?;
+        let run_open = pace(&node("run/defaultRun.xml")?, &index, 1.0)?;
+        writeln!(out, "    trees = {{ walk = {}, run = {} }},", num(free("movement/inTrees.xml")? / walk_open), num(free("run/inTrees.xml")? * 1.1 / run_open))?;
     }
     out.push_str("    combat = {\n");
     let mut keys = 0;

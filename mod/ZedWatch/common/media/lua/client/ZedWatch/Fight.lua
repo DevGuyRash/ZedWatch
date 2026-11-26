@@ -560,6 +560,7 @@ function Fight.view(ctl, player, snap, s, t, cornered)
         shoveIn = busy + (shove and (delay or 0) or R.shoveAfter / R.delayRate)
     end
     local step = stepUnder(ctl, t)
+    local trees = player:isInTrees() and Rules.facts.trees or { walk = 1, run = 1 }
     return {
         me = snap.me, summary = s, prof = prof, learned = learned, toughness = Combat.toughness,
         step = step and { x = step.x, y = step.y, speed = step.speed, left = step.till - t } or nil,
@@ -569,9 +570,9 @@ function Fight.view(ctl, player, snap, s, t, cornered)
         floor = (floor and not recoil) and busy or 0, idleFor = Sense.idleFor(player, t), carry = f.carry,
         moving = ctl.moving or false, vx = ctl.motion and ctl.motion.vx, vy = ctl.motion and ctl.motion.vy, goIn = goIn(ctl, player, t),
         stopIn = stopIn(ctl, player), gait = gaitOf(ctl), bumpFor = f.bump and t - f.bump.t or nil, bumps = f.bump and f.bump.n or nil,
-        -- (One that may not run only walks.)
-        walk = ctl.model:playerSpeed("walk"), run = ctl.model:playerSpeed(snap.me.canRun == false and "walk" or "run"),
-        sprint = ctl.model:playerSpeed(snap.me.canRun == false and "walk" or "sprint"),
+        -- (One that may not run only walks; among trees, at its in-trees clips' pace.)
+        walk = ctl.model:playerSpeed("walk") * trees.walk, run = ctl.model:playerSpeed(snap.me.canRun == false and "walk" or "run") * trees.run,
+        sprint = ctl.model:playerSpeed(snap.me.canRun == false and "walk" or "sprint") * trees.run,
         routeGoal = Fight.routeGoal(ctl), canMove = canMove(snap.me.z), near = Fight.NEAR, sight = Sense.sight(snap.me.z),
     }
 end

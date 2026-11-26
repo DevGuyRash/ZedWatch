@@ -78,6 +78,7 @@ return {
     },
     windows = { climb = 1.3542, open = 1.75, smash = 1.875 },
     vaults = { walk = 1.4808, run = 0.4167, wall = 2.4722, struggle = 3.25 },
+    trees = { walk = 0.3205, run = 0.2386 },
     combat = {
         BASE_WEAPON_DAMAGE_MULTIPLIER = 0.3,
         WEAPON_LEVEL_DAMAGE_MULTIPLIER_INCREMENT = 0.1,
