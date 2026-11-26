@@ -100,7 +100,7 @@ fn round4(v: f64) -> f64 {
 /// Run the arena's run.lua with `args` (after the script name) and return its output.
 fn arena(game_dir: &Path, classpath: &str, args: &[String]) -> Result<String> {
     let root = package::repo_root();
-    let output = game::java(game_dir)
+    let output = game::tool_java(game_dir)
         .arg("-cp")
         .arg(classpath)
         .arg("KahluaRunner")

@@ -3,7 +3,6 @@
 use crate::{game, package};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
-use std::process::Command;
 
 /// Compile the Kahlua runner and the facts probe against the game's jar; returns the
 /// classpath to run them with.
@@ -11,7 +10,7 @@ fn runner(game_dir: &Path) -> Result<String> {
     let root = package::repo_root();
     let classes = root.join("target/kahlua");
     std::fs::create_dir_all(&classes)?;
-    let status = Command::new("javac")
+    let status = game::tool(Path::new("javac"))
         .args(["--release", "25", "-nowarn", "-d"])
         .arg(&classes)
         .arg("-cp")
@@ -35,7 +34,7 @@ pub fn classpath(game_dir: &Path) -> Result<String> {
 /// line (see the probe).
 pub fn probe(game_dir: &Path) -> Result<String> {
     let classpath = runner(game_dir)?;
-    let output = game::java(game_dir).arg("-cp").arg(&classpath).arg("FactsProbe").output()?;
+    let output = game::tool_java(game_dir).arg("-cp").arg(&classpath).arg("FactsProbe").output()?;
     if !output.status.success() {
         bail!("the facts probe failed: {}", String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or(""));
     }
@@ -88,7 +87,7 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
     let classpath = runner(game_dir)?;
     let root = package::repo_root();
     let modules = package::mod_source().join("common/media/lua/client");
-    let output = game::java(game_dir)
+    let output = game::tool_java(game_dir)
         .arg("-cp")
         .arg(&classpath)
         .arg("KahluaRunner")
@@ -146,7 +145,7 @@ pub fn run(game_dir: &Path, filter: Option<&str>) -> Result<()> {
     }
     let mut failed = Vec::new();
     for name in &names {
-        let output = game::java(game_dir)
+        let output = game::tool_java(game_dir)
             .arg("-cp")
             .arg(&classpath)
             .arg("KahluaRunner")

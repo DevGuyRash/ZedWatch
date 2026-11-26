@@ -82,6 +82,10 @@ fn install_mods(mods: &Path, package_mod: &Path, fixtures: &[PathBuf]) -> Result
     Ok(ids)
 }
 
+/// The client's window: small, as it is drawn in software and the machine is its user's.
+const WIDTH: u32 = 800;
+const HEIGHT: u32 = 600;
+
 /// Start Xvfb with `-displayfd` and return the child plus its display name.
 fn start_display(log: &Path) -> Result<(Child, String)> {
     let mut fds = [0; 2];
@@ -92,7 +96,7 @@ fn start_display(log: &Path) -> Result<(Child, String)> {
     let write_fd = write.as_raw_fd();
     let mut command = Command::new("Xvfb");
     command
-        .args(["-displayfd", &write_fd.to_string(), "-screen", "0", "1280x900x24", "-nolisten", "tcp"])
+        .args(["-displayfd", &write_fd.to_string(), "-screen", "0", &format!("{WIDTH}x{HEIGHT}x24"), "-nolisten", "tcp"])
         .stdout(File::create(log)?)
         .stderr(Stdio::from(File::options().append(true).open(log)?));
     // The write end must survive exec; clear CLOEXEC on it for the child only.
@@ -144,6 +148,33 @@ fn die_with_parent(command: &mut Command) {
 fn fcntl_clear_cloexec(fd: i32) -> i32 {
     const F_SETFD: i32 = 2;
     unsafe { fcntl(fd, F_SETFD, 0) }
+}
+
+/// What has been added to `log` since `offset`, which is brought up to its end (`None`: no such file yet), and whether
+/// the game has started it anew since: its console log, once it has grown to some megabytes. A shorter log is read
+/// from its start.
+fn tail(log: &Path, offset: &mut u64) -> Result<Option<(String, bool)>> {
+    let Ok(mut file) = File::open(log) else { return Ok(None) };
+    let anew = file.metadata()?.len() < *offset;
+    if anew {
+        *offset = 0;
+    }
+    file.seek(SeekFrom::Start(*offset))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    *offset += bytes.len() as u64;
+    Ok(Some((String::from_utf8_lossy(&bytes).into_owned(), anew)))
+}
+
+/// The line with `needle` near the end of `log`, if there is one.
+fn near_end(log: &Path, needle: &str) -> Option<String> {
+    const NEAR: u64 = 1 << 20;
+    let mut file = File::open(log).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(NEAR))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes).lines().rfind(|l| l.contains(needle)).map(|l| l.trim_end().to_string())
 }
 
 impl Session {
@@ -226,7 +257,7 @@ impl Session {
         std::fs::write(
             client_cache.join("options.ini"),
             format!(
-                "version=8\nwidth=1280\nheight=900\nfullScreen=false\nborderless=false\ntutorialDone=true\n\
+                "version=8\nwidth={WIDTH}\nheight={HEIGHT}\nfullScreen=false\nborderless=false\ntutorialDone=true\n\
                  doneNewSaveFolder=true\nshowFirstTimeSneakTutorial=false\nshowFirstTimeSearchTutorial=false\nshowSurvivalGuide=false\n{}",
                 accepted_terms()?
             ),
@@ -242,6 +273,7 @@ impl Session {
             .arg(format!("-cachedir={}", client_cache.display()))
             .args(["-nosteam", "-nosound", "-novoip", "-modfolders", "mods"])
             .env("DISPLAY", &display_name)
+            .env("LP_NUM_THREADS", game::TOOL_THREADS)
             .stdout(File::create(dir.join("client.log"))?)
             .stderr(Stdio::from(File::options().append(true).open(dir.join("client.log"))?))
             .spawn()
@@ -325,12 +357,10 @@ impl Session {
     fn wait_log(&mut self, log: &Path, offset: &mut u64, needle: &str, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
         let mut carry = String::new();
+        let mut lost = false;
         loop {
-            if let Ok(mut file) = File::open(log) {
-                file.seek(SeekFrom::Start(*offset))?;
-                let mut text = String::new();
-                file.read_to_string(&mut text)?;
-                *offset += text.len() as u64;
+            if let Some((text, anew)) = tail(log, offset)? {
+                lost |= anew;
                 carry.push_str(&text);
                 while let Some(end) = carry.find('\n') {
                     let line: String = carry.drain(..=end).collect();
@@ -339,6 +369,10 @@ impl Session {
                         return Ok(line.trim_end().to_string());
                     }
                 }
+            }
+            // What the log held last as it was started anew is only in the process's output.
+            if lost && let Some(line) = near_end(&self.dir.join("client.log"), needle) {
+                return Ok(line);
             }
             self.check_alive()?;
             if Instant::now() > deadline {
@@ -377,7 +411,7 @@ impl Session {
                 .map(|t| t.contains("exit zombie.gameStates.LoadingQueueState"))
                 .unwrap_or(false);
             if loaded {
-                let _ = Command::new("xdotool").env("DISPLAY", &display).args(["mousemove", "640", "450", "mousedown", "1"]).status();
+                let _ = Command::new("xdotool").env("DISPLAY", &display).args(["mousemove", &(WIDTH / 2).to_string(), &(HEIGHT / 2).to_string(), "mousedown", "1"]).status();
                 std::thread::sleep(Duration::from_millis(1500));
                 let _ = Command::new("xdotool").env("DISPLAY", &display).args(["mouseup", "1"]).status();
             }
@@ -387,7 +421,7 @@ impl Session {
     /// Hold a key on the private display for `hold` (xdotool key names, e.g. "w", "Insert").
     pub fn press(&self, key: &str, hold: Duration) -> Result<()> {
         let run = |args: &[&str]| Command::new("xdotool").env("DISPLAY", &self.display_name).args(args).status();
-        run(&["mousemove", "900", "300"])?;
+        run(&["mousemove", &(WIDTH * 7 / 10).to_string(), &(HEIGHT / 3).to_string()])?;
         run(&["keydown", key])?;
         std::thread::sleep(hold);
         run(&["keyup", key])?;
@@ -456,4 +490,33 @@ pub fn stop_recorded(dir: &Path) -> Result<()> {
         unsafe { kill(*pid, 9) };
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_console_log_started_anew_is_read_from_its_start() {
+        let dir = std::env::temp_dir().join(format!("zedwatch-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("console.txt");
+        let mut offset = 0;
+        let read = |offset: &mut u64| tail(&log, offset).unwrap().unwrap();
+        assert_eq!(tail(&log, &mut offset).unwrap(), None);
+        std::fs::write(&log, "one\ntwo\n").unwrap();
+        assert_eq!(read(&mut offset), ("one\ntwo\n".to_string(), false));
+        std::fs::write(&log, "one\ntwo\nthree\n").unwrap();
+        assert_eq!(read(&mut offset), ("three\n".to_string(), false));
+        // (Shorter than what was read: the game began it again.)
+        std::fs::write(&log, "four\n").unwrap();
+        assert_eq!(read(&mut offset), ("four\n".to_string(), true));
+        assert_eq!(read(&mut offset), (String::new(), false));
+        // What was lost with it is found in another log.
+        std::fs::write(&log, format!("ACK 1 ok\r\n{}ACK 2 ok\nmore", "x".repeat(2 << 20))).unwrap();
+        assert_eq!(near_end(&log, "ACK 1 "), None);
+        assert_eq!(near_end(&log, "ACK 2 ").map(|l| l.ends_with("ACK 2 ok")), Some(true));
+        assert_eq!(near_end(&dir.join("none"), "ACK 2 "), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

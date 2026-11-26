@@ -110,8 +110,8 @@ enum Cmd {
         /// Passes of one-step moves; each keeps the best move if it earns its margin.
         #[arg(long, default_value_t = 3)]
         passes: u32,
-        /// Arena processes at once (at the lowest CPU priority).
-        #[arg(long, default_value_t = 8)]
+        /// Arena processes at once (each kept to the lab's two cores at the lowest CPU priority).
+        #[arg(long, default_value_t = 1)]
         workers: usize,
         /// Rounds a move must survive beyond the incumbent's to be kept.
         #[arg(long, default_value_t = 3)]
