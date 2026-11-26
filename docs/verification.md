@@ -615,6 +615,194 @@ In the round that failed in m21, as in m20's and m19's round 2 of `fight-mixed-t
 
 Runs m20 and m21 were added to the calibration. They changed no doom value (m20's slower idle turns moved `turnIdle`'s least from 2.566 to 2.537 rad/s, which is in the arena's last rows).
 
+## What a zombie is, what the press does and where a blow reaches (eleventh round)
+
+This round set out to close the gaps the tenth left open (two kinds of stand-off, run m13's resisting zombie, floor blows that hit legs, a crawler that lives through a blow) and to take what was still typed by hand from the game. Each gap led into the engine's code, and each time the code showed that the model, and in two places the lab itself, had been wrong. Everything below is read by `zw-lab facts`, measured by `zw-lab calibrate` or read live; what the lab's traces say of it is given with it.
+
+### The lab's own zombies were not the game's
+
+The lab made every zombie with a health of 1.0, a parameter of `addZombiesInOutfit`, and the model took that for the game's. The engine gives one 1.8-2.1 under normal toughness, 3.5-3.8 under tough, 0.5-0.8 under fragile and 0.5-3.8 under random (`IsoZombie.resetForReuse`), and random is what the Apocalypse and Outbreak presets and the lab's own server have. Zombies of the old lab were weaker than most of the game's, so every kill count in the rounds above is of zombies of 1.0 health. The server fixture now makes each as the engine would, and the arena's have the same health, drawn apart from the fight's dice.
+
+Two other faults of the lab's are mended. A zombie made in a tree's square stands in it, where nothing walks and few blows reach: the fixture now looks for an open square. And zombies were put on alert by the server's word alone, which some never acted on: the client now sets their target and has them path to the survivor, again every eight seconds in a hunt. Staging is checked (the client must have seen every zombie; the lab spawns again when it has not, and plays a round whose staging failed again), so a fight now requires the kills of everything it set up.
+
+### What the engine does
+
+Each of these was read from the bytecode, and those the traces can show were checked against them.
+
+- **Repeated blows.** From the fourth damaging blow a zombie takes (stomps count, shoves do not, and the engine never forgets one), a blow does (how many it has taken by then, less 2) times 1.5: three times as much, four and a half, six (`IsoGameCharacter.Hit`). Run m22 shows it: of an unarmed survivor's stomps on one zombie, all 0.15 tiles off, the second did as much as the first (0.237 of its health), the third, a critical one, twice that, and the fourth, fifth and sixth 2.9, 2.9 and 4.1 times, where the rule has 3, 4.5 and 6 and its clothes kept 28 percent off three of the ten parts a stomp on the body picks from. Fourth weapon blows traced since, set against their distance, did 1.8 to 3.2 times the ones before (an axe rolls 0.57 to 1.43 of its mean). The count is read live (`getHitTime`). Eight fourth blows in the older traces, which do not give the engine's count, did not show it; what they were is not known, and the calibration leaves such kills out.
+- **Clothes.** A zombie's clothes keep half their scratch and all their bite defence off a blow on the part it hits, times the sandbox's `ZombiesArmorFactor` (2 on the lab's server), at most its `ZombiesMaxDefense` (`calculateTotalDefense`). A standing blow picks one of ten parts (hands to neck). The client can read it (`getBodyPartClothingDefense`), and ZedWatch does, for zombies within eight tiles. This and the repeated blows explain most of run m13's resisting zombie, which took three blows at close range (the reach factor below) in an outfit the old trace does not give; the question the tenth round left to the user is answered by reading the game rather than by a doom that covers for it.
+- **Where a floor blow lands.** The first bone of head, spine, calves and feet that is within 0.28, 0.28, 0.13 and 0.23 tiles of a line along the survivor's facing, as long as the weapon and half a tile more (a stomp's 0.3), in tenths (`calculateHitData`, `DoSwingCollisionBoneCheck`); none of them and the blow does nothing. The bones' places come from the lying clips, times the model's scale in the world, 1.5. A bat's line meets a body feet first from 1.19 tiles (traced hits on the body at 1.18 and 1.19), and a downed zombie's head only from 0.76 (an axe's from 0.64: traced, 0.64 the head and 0.73, 0.76 and 0.86 the body); a stomp's head from 0.11 (traced: at 0.04 four of four, at 0.15 none of seven).
+- **How fast zombies go.** Their clips' root motion, times the node's speed, times the animation sets' motion scale of 1.6. Shamblers 0.42-0.64 tiles/s, fast ones 1.05-1.46, a crawler 0.68 (the model had 0.35), a lunge 1.52 for most (the doom model had 2.7) and a sprinter's 4.08.
+- **How far a blow reaches.** To the nearest of a standing zombie's head, pelvis and own place (`getNearestTargetPosAndDot`), and 0.2 tiles farther to one lunging at the survivor (`isMeleeAttackRange`). A lunging zombie's head leans 0.29-0.35 tiles forward, one that bites up to 0.55 as its bite lands, one reeling from a blow 0.23-0.30 over the last part of it, from the clips. So an axe of MaxRange 1.2 reaches a lunging zombie whose place is 1.69 tiles off (the model had 1.15), a shove one 1.59 off (it had 0.85, with everything inside 0.35 missed: shoves hit at 0.02).
+- **MinRange is the press's.** Nothing at the collision asks for a least distance (the model had 0.5). At the press, a standing zombie found with its nearest part inside the weapon's MinRange (0.61 for 295 of 354 melee weapons) turns the swing into a shove (`calculateAttackVars`): of 119 swings ZedWatch chose in runs m22 and m23, 16 were shoves in the end, all at zombies within 0.9 tiles.
+- **No blow at the floor past a standing zombie.** While a standing zombie with a target is within 1.5 tiles in front (`shouldIgnoreProneZombies`, the player's "ignore prone zombies" option), or in the weapon's own reach and cone, the press aims at no zombie on the floor.
+- **Sight.** A blow passes only where the line of squares to its zombie is clear (`LosUtil.lineClear`). A big tree's square blocks sight, and with it every diagonal past it: 10 of some 170 traced strikes were lost to that, eight of them one after another at a zombie lying 0.99 tiles away.
+- **The melee delay.** After a swing the engine lets no strike be pressed until a delay of 12 thirtieths of a second has run down, 8 after a shove, 5 after a stomp (the animations' `SetMeleeDelay`, at 30 a second). The model had none. The survivor may move meanwhile, which ZedWatch did not: it stood still. A shove after a weapon's blow waits only 2 (the shove key's own rule in `IsoPlayer`), which ZedWatch now uses.
+- **Several hits.** A blow hits one zombie unless the sandbox's `MultiHitZombies` is on (off by default and in most presets); then a swing the weapon's hit count and a shove three.
+- **Endurance.** `processWeaponEndurance` and `applyMeleeEnduranceLoss`, from the weapon's weight, the moodles and the traits, all read live.
+
+
+### What run m24's traces showed next
+
+- **A reel starts over with every blow.** The state a zombie reels in stays the same when it is struck again, but its reaction begins anew: ten zombies struck a second time while reeling, and let be, came on 1.78-1.95 s after the second blow, as long as after a first (1.63-1.97 s for all but three of 100). ZedWatch timed reeling from when the state began, so from the second blow on it took the zombie to be free again and shoved it: of the 25 strikes it pressed in m24 at a reeling zombie within a tile, six were shoves for that, and the stun-lock an axe can hold (a blow every 1.5 s, a reel of 1.6) was never held. What every zombie near is doing is now watched each frame, and a reel is timed from the last blow (`Sense.watch`, `Threat.watched`).
+- **Where a reeling zombie's head is.** Thrown back at first (it is then at most 0.10 tiles nearer than its place), it leans in again, 0.19 at 0.8 s, 0.25 at 0.9, 0.30 at 1.1 and steadily 0.23-0.26 from 1.5 s (`GameFacts.leans.hit`, the melee reactions' clips every tenth of a second). The traces agree wherever they say anything: pressed 0.80-0.95 s after the last blow, swings at zombies 0.75 and 0.80 off were swings, one at 0.76 was a shove, and 18 pressed 1.0-1.3 s after it at 0.92-1.03 were all swings. The model had 0.30 for the whole last half.
+- **What counts as on the floor.** A knocked-down zombie does from 0.32-1.38 s into its fall (its nodes' SetOnFloor; the end of the fall for those without) until 1.25-1.98 s into getting up; before and after it is struck as a standing one. The 41 readings in the traces taken during a fall or getting up agree (not on the floor up to 0.50 s into a fall from a blow, on it from 0.54 s; from 1.1 s in a shove's; on it up to 0.81 s into getting up, not from 1.32 s), and run m25 had one of the falls without it: a zombie shoved down critically was still no target for a stomp 1.07 s later. The model had every knocked-down zombie on the floor throughout, its last 0.8 s included, when it takes a standing blow and reels.
+- **Which of several a floor blow takes.** One getting up before a crawler before the others, the nearest of its kind (`MeleeTargetComparator`), whichever it was meant for. And it is the press that decides whether it is a floor blow at all: a swing timed for a zombie still out of reach goes to a crawler at hand and guards nothing, a shove with nobody standing in reach stomps one at the feet.
+- **Knives.** While no more than one zombie is after the survivor, a knife's swing inside its MinRange is a stab and not a shove (`closeKill`).
+- **Motion.** Plans began every move as if the survivor stood still. A survivor already walking goes on for 0.12 s as it stops to strike, a quarter of a tile, and one just sent off is under way only when it has set off: both are in the plans now, and the reflex judges where it would come to a stand.
+
+### What normal luck showed
+
+Run m25 played eight fights of nine as they should, with 44 strikes and 44 hits and not one bite begun, and then ran from `fight-all-four` for 150 seconds, untouched, with one of its four zombies dead. The verdict had flapped: a fight taken up, three seconds later judged too dense (a kill now counts the melee delay: 6.9 s where it had been 5.4), run from, taken up again. Run m26, with the first fixes, stayed in the fight and stood there undecided for 48 s: wait, step back, walk up, each for a second. The arena had shown neither, because it only had doom, where running is right.
+
+So the arena got the lab's fights under normal luck (three shamblers, two fast ones, a crawler with a shambler and a fast one, one of each, and six stragglers), each zombie with a walk type of its own class, and the engine's critical blows, which knock a zombie down (27 % of m24's blows were critical). They had to be won. Played twenty rounds each they brought 289 bites in a world no plan should lose to, since every plan is made for worse luck than it has. Each bite traced back to a place where the plan and the world differed, or where the worst case was not the worst:
+
+- a blow timed for a reeling zombie coming on, taken to recover at the soonest; reeling on it stood out of reach, and the survivor had committed for nothing (bites 289 to 61);
+- "a step under way is finished": the survivor walked on with its old step when the planner had just chosen to run from a bite (bites 61 to 0 of 540 rounds);
+- walking up to a downed zombie past one standing at hand: planned with a slow start, a fast one ran into it;
+- a strike on the way in pressed with the quarter tile the survivor goes on, before it was under way at all;
+- a strike timed for the arrival of a zombie standing still in its bite;
+- no move on offer that ran for longer than 0.6 s, so that getting away looked as dangerous at its end as staying;
+- close combat beginning 4.5 tiles off, where the only thing the next two seconds could show was that farther is safer, so that three shamblers were stepped back from for as long as they came; stepping back "to space them out" from zombies of one pace, which never does; and every threshold of the positioning layer crossed and recrossed from one think step to the next.
+
+And the planner's own short sight: at arm's length of one zombie under doom, a shove buys exactly the time for the next shove, for ever (40 seconds of it). What the survivor could strike at the end of a plan now counts (an opening: a swing pressed before the zombie is inside MinRange), and it makes room instead.
+
+### What the planner lacked
+
+The same rounds showed what was not a mismatch but short sight. At arm's length of one zombie under doom a shove buys exactly the time for the next shove: the survivor shoved one for 40 seconds. A plan's end now counts what the survivor could strike then (an opening: a swing pressed before the zombie that comes first is inside MinRange), and it makes room instead; a zombie that may not come opens nothing, or standing and watching it would be worth as much as striking it. And the escape planner had no reason not to run through zombies at its heels: with a sprinter on it every way is as cut off as any other and ends as far from it, so once it ran straight over them. Ways that lead past a zombie at hand now count (`Planner.through`).
+
+### What the damage really is
+
+The tenth round's share of a blow's damage (doom 0.462 of the formula's) was mostly an artefact: a kill's last blow does more than the zombie has left, so judging a kill by what it took at least counts every overkill as weakness. `zw-lab calibrate` now bounds it from both sides: the kills whose blows but the last are all traced put the share between a least (under which some kill would have come sooner than it did) and a greatest (criticals): 0.879 and 6.201 from 71 kills, the median 1.013, and, with runs m32 to m34, 0.602 and 6.201 from 95, the median 1.029. The formula was right all along; what had looked like resisting zombies was the reach factor, clothes and overkill.
+
+The same look at the reactions showed 23 of 621 traced hit reactions and 211 of 578 staggers that follow no blow of the survivor's: a zombie whose bite is fended off staggers too. Only those within 0.4 s of a blow of ours now count.
+
+### Where plan and world still differed
+
+Every lost arena round was traced until the plan that lost it and the world that followed agreed. Each of these was a place where they did not:
+
+- A blow's soonest landing was taken as its latest with everything moved back; now what it would have found at its soonest is looked up then, and a blow counts only on who it finds both times, for the lesser damage of the two.
+- A press that may or may not find its zombie on the floor, depending on how far the look has come round, counts for nothing (it guards no bite and hits nobody) unless it is the same either way.
+- The survivor lost what it had gone in the moment it changed its mind; a crawler's attack was decided at a place it had already left, or, coming to a stand, had not yet reached.
+- A strike fired by an ambush could be pressed before that ambush had begun, with the look still on its way.
+- A reeling or downed zombie counted in the fight verdict as coming later, not as something to be struck at once, so a fight was dropped after its first blow.
+- In the lab, kills and bites while a scenario was still being staged were not counted.
+
+### Zombies that climb (runs m29 and m30)
+
+A zombie that comes over a low fence, or in through an open or broken window, goes by one clip, set as it starts and read live (`ClimbFenceOutcome`, `ClimbWindowOutcome`): `GameFacts.climbs` has each outcome's clip from the game's files, when it lies on the floor, how far it comes and, lunging, when its hand is checked and how far that reaches. The traces (115 readings of lying down, standing up and being done, of climbs within six tiles and seen from their start) run -0.06 to 0.49 s later than the clips, median 0.063. Two in three lunge of those that start within 3.9 tiles of their target; the hand is checked once, within a tile of it the survivor staggers for 2.08 s or falls.
+
+The Sim's zombies climb by those clips, the planner plays a zombie behind a fence both coming over it and round it, strikes one where it lies, and keeps out of a lunge's reach. In the lab's two new fence fights (`fight-fence-shamblers`, `fight-fence-fast`: run m30) the survivor killed 10 of 10 over four rounds, untouched.
+
+### What a plan leaves to no answer
+
+Plans end after two seconds or so, and a bite that lands just after that was nobody's. One `window-breach` round was lost to a plan that stepped back from three zombies: it had only begun to step, its survivor counted as on the move and so as safe, and the bite landed 0.2 s after the plan's end. Now a plan is played on for as long as something can no longer be answered: for each zombie whose bite is due before the survivor could guard against it, strike it or be out of its reach (`answerIn`: free, the melee delay over, answered, the look turned), the bite counts as the plan's if it lands, the survivor going on as it goes; and a lunging climber's hand counts against a survivor on the move unless its way takes it out of reach. `window-breach` went from 56 of 60 rounds with 28 bites to 60 of 60 with none.
+
+### Running into zombies
+
+The model had a survivor that comes within 0.65 tiles of a standing zombie ahead of it, at any pace, stopped for half a second, under doom always on the ground. None of that is what the engine does (`IsoMovingObject.separate`, read in full):
+
+- only a survivor on the run (a jog or a sprint) bumps, within the two bodies' widths (0.24 and 0.3 tiles), whichever way it goes: past a zombie at its back too;
+- the zombie reels (`BumpedState`): its clip runs 2.08 s from the front and 2.29 s from behind, and whatever it was at, a bite too, is over;
+- the survivor falls for certain if it sprints; otherwise only if its last bump is under 1.5 s ago, one time in (10 + Fitness + Strength, less 3 for every bump in a row, and by its build and drunkenness); and since it bumps two that are within reach at once in turn, frame after frame, it falls between two for certain;
+- if it does not fall it goes on, bumping (it can do nothing else for half a second), the way its body faces.
+
+The old traces agree: of 19 bumps at a jog 18 ended on the feet, of 45 at a sprint 34 on the ground, and of 95 bumped zombies 81 had been biting. An experiment in the lab (b1: a survivor driven past, through and away from one zombie, 45 times) settled it:
+
+| | Trials | Bumped | Fell | Bitten |
+|---|---|---|---|---|
+| Jogging away from one biting at 0.49-0.56 tiles | 10 | 10 (nine 33-92 ms after setting off) | 0 | 0 |
+| Jogging through one from 2.2 tiles | 10 | 10, at 0.35-0.51 | 0 | 0 |
+| Jogging past one, 0.45 tiles aside | 5 | 5 | 0 | 0 |
+| Walking away, walking through | 10 | 0, as near as 0.22 | 0 | 5 (through) |
+| Sprinting away | 5 | 5 | 5 | 0 |
+
+(Sprinting through it never came to: facing away, the sprint carried it off.) `zw-lab calibrate` takes from all the traces how soon a survivor setting off bumps what is at hand (52 readings: 0.026-0.092 s), how long it is bumping (112: 0.386-0.643 s), how fast it goes on (74: 1.5-3.3 tiles/s, median 2.8) and how long the zombie is out (118: 2.016 s at the least, median 2.107).
+
+So a jog is the surest answer to a zombie at hand: it ends its bite and puts it out three times as long as a shove does. The planner plays it as any other move (each zombie within two tiles may be run into), never counts on a bump it is not well inside the reach of, and counts every fall the dice allow; nobody sprints with a zombie on its feet within 1.04 tiles, and `Motor`'s steering, which bent every way round zombies, lets a run through one be a run through it. The Sim also looks for zombies passed between two of its steps.
+
+### Where a bite begins, and turning back
+
+Two more readings of the traces changed the world. A zombie stops to bite as soon as it has the survivor within its 0.72 tiles, 0.046 s of its pace late (222 readings; a shambler 0.66 tiles off, a sprinter 0.48), not a body's width away; checked after the survivor's own step, as the Sim had it, a sprinter at a runner's heels never bit at all. And a survivor on its way that turns back takes 0.17-0.68 s (445 readings, median 0.32) to be under way again, where the Sim had it turn at once: plans that doubled back under a sprinter's nose were chosen and lost.
+
+The escape route, whose next point is often only a second away, is played on past it where the ground allows (it used to be judged as if the survivor stopped there), and beside a sprint along it a jog is on offer.
+
+### Durations from the game's own actions
+
+The seconds ZedWatch allowed for window steps, packing a bag and bandaging were typed. They are now what the game's own timed actions say for this survivor as it is (`Motor.seconds`: the ticks of `ISSmashWindow`, `ISRemoveBrokenGlass`, `ISInventoryTransferAction`, `ISApplyBandage` and the others, with what moods, pain and temperature add, at the engine's 48 a second) and the animations their states play (`GameFacts.windows`).
+
+### Ways round walls and over fences (runs r0 and r1)
+
+The escape planner judged every goal by the straight line to it, and the game's path finder then took whatever way there was. In run m33's `waves-house` the survivor had come over the tall fence into a back yard whose gate was locked, with ten zombies coming down the yard: no goal it chose had a way to it, each was given up as the path finder failed, and for seven seconds it turned this way and that while they closed from 6.4 tiles to 2.4, and one bit. In run m32 the path finder led away from the goal, toward the pursuers, in 66 of 2313 escape moves, seven times for over half a second.
+
+Now the ground within 12 tiles is flooded once a plan (`Route`), from what lies between neighbouring squares as the engine has it: nothing, a door that opens as it is walked into (a locked one only from inside: the yard's locked gate does not open), a low fence or an open window at its animation's length, and a tall fence the engine would let the survivor climb (`canClimbOverWall`'s own tests, from its bytecode) at its climb's length over the odds it succeeds (one try in four fails for an average survivor: `getClimbingFailChanceInt`, read live). A goal the straight line does not lead to is judged along its way, one nothing leads to is all but given up, and in a pocket whose every way out the pursuers cut off, what stays in it counts as caught. While the path finder works out a route, the survivor already goes along the way; over a tall fence it goes to its foot and climbs it with the game's own climb.
+
+The lab's new `yard-fast` puts the survivor at the end of that yard, eight fast shamblers coming down it. With the planner of before (run r0, the same code otherwise) it died in both rounds, against the locked gate, having never tried the fence; with the ways (run r1) it got out in all three rounds untouched, over the fence or out round the house, and `indoor-breach` passed three rounds of three.
+
+### Smaller things the game showed
+
+- A strike pressed while escaping was turned away by the escape steering on before the blow landed: 4 of 20 such strikes missed in runs m24 to m33, against 16 of 324 in fights. A strike under way now holds everything else until it is over.
+- On a railroad car's roof the survivor stepped back from three zombies, came to a stand past the edge and fell a floor. Steps above the ground floor now keep room to stop before an edge (`TreatAsSolidFloor`).
+- The lab counted every wound with a zombie within 2.5 tiles as a hit: a scratch from a bush while running from them was one. Only wounds while a zombie at hand is biting count now (all 68 traced bites hurt in the frame they landed).
+- When the game started its console log anew, an acknowledgement written just before was lost and the round thrown away as a lab error; the lab now finds it in the client's own output. The calibration leaves out ten-second stretches in which the game ran under 15 frames a second, and climbs farther than six tiles off (their clips ran up to twice as late there) or not seen from their start.
+
+### The arena
+
+Unseen rounds (10 on), twenty a scenario unless said; every step is measured on the code of its moment, and steps that correct the world (the first, the fourth and the fifth row, and the normal-luck scenarios) make it harder, not the survivor worse:
+
+| | Survived | Bites |
+|---|---|---|
+| The engine's reaches, presses and melee delay (23 scenarios, 40 rounds) | 910 of 920 | 72 |
+| Reel leans, shoves that take the place of a reel, bites that cut a strike, going on as it stops, kills counting the delay | 427 of 460 | 16 |
+| What counts as on the floor, and the engine's choice of target there | 426 of 460 | 16 |
+| An open swing valued at a plan's end | 453 of 460 | 13 |
+| The survivor's motion in the plans | 450 of 460 | 30 |
+| Run m24's measurements and a reeling zombie's lean over time (40 rounds) | 875 of 920 | 140 |
+| The lab's fights added, in normal luck (27 scenarios) | 505 of 540 | 289 |
+| A blow at a reeling zombie only if it reaches it reeling on | 509 of 540 | 61 |
+| The step under way weighed like any other move | 511 of 540 | 0 |
+| Close combat from the lunge's range in fights, stepping back only where it spaces, going on counted only once under way (40 rounds) | 1030 of 1080 | 54 |
+| A longer run on offer, positions kept on looser terms, six stragglers added (28 scenarios) | 543 of 560 | 32 |
+| No strike timed for one standing in its bite; a reel worth a third less | 550 of 560 | 32 |
+| How far the survivor still goes as it stops; ways past zombies at hand | 552 of 560 | 0 |
+
+| A blow's damage bounded from both sides (28 scenarios, 40 rounds) | 1107 of 1120 | 21 |
+| Blows judged at their soonest where zombies are then, for the lesser damage | 1111 of 1120 | 0 |
+| What is struck next counted in the verdict | 1112 of 1120 | 0 |
+| Climbers by their clips, fences (30 scenarios) | 1191 of 1200 | 34 |
+| What a plan leaves to no answer | 1192 of 1200 | 26 |
+| Climbers coming on only from the top, a survivor where it has got to as it stops, a crawler's attack at either end of when it is decided, bumps as the engine has them, bites begun in reach, turning back | 1190 of 1200 | 57 |
+| Bumps looked for between steps, as near as a biter may come | 1193 of 1200 | 0 |
+
+Before the last calibration, the final code survived all 300 recorded rounds and all 10 hunted ones without a bite (460 of 920 zombies killed), and 1193 of 1200 unseen ones (rounds 10-49) without a bite: the other seven lack a kill they needed (`crawler-pair` and `normal-fast-pair` 37 of 40, `standoff-and-fast` 39). Two fast shamblers that keep side by side are run from for as long as they do (the verdict asks that the second arrive once the first is dealt with), and two crawlers side by side cannot be won from every arrangement under doom: their attacks reach farther than a crowbar and take hold sooner than its blow lands. Calibrated on the traces of runs m32 to m34 as well, in which a kill's blows did as little as 0.602 of what the formula expects (it had been 0.879) and a climber lay down up to 0.49 s late, the recorded rounds are survived 298 of 300, all 300 without a bite, with 423 kills: two normal-luck rounds (`normal-fast-pair`, `normal-stragglers`) lack a kill they need. `zw-lab arena --weapons` survives 1330 of 1330: every class of the game's melee weapons, in each of the five weapon checks. The record is set to these numbers (`tests/arena/baseline.lua`).
+
+The weight of being overrun (`overload`, zombies coming faster than they can be answered) was swept on twenty unseen rounds once the world had climbers: 0 survives 595 of 600 with 124 bites, 60 (kept) 598 with 34, 150 597 with 34.
+
+Tried and not kept: the reflex's reach at 0.7 and 1.1 tiles (897 and 892 of 920 against 900), an overload weight of 20 and 60 (905 and 898 against 910), a three second look ahead (875), a fight verdict on looser terms once fighting (half and a fifth of the gaps: 498 and 501 of 540 against 505, with 368 and 499 bites against 289; and with a third and six tenths of them at the end, 1014 and 1017 of 1080 against 1025, with 329 and 408 bites against 39), the same verdict on looser terms throughout (850 of 920 against 875 under doom), the open swing at other weights (10: 438, 18: 446, 30: 453, 45: 435, 70: 414 of 460), and on twenty unseen rounds (50-69) a fight verdict that lets two zombies arrive together where the plans can take them as a pair (593 of 600 against 600, 922 kills against 925; with the overload weight at 20, 594 with 37 bites; at 0, 592 with 45), or the overload weight at 20 alone (600 of 600 and no bite, but 912 kills).
+
+### In the game (runs m22 to m34)
+
+Each run played the code of its moment against zombies with the engine's own health; m31 to m34 the final code of each step, the last of them on the final code itself.
+
+| Run | Played | Result |
+|---|---|---|
+| m22 | five of the fights | 5 of 5 |
+| m23 | a close sprinter and 15 fights | 13 of 16: a hit from the sprinter, the trio with two of three killed, all four kinds with two of four |
+| m24 | the same 16 | 16 of 16 |
+| m25 | nine of them | 8: all four kinds run from with one of four killed (the verdict flapped) |
+| m26, m27 | all four kinds | one of four killed (48 s undecided); with that corrected, all four |
+| m28 | the same 16 | all untouched, 14 with every kill (all four kinds: none, then three of four) |
+| m29, m30 | climbs over fences; the two fence fights twice | 4 of 4 |
+| b1 | the bump experiment (above) | |
+| m31 | nine scenarios on a starved machine (13 frames a second, left out of the calibration) | 8 of 9: `fight-fence-fast` run from |
+| m32, m33 | the whole catalog, before the ways (a lab fault threw eleven of m32's rounds away; m33 played them and was stopped after three of the waves) | 33 of 38 scenarios passed, every one but two untouched; `indoor-breach` died of the lab's second staging, which left fast shamblers about the survivor in a fenced yard; `waves-house` took two bites, one of them the thrashing in a yard above, one a strike the escape had turned away; `waves-field`'s hit was a bush (the lab's old count); `fight-fence-fast` and `waves-forest` lacked their kills |
+| r0, r1 | `yard-fast` and `indoor-breach` without ways and with them (above) | 1 of 3 and 6 of 6 |
+| m34 | the whole catalog on the final code | 50 of 58, `yard-fast` and `waves-house` (three kills) among them, every pass untouched. Lost: `road-open` with four bites and `road-forest` with two, overrun by road hordes of some sixty and fifty zombies (`road-open` died in earlier rounds; this time the survivor sheltered in a house the horde then surrounded); `rope-down-escape` with five, never taking its rope down (as in runs f10, g1 and g2); `waves-forest` with one (below); `fight-fence-fast` and `waves-town` a kill short, untouched; and the two biggest hordes, which could not be staged (below) |
+
+Decisions take a median of 43 ms on the lab's two cores (95th percentile 113), an escape plan 41 ms with fewer than five pursuers and 73 with fifteen or more, of which flooding the ground is some 10 ms; the client kept a median of 33 frames a second, as it did before the ways (32 and 37 in runs m33 and m32).
+
+Run m34 left three gaps. Two fast shamblers coming over a low fence together are still run from (`fight-fence-fast`, as in m31 and m33; m30 killed both twice): the fight verdict times their kills as standing ones, though both will lie on the floor on this side for some two seconds. Counting them as struck there changed nothing in the arena's fence fights, and the lab's replay of the fence fight could not be staged (its client timed out joining), so it was left out. In `waves-forest` a bite came from behind while the survivor stepped between three zombies with its look held on one on the floor: while there is a prone target, the engine keeps the survivor's look on it (`IsoPlayer.updateAimingStance`, `setAimAtFloor`), which Sim does not model. And the lab's server, whose natural population is zero, keeps no more than some sixty zombies of a horde about the client, so `horde-all-four` (150) and `horde-all-four-xl` (250) could not be staged as written; earlier rounds played what of them was there.
+
 ## Limits of this evidence
 
-One client at about 25 fps in software rendering on Linux. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping, even though ZedWatch shoves a zombie at bite range. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
+One client at 25 to 38 fps in software rendering on Linux, kept to two of the machine's cores. Fights were tested with the game's "auto prone attack" option on (the default); with it off, ZedWatch does not fight bare-handed and leaves downed zombies alone, and that path was not run. Windows, macOS, other frame rates, other mods, other maps and server settings were not tested. Aiming is not injected, so the fight check uses the swing event. The "forest" location has a tree on about 10 % of squares (only a tree's root square counts as a tree; that is several times the field's 2 %), and no deeper woodland was surveyed. Vehicles are out of scope. With contact a fraction of a second away in a confined room, the survivor can take a hit while escaping, even though ZedWatch shoves a zombie at bite range. A finite suite cannot show that every situation is survivable; the [README](../README.md) lists what ZedWatch cannot do.
