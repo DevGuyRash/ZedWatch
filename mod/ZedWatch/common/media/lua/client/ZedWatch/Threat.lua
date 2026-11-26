@@ -24,6 +24,10 @@ Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (bi
 Threat.STAIRS_DETOUR = 6       -- extra tiles for a pursuer one floor away (find the stairs)
 Threat.WATCH_GAP = 1           -- seconds a zombie may go unwatched and still be timed from when it was last seen
 Threat.SECTORS = 16            -- bearings the horde count is split into (matches the planner)
+-- Seconds an idle zombie is taken to need to notice the survivor and turn to come: ZedWatch's estimate, the one every
+-- module that times arrivals uses (the engine's own `seen`, the time a zombie must have watched its target before it
+-- may bite, is Rules').
+Threat.NOTICE = 1.2
 
 -- Sector (1..n) of the bearing (dx, dy): sector k is centred on angle (k - 1) * 2pi / n.
 function Threat.sector(dx, dy, n)

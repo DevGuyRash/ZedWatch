@@ -101,7 +101,7 @@ local function arrival(s, x, y)
     local best = 1e9
     for _, z in ipairs(s.all) do
         if not z.down then
-            local delay = z.engaged and 0 or 1.2
+            local delay = z.engaged and 0 or Threat.NOTICE
             local tz = delay + math.max(0, Planner.dist(z.x, z.y, x, y) - Model.REACH) / math.max(z.speed, 0.05)
             if tz < best then best = tz end
         end
@@ -269,7 +269,7 @@ local function arrivalOnFloor(snap, model, x, y, z)
     local best = 1e9
     for _, zed in ipairs(snap.allZeds or snap.zeds) do
         if zed.z == z and not zed.down then
-            local tz = 1.2 + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
+            local tz = Threat.NOTICE + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
             if tz < best then best = tz end
         end
     end

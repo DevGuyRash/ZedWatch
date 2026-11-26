@@ -20,6 +20,7 @@
 
 local Model = require "ZedWatch/Model"
 local Rules = require "ZedWatch/Rules"
+local Threat = require "ZedWatch/Threat"
 
 local Combat = {}
 
@@ -35,11 +36,12 @@ Combat.LUNGE_SPEED, Combat.LUNGE_RANGE = R.lungeSpeed, R.lungeRange
 Combat.STAGGER_SECONDS, Combat.HIT_REACTION_SECONDS, Combat.BUMP_SECONDS = R.shoveStagger, R.hitReaction, R.bumpStagger
 Combat.FEET = R.stompReach - 0.05
 Combat.FLOOR_BONUS = R.floorBonus
+-- Below the endurance moodle's first level the game cuts melee damage (Rules.enduranceDamage): rest when safe.
+Combat.REST_ENDURANCE = Rules.facts.moodles.ENDURANCE[1]
 -- ZedWatch's own choices.
 Combat.MARGIN = 0.35            -- seconds of slack kept on every commitment
 Combat.GRAB = 0.95              -- a zombie this close is about to bite (shove reach, a bite starts at 0.72)
 Combat.SHOVES_TO_DROP = 3       -- expected shoves before one knocks the zombie over, without the character
-Combat.REST_ENDURANCE = 0.75    -- below this the game halves melee damage: rest when safe
 Combat.MIN_FIGHT_ENDURANCE = 0.3
 Combat.QUEUE_RADIUS = 25        -- pursuers this close count in the "can we win" queue test
 Combat.JOIN_RADIUS = 8          -- idle zombies this close join a fight in moments
@@ -100,7 +102,7 @@ end
 function Combat.reachTime(me, z)
     local d = math.max(0, dist(me.x, me.y, z.x, z.y) - Model.REACH)
     local delay = 0
-    if not z.engaged then delay = delay + 1.2 end
+    if not z.engaged then delay = delay + Threat.NOTICE end
     if z.climbing then delay = delay + math.max(0, Rules.climbing(z.climb or { kind = "window" }, z.stateFor or 0, R).over)
     elseif z.down or (z.state or ""):find("GetUp", 1, true) then delay = delay + Rules.downLeft(z.state, z.stateFor, R) end
     if z.staggered then

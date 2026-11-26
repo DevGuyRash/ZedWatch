@@ -24,7 +24,7 @@ Planner.RADII = { 3, 6, 10, 15, 22 }
 Planner.SAMPLE_STEP = 1.5
 Planner.SAFETY = 1.6          -- seconds a zombie must be from any route point when we pass it
 Planner.LOS_CANDIDATES = 12   -- line-of-sight checks only for the best preliminary candidates
-Planner.IDLE_NOTICE_DELAY = 1.2
+Planner.IDLE_NOTICE_DELAY = Threat.NOTICE
 Planner.IDLE_WEIGHT = 0.6
 -- A horde (this many standing zombies within the relevant radius) closes into a ring that
 -- no nearby destination escapes: look past it, and weigh every bearing by the whole horde

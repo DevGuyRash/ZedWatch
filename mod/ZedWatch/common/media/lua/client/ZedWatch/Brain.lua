@@ -39,8 +39,8 @@ Brain.WEIGHTS = {
     survive = { bite = 1000, lunge = 600, drag = 400, fall = 150, kill = 6, damage = 12, stun = 4, danger = 70, progress = 0, effort = 0.2, move = 1 },
 }
 Brain.REFINE = 3               -- leading first moves refined with a second move
-Brain.CLOSE = 4.5              -- a pursuer this close (lunge range and a tile) is close combat ...
-Brain.CLOSE_FIGHT = 3.5        -- ... in a fight, one within lunge range: farther off the next two seconds decide
+Brain.CLOSE = Rules.engine.lungeRange + 1   -- a pursuer this close (lunge range and a tile) is close combat ...
+Brain.CLOSE_FIGHT = Rules.engine.lungeRange -- ... in a fight, one within lunge range: farther off the next two seconds decide
                                -- nothing, and weighing them only ever keeps the survivor stepping back
 Brain.ARMS_LENGTH = 1.5        -- ... and any zombie this close
 Brain.SIM_ZEDS = 8             -- the nearest few zombies are played out ...
