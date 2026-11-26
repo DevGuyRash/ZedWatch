@@ -859,3 +859,20 @@ Three ways of steadying a fight against the wavering of what a play foretells we
 
 `zw-lab conform` on three held-out game runs (m34, m33, r1): 47 of 79 kinds of measured quantity stayed inside what the model had from the other 54 runs. Each new run still widens some range (a turn 3.7 radians a second faster than any before, a recoil a third of a second shorter): the worst the game does is not yet fully seen, which is the case for planning with margins from measurement and not from typed constants.
 
+### In the game on the graphics card (run p2) and the first search
+
+Four scenarios on the final code, on the graphics card this time:
+
+| Scenario | Result |
+|---|---|
+| `fight-lone-shambler` | untouched, the zombie killed |
+| `fight-shambler-trio` | untouched, all three killed |
+| `yard-fast` | untouched, out over the fence |
+| `road-open` | died: two hits, two kills |
+
+The road horde is lost in the game as it is in the arena's `road-horde` (and as it was before the planner: four bites in m34). It is the open problem, and the arena now shows it in a minute instead of a quarter of an hour. No think step raised an error; the session's tally (`Score`) wrote its line as each encounter ended. A plan was made in fourteen slices on average, the largest of them 38 ms on average and 153 ms at the worst on the lab's two cores: the first slice, which floods the ground and finds every way before the first play, is still too big, and is the next thing to cut.
+
+The whole catalog of 58 is still to be played on this code.
+
+`zw-lab tune --fast --write` ran end to end (run tune-2: one pass over three training rounds a scenario): it found one value that survived three more training rounds (`Brain.WEIGHTS.fight.move` 1 to 0.77), checked it on rounds it had not played (317 of 330 against 316 on the recorded ones, 183 of 198 against 183 on a further block, with more bites) and, as it did not hold there, wrote nothing. `Tuned.lua` stays empty: close combat's weights stand as they were.
+
