@@ -5,6 +5,8 @@
 --   world:cover(x, y, z)             -> 0 (open) .. 1 (tree); bushes and brush in between
 --   world:losClear(x0, y0, x1, y1, z) -> boolean, true when sight passes between the points
 --   world:indoors(x, y, z)           -> boolean
+--   world:step(x0, y0, x1, y1, z)    -> Route's, where there is one: goals the straight line does not lead to are
+--                                       judged by the way that does
 --
 -- Every candidate destination is scored on what keeps a survivor alive: nobody can cut the
 -- route off, the destination is not crowded or a dead end, forests are avoided unless their
@@ -13,6 +15,7 @@
 
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
+local Route = require "ZedWatch/Route"
 
 local Planner = {}
 
@@ -38,6 +41,7 @@ Planner.RING_ENCLOSURE = 3
 Planner.W = {
     progress = 3.0,     -- moving away from pursuers
     intercept = 9.0,    -- some zombie can reach a route point before us
+    through = 4.0,      -- the way leads past a zombie at hand
     crowd = 2.5,        -- zombies around the destination (idle ones included)
     tree = 3.0,         -- forest drag along the route (moving through trees also scratches)
     hidden = 4.0,       -- destination out of sight of pursuers and the last-seen spot
@@ -45,6 +49,8 @@ Planner.W = {
     travel = 0.06,      -- per second of travel: prefer the nearer of equal options
     stick = 2.0,        -- keep the current goal unless something is clearly better
     detour = 1.0,       -- straight line blocked: the real path is longer and less certain
+    noway = 20.0,       -- nothing found leads there
+    pocket = 6.0,       -- in a pocket (walls, fences) every way out of which pursuers cut off
     entry = 2.5,        -- a door or window that can be put between us and pursuers
     enclosure = 5.0,    -- share of directions around the destination blocked by zombies
     mass = 1.0,         -- per ten zombies of a horde on the destination's bearing
@@ -107,6 +113,30 @@ function Planner.samples(me, c, mySpeed)
     return { n = steps, x = px, y = py, t = tMe, length = length }
 end
 
+-- The same along a way round (Route.to), from the point of it the survivor is nearest to on; where a step takes longer than
+-- it is far (a fence's vault, a climb), the point before it counts until the survivor leaves it too.
+function Planner.along(way, me, mySpeed)
+    local first, near = Route.near(way, me.x, me.y)
+    local done = way.at[first] - near
+    local px, py, tMe, n = {}, {}, {}, 0
+    local out = { x = px, y = py, t = tMe, length = way.length - done, bent = true }
+    local lx, ly, lat = me.x, me.y, done
+    for k = first, way.n do
+        local x, y, at = way.x[k], way.y[k], way.at[k]
+        local far = dist(lx, ly, x, y)
+        if at - lat - far > 0.5 then
+            n = n + 1
+            px[n], py[n], tMe[n] = lx, ly, (at - far - done) / mySpeed
+        end
+        n = n + 1
+        px[n], py[n], tMe[n] = x, y, (at - done) / mySpeed
+        if at - done <= Planner.THROUGH or not out.ahead then out.ahead = { x = x, y = y } end
+        lx, ly, lat = x, y, at
+    end
+    out.n = n
+    return out
+end
+
 -- The zombies route checks weigh, prepared once per plan: upright ones, with the moment they
 -- react (pursuers at once, idle ones after noticing), their pace and their weight.
 function Planner.prepare(zeds)
@@ -134,6 +164,7 @@ function Planner.interception(me, c, zeds, mySpeed, samples, prepared)
     local steps, px, py, tMe = samples.n, samples.x, samples.y, samples.t
     local reach, safety = Model.REACH, Planner.SAFETY
     local whole = samples.length / mySpeed + safety
+    local bent = samples.bent
     local mx, my = me.x, me.y
     local dx, dy = c.x - mx, c.y - my
     local l2 = dx * dx + dy * dy
@@ -144,14 +175,25 @@ function Planner.interception(me, c, zeds, mySpeed, samples, prepared)
         -- A zombie that cannot reach even the nearest point of the route before the whole
         -- route is done cannot cut any part of it off: skip the per-sample check (chasing
         -- us, it is never nearer a point than heading straight for it would bring it).
-        local f = 0
-        if l2 > 0 then
-            f = ((zx - mx) * dx + (zy - my) * dy) / l2
-            if f > 1 then f = 1 end
-            if f < 0 then f = 0 end
+        local gap
+        if bent then
+            gap = (zx - mx) * (zx - mx) + (zy - my) * (zy - my)
+            for k = 1, steps do
+                local ex, ey = zx - px[k], zy - py[k]
+                local d = ex * ex + ey * ey
+                if d < gap then gap = d end
+            end
+            gap = sqrt(gap) - reach
+        else
+            local f = 0
+            if l2 > 0 then
+                f = ((zx - mx) * dx + (zy - my) * dy) / l2
+                if f > 1 then f = 1 end
+                if f < 0 then f = 0 end
+            end
+            local qx, qy = zx - (mx + dx * f), zy - (my + dy * f)
+            gap = sqrt(qx * qx + qy * qy) - reach
         end
-        local qx, qy = zx - (mx + dx * f), zy - (my + dy * f)
-        local gap = sqrt(qx * qx + qy * qy) - reach
         if gap < 0 then gap = 0 end
         if delay + gap / speed < whole then
             local worst = 0
@@ -186,6 +228,29 @@ function Planner.interception(me, c, zeds, mySpeed, samples, prepared)
     return total
 end
 
+-- How much the way to `c` leads past zombies at hand: each upright one ahead within the next THROUGH tiles counts by
+-- how near the way passes it (PASS tiles and more: not at all). With pursuers at the survivor's heels, every way
+-- is as cut off as any other (interception) and as far from them in the end (progress), the one through them too.
+Planner.THROUGH, Planner.PASS = 3, 1.2
+function Planner.through(me, c, prepared)
+    local dx, dy = c.x - me.x, c.y - me.y
+    local l = sqrt(dx * dx + dy * dy)
+    if l < 1e-6 then return 0 end
+    dx, dy = dx / l, dy / l
+    local ahead = math.min(l, Planner.THROUGH)
+    local total = 0
+    for i = 1, #prepared do
+        local z = prepared[i]
+        local ex, ey = z.x - me.x, z.y - me.y
+        local along = ex * dx + ey * dy
+        if along > 0 and along < ahead then
+            local side = math.abs(ex * dy - ey * dx)
+            if side < Planner.PASS then total = total + (1 - side / Planner.PASS) * z.weight end
+        end
+    end
+    return total
+end
+
 function Planner.crowd(c, zeds, prepared)
     prepared = prepared or Planner.prepare(zeds)
     local total = 0
@@ -199,9 +264,9 @@ function Planner.crowd(c, zeds, prepared)
 end
 
 -- Mean change in distance from each pursuer per tile travelled, weighted by urgency.
-function Planner.progress(me, c, engaged)
+function Planner.progress(me, c, engaged, length)
     if #engaged == 0 then return 0 end
-    local length = math.max(1, dist(me.x, me.y, c.x, c.y))
+    length = math.max(1, length or dist(me.x, me.y, c.x, c.y))
     local sum, weights = 0, 0
     for _, z in ipairs(engaged) do
         local w = 1 / (1 + (z.ttc or 10))
@@ -284,6 +349,25 @@ function Planner.judgeSpeed(me, summary, model, gait)
     return speed
 end
 
+-- The ground is a pocket when little of what lies around can be walked to straight (`shut`: the share that cannot):
+-- walls and fences on most sides. With every way out of it cut off (the candidates OUT tiles off and more tell), what
+-- stays in it is as good as caught, however clear the few steps there: its candidates lose by how much the best way
+-- out is cut off. Returns whether the survivor is trapped in one.
+Planner.OUT, Planner.SHUT = 9, 0.3
+function Planner.pocket(list, shut)
+    local by = (shut - Planner.SHUT) / (1 - Planner.SHUT)
+    if by <= 0 then return false end
+    local cut = 2
+    for _, c in ipairs(list) do
+        if c.length >= Planner.OUT and c.terms.noway == 0 and c.terms.intercept < cut then cut = c.terms.intercept end
+    end
+    for _, c in ipairs(list) do
+        c.terms.pocket = c.length < Planner.OUT and by * cut or 0
+        c.score = c.score - Planner.W.pocket * c.terms.pocket
+    end
+    return by > 0.5 and cut > 1.2
+end
+
 -- Score all candidates. ctx: { me, summary, world, pois, current, mySpeed, wantHide }
 -- Returns the best candidate (with .score and .why) and the scored list.
 function Planner.plan(ctx)
@@ -297,18 +381,26 @@ function Planner.plan(ctx)
     local outpaced = summary.pursuitSpeed >= mySpeed * 0.9
     local hideValue = (#summary.engaged > 0 or ctx.wantHide) and (outpaced and 1.5 or 1.0) or 0.3
     local prepared = Planner.prepare(summary.all)
+    local ground = world.step and Route.flood(me, world, mySpeed)
     for _, c in ipairs(list) do
-        local samples = Planner.samples(me, c, mySpeed)
+        -- (nil: the straight line; false: nothing leads there.)
+        local way
+        if ground then way = Route.to(ground, c) end
+        c.way = way or nil
+        local samples = way and Planner.along(way, me, mySpeed) or Planner.samples(me, c, mySpeed)
+        c.length = samples.length
         local travel = samples.length
         local cover, blocked = Planner.routeCover(me, c, world, samples)
         c.terms = {
-            progress = Planner.progress(me, c, summary.engaged),
+            progress = Planner.progress(me, c, summary.engaged, samples.length),
             intercept = Planner.interception(me, c, summary.all, mySpeed, samples, prepared),
+            through = Planner.through(me, samples.ahead or c, prepared),
             crowd = Planner.crowd(c, summary.all, prepared),
             tree = cover + world:cover(c.x, c.y, c.z) * 0.5,
             open = Planner.openness(c, world),
             travel = travel / mySpeed,
-            detour = blocked and 1 or 0,
+            detour = (blocked or way) and 1 or 0,
+            noway = way == false and 1 or 0,
             stick = (ctx.current and dist(c.x, c.y, ctx.current.x, ctx.current.y) < 2.5) and 1 or 0,
             entry = (c.poi and c.poi.entry) and (c.poi.safehouse and 2 or 1) or 0,
             mass = horde and Planner.mass(me, c, summary.sectors or {}) or 0,
@@ -317,14 +409,15 @@ function Planner.plan(ctx)
         -- Trees cost less when they are the way to break sight of slow pursuers, but never
         -- little: moving through them slows the survivor and scratches every ~1.3 s.
         local treeWeight = W.tree * ((summary.seen and not outpaced) and 0.7 or 1)
-        c.score = W.progress * t.progress - W.intercept * t.intercept - W.crowd * t.crowd
-            - treeWeight * t.tree + W.open * t.open - W.travel * t.travel - W.detour * t.detour
+        c.score = W.progress * t.progress - W.intercept * t.intercept - W.through * t.through - W.crowd * t.crowd
+            - treeWeight * t.tree + W.open * t.open - W.travel * t.travel - W.detour * t.detour - W.noway * t.noway
             + W.stick * t.stick + W.entry * t.entry * hideValue - W.mass * t.mass
         if t.open < 0.4 and not (c.poi and c.poi.entry) then c.score = c.score - 2 end
         for _, bad in ipairs(ctx.avoid or {}) do
             if dist(c.x, c.y, bad.x, bad.y) < 3.5 then c.score = c.score - 6 end
         end
     end
+    local trapped = ground and Planner.pocket(list, 1 - Route.openness(ground)) or false
     table.sort(list, function(a, b) return a.score > b.score end)
     -- Enclosure needs every zombie per candidate; refine the leading candidates only (in a
     -- closing ring, every candidate: the way out may score poorly before it).
@@ -366,9 +459,10 @@ function Planner.plan(ctx)
     local best = list[1]
     if best then
         local t = best.terms
-        best.why = string.format("to=%.0f,%.0f prog=%.2f int=%.2f crowd=%.2f encl=%.2f tree=%.2f hid=%s open=%.2f mass=%.1f%s",
+        best.why = string.format("to=%.0f,%.0f prog=%.2f int=%.2f crowd=%.2f encl=%.2f tree=%.2f hid=%s open=%.2f mass=%.1f%s%s",
             best.x, best.y, t.progress, t.intercept, t.crowd, t.enclosure or 0, t.tree, tostring(t.hidden), t.open, t.mass,
-            ring and " ring" or "")
+            ring and " ring" or "", best.way and string.format(" way=%.1f%s", best.way.length, best.way.wall and " over a fence" or "") or "")
+        best.trapped = trapped
     end
     return best, list
 end

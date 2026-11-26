@@ -11,12 +11,16 @@ local Sim = require "ZedWatch/Sim"
 local Brain = require "ZedWatch/Brain"
 local Rules = require "ZedWatch/Rules"
 local Planner = require "ZedWatch/Planner"
+local Route = require "ZedWatch/Route"
+local Gait = require "ZedWatch/Gait"
 local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
 
 local Fight = {}
 
-Fight.NEAR = 20              -- zombies within this radius take part in fight decisions
+Fight.NEAR = Sense.NEAR_INDOORS -- zombies within this radius take part in fight decisions
+Fight.APPROACH_PATIENCE = 3  -- seconds an approach may come no nearer its zombie ...
+Fight.UNREACHABLE = 20       -- ... before it is left alone this long
 Fight.ARM_INTERVAL = 8
 Fight.REST_FULL = 0.95
 -- The engine's own combat speed is checked against Rules' formula at most this often (and
@@ -31,7 +35,31 @@ local function log(...)
 end
 
 function Fight.newState()
-    return { stats = {}, struck = {}, struckT = {}, swing = {}, notViable = 0 }
+    return { stats = {}, struck = {}, struckT = {}, notViable = 0, unreachable = {} }
+end
+
+-- Walking up to zombie entry `e` at time t: one that the survivor comes no nearer to for a while
+-- (no way to it) is left alone for a time (Combat.position skips it).
+local function approaching(f, e, t)
+    local a = f.approach
+    if not a or a.id ~= e.id or t - a.seenT > 1 or e.dist < a.d - 0.3 then
+        f.approach = { id = e.id, d = e.dist, t = t, seenT = t }
+        return
+    end
+    a.seenT = t
+    if t - a.t > Fight.APPROACH_PATIENCE then
+        f.unreachable[e.id] = t + Fight.UNREACHABLE
+        f.approach = nil
+        log(string.format("no way to a zombie %.1f tiles off: leaving it alone", e.dist))
+    end
+end
+
+-- Mark the snapshot's entries of zombies lately found unreachable.
+local function markUnreachable(f, entries, t)
+    for id, untilT in pairs(f.unreachable) do
+        if untilT <= t then f.unreachable[id] = nil end
+    end
+    for _, e in ipairs(entries) do e.unreachable = f.unreachable[e.id] ~= nil or nil end
 end
 
 local function statsFor(f, name)
@@ -40,22 +68,106 @@ local function statsFor(f, name)
     return st
 end
 
--- The held weapon's profile with what this session has learned about it: how long a swing
--- really takes and how many hits a kill really needs.
+-- Walking up to it, striking it: the timing of both ------------------------------------
+
 -- The distance at which a strike timed for zombie entry `e` is pressed (Brain.ambushRange, or
 -- for bare hands Brain.shoveRange), from what the game shows it doing this frame: lunging,
 -- coming on at the pace Sense measured, or not coming at all (finding its way round, idling,
--- turning), when nothing is pressed ahead of it.
-local function liveRange(e, zombie, d, prof)
+-- turning), when nothing is pressed ahead of it; and whether a swing at it would be a shove, it being
+-- inside the weapon's MinRange (Brain.inside).
+local function liveRange(e, zombie, d, prof, near)
     local st = zombie:getCurrentStateName() or ""
     local live = {
         speed = e.speed, approach = e.approach, dist = d, crawling = zombie:isCrawling(), down = e.down,
+        lunge = e.lunge, lean = e.lean, leanMost = e.leanMost, outcome = zombie:getAttackOutcome(),
         lunging = st:find("Lunge", 1, true) ~= nil,
-        staggered = st:find("Stagger", 1, true) ~= nil or st:find("HitReaction", 1, true) ~= nil,
+        staggered = Sense.reeling(st), state = st,
         biting = st:find("Attack", 1, true) ~= nil and st:find("Vehicle", 1, true) == nil,
     }
-    if prof.unarmed then return Brain.shoveRange(live, Rules.doom, d, prof) end
-    return Brain.ambushRange(prof, live)
+    if prof.unarmed then return Brain.shoveRange(live, Rules.doom, d, prof), false end
+    return (near and Brain.nearRange or Brain.ambushRange)(prof, live, Rules.doom, d), Brain.inside(prof, live, Rules.doom, d)
+end
+
+-- The snapshot's entries as the zombies near are this frame (speed, pursuit, how long each has seen us as
+-- the snapshot has them), the survivor with them, and whether one is at hand (within the reflex's reach, a
+-- crawler within its own attack's): what the reflex and the trigger weigh.
+Fight.LIVE_NEAR = Sense.WATCH_NEAR
+local function liveEntries(ctl, player, t)
+    local snap = ctl.snap
+    local live, atHand = {}, false
+    local px, py = player:getX(), player:getY()
+    for _, e in ipairs(snap.zeds) do
+        if e.dist <= Fight.LIVE_NEAR then
+            local z = e.id
+            local st = z:getCurrentStateName() or ""
+            local zx, zy = z:getX(), z:getY()
+            -- A crawler is at hand from as far as its attack reaches (Brain.floorAction weighs it).
+            local hand = z:isCrawling() and math.max(Brain.REFLEX_REACH, Rules.engine.crawlerReach) or Brain.REFLEX_REACH
+            if (zx - px) * (zx - px) + (zy - py) * (zy - py) <= hand * hand then atHand = true end
+            local l = {}
+            for k, v in pairs(e) do l[k] = v end
+            l.x, l.y, l.dead, l.crawling = zx, zy, z:isDead(), z:isCrawling()
+            l.down, l.prone = Sense.isDown(z), z:isProne()
+            l.staggered = Sense.reeling(st)
+            l.climbing = st:find("Climb", 1, true) ~= nil
+            l.climb = l.climbing and Sense.climb(z, st) or nil
+            -- A bite under way, a reel: timed to the frame (Sense.watch).
+            l.biting = st:find("Attack", 1, true) ~= nil and st:find("Vehicle", 1, true) == nil
+            l.outcome = z:getAttackOutcome()
+            l.state = st
+            local w = ctl.watched and ctl.watched[z]
+            l.stateFor = w and t - w.since or t - snap.t
+            live[#live + 1] = l
+        end
+    end
+    -- Facing and look this frame: a strike lands only in its cone around where we look.
+    local lx, ly = Sense.look(player)
+    return live, { x = px, y = py, fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(), lx = lx, ly = ly }, atHand
+end
+
+-- Is zombie entry e to be struck on the floor: down, a crawler, kneeling, or climbing and about to lie there?
+local function onFloor(e)
+    return e.down or e.crawling or e.prone or (e.climbing and Brain.willLie(e)) or false
+end
+
+-- The zombie on the floor (its entry) that a strike of `kind` pressed now would be aimed at, whatever it is
+-- meant for, or nil when it is a standing one (Brain.floorAim).
+local function floorAim(ctl, player, prof, kind, t)
+    local live, me = liveEntries(ctl, player, t)
+    local snap = ctl.snap
+    return Brain.floorAim(me, live, prof, kind, { carry = ctl.fight.carry, sight = Sense.sight(snap.me.z), proneIgnore = snap.me.proneIgnore })
+end
+
+-- Is the survivor walking or running where the fight sent it?
+local function underWay(ctl, player)
+    return ctl.moving and player:isPlayerMoving()
+end
+
+-- How it goes: at a walk, a run or a sprint (Sim's gait; nil: not going).
+local GAITS = { sneak = 0, walk = 0, run = 1, sprint = 2 }
+local function gaitOf(ctl)
+    return ctl.moving and GAITS[ctl.gait or "walk"] or nil
+end
+
+-- The step of the fight's under way, while it is.
+local function stepUnder(ctl, t)
+    local s = ctl.fight.step
+    return (s and t < s.till and ctl.moving) and s or nil
+end
+
+-- ... and if it has been sent and is not yet, how long until it is (at its latest: it may be turning round to).
+local function goIn(ctl, player, t)
+    if not ctl.moving or player:isPlayerMoving() then return 0 end
+    return math.max(0, Rules.doom.moveTurn - (t - (ctl.fight.sentT or t)))
+end
+
+-- How long until it is where it has been sent, at the pace it has now (nil: not going, or not yet at any pace).
+local function stopIn(ctl, player)
+    local g, m = ctl.goal, ctl.motion
+    if not ctl.moving or not g or not m or not m.vx then return nil end
+    local speed = math.sqrt(m.vx * m.vx + m.vy * m.vy)
+    if speed < 0.5 then return nil end
+    return Planner.dist(player:getX(), player:getY(), g.x, g.y) / speed
 end
 
 -- Is the survivor's look turning away from zombie z this frame (f.lookTurn, from Fight.frame)?
@@ -88,7 +200,9 @@ local function checkSpeed(f, player, item, prof)
     local t = Sense.now()
     local last = f.speedCheck
     if prof.unarmed or (last and last.name == prof.name and t - last.t < Fight.SPEED_CHECK_EVERY) then return end
-    local live, least, most = Sense.combatSpeedCheck(player, Sense.character(player, item))
+    local c = Sense.character(player, item)
+    c.engineSpeed = nil -- the formula's own
+    local live, least, most = Sense.combatSpeedCheck(player, c)
     local check = { name = prof.name, t = t, live = live, least = least, most = most }
     if live and (live < least * (1 - Fight.SPEED_TOLERANCE) or live > most * (1 + Fight.SPEED_TOLERANCE)) then
         check.drift = live / (live < least and least or most)
@@ -98,27 +212,29 @@ local function checkSpeed(f, player, item, prof)
     f.speedCheck = check
 end
 
+-- The held weapon's profile, and what its blows have done of what is expected of them this session
+-- (Combat.learned).
 function Fight.profile(ctl, player)
     local item = player:getPrimaryHandItem()
     local prof = Sense.weaponProfile(player, item)
     local f = ctl.fight
     checkSpeed(f, player, item, prof)
-    -- Sense timed its strikes from the weapon type's animations; once its own blows have been
-    -- timed, the swing is scaled to what they took.
-    local learned = f.swing[prof.name]
-    if learned and not prof.unarmed then
-        local k = learned / prof.swing
-        for _, key in ipairs({ "swing", "hitAt", "hitEarly", "floorSwing", "floorHitAt" }) do prof[key] = prof[key] * k end
-        prof.learned = true
-    end
-    return prof, statsFor(f, prof.name).perKill
+    local chasing = 0
+    for _, e in ipairs(ctl.snap and ctl.snap.zeds or {}) do if e.targetsMe then chasing = chasing + 1 end end
+    prof.minRange = Combat.minRange(prof, chasing)
+    return prof, Combat.learned(statsFor(f, prof.name))
 end
 
--- Per frame: learn swing duration from our own attacks, and fire a pending "wait for it"
+-- Per frame: watch our own strikes, and fire a pending "wait for it"
 -- strike the moment the zombie walks into range (a 0.2 s think step is too coarse).
 function Fight.frame(ctl, player, t)
     local f = ctl.fight
     local m = ctl.motor
+    ctl.player = player
+    Sense.watch(ctl, t)
+    Sense.motion(ctl, player, t)
+    if not ctl.moving then f.sentT = nil elseif not f.sentT then f.sentT = t end
+    Fight.learnBlow(f, t)
     Sense.idleFor(player, t)
     -- Which way the look turned since the last frame (the cross of then and now), for the
     -- reflex and the trigger (turningAway).
@@ -126,17 +242,24 @@ function Fight.frame(ctl, player, t)
     local prev = f.lookPrev
     f.lookTurn = (prev and t - prev.t <= Rules.engine.think) and (prev.x * ly - prev.y * lx) or 0
     f.lookPrev = { x = lx, y = ly, t = t }
+    -- How long the body may still carry on an earlier turn, as the look shows it.
+    f.turning = f.turning or {}
+    f.carry = Brain.carryLeft(f.turning, lx, ly, player:getForwardDirectionX(), player:getForwardDirectionY(), t)
+    -- When the survivor last bumped a zombie, and the how manieth in a row it was (Sim's bump). That over, what comes
+    -- next is thought about at once.
+    local bumping, at = Sense.bumping(player), Sense.lastBump(player)
+    if at and not (f.bump and f.bump.t == at) then
+        local last = f.bump
+        f.bump = { t = at, n = (last and at - last.t < Rules.engine.bumpAgain) and last.n + 1 or 0 }
+    end
+    if f.bumping and not bumping then ctl.lastThinkT = -1e9 end
+    f.bumping = bumping
+    -- What the strike under way is: a shove or a stomp (the next one's melee delay is then not cut).
+    if Sense.attacking(player) then f.handLast = player:isDoShove() end
     -- Any attack cancels the action queue; never strike during a climb, tie or window escape.
     if ctl.climb or ctl.tie or ctl.window then f.waitFor = nil end
     if f.swingStart then
-        if not Sense.attacking(player) and t - f.swingStart > 0.15 then
-            local d = t - f.swingStart
-            if d > 0.3 and d < 3 then
-                local prev = f.swing[f.swingName]
-                f.swing[f.swingName] = prev and (prev * 0.7 + d * 0.3) or d
-            end
-            f.swingStart = nil
-        end
+        if not Sense.attacking(player) and t - f.swingStart > 0.15 then f.swingStart = nil end
         return
     end
     -- An attack request the engine could not start leaves "attack started" set, and then
@@ -160,18 +283,30 @@ function Fight.frame(ctl, player, t)
     -- A strike timed to land as the zombie arrives follows what it is doing now: its state
     -- this frame, and its closing speed as the latest snapshot measured it (over a think step:
     -- frame-to-frame positions in multiplayer arrive in bursts).
-    local range = w.range
+    local range, inside = w.range, false
     if w.entry and w.prof then
         local latest = w.entry
         for _, e in ipairs(ctl.snap and ctl.snap.zeds or {}) do
             if e.id == z then latest = e; break end
         end
-        range = liveRange(latest, z, d, w.prof)
+        range, inside = liveRange(latest, z, d, w.prof, w.near)
     end
-    -- Inside the weapon's minimum range a swing misses: shove it off instead. Until the look
-    -- has come round far enough for the strike to land in its cone, keep facing it.
-    local inside = w.minRange and d < w.minRange
-    if d <= range and Sense.canStrike(player) and lookAllows(f, player, z, d, w.prof, inside and "shove" or w.kind) then
+    -- Walking up to it, the survivor goes on a little as it comes to a stand: pressed that much sooner (in
+    -- the strike's own reach, for one on the floor).
+    if w.engage and underWay(ctl, player) and w.prof then
+        local R, coast = Rules.doom, Rules.doom.moveStop * ctl.model:playerSpeed("walk")
+        range = w.floor and math.min(range + coast, math.max(range, w.prof.unarmed and R.stompReach or Sim.floorReach(w.prof, R))) or range + coast
+    end
+    -- Inside the weapon's minimum range a swing would be a shove: shove it off, then. Until the look
+    -- has come round far enough for the strike to land in its cone, or the line to it is clear (and it would
+    -- be aimed at one on the floor only if that is what it is meant for), keep facing it.
+    -- A strike that only waits for the last one's melee delay (`now`) is pressed wherever it is; a shove
+    -- after a weapon's blow waits little (Motor.readyShove).
+    if (w.kind == "shove" or inside) and Sense.canAct(player) then Motor.readyShove(player, f.handLast) end
+    local kind = inside and "shove" or w.kind or (w.prof and w.prof.unarmed and (w.floor and "stomp" or "shove")) or "swing"
+    if (w.now or d <= range) and Sense.canStrike(player) and lookAllows(f, player, z, d, w.prof, inside and "shove" or w.kind)
+        and Sense.sightClear(getCell(), player:getX(), player:getY(), z:getX(), z:getY(), math.floor(player:getZ()))
+        and (not ctl.snap or not w.prof or (w.floor or false) == (floorAim(ctl, player, w.prof, kind, t) ~= nil)) then
         f.waitFor = nil
         if w.kind then f.last = { kind = w.kind, why = "in reach" } end
         if inside then f.last = { kind = "shove", why = "inside minimum range" } end
@@ -181,48 +316,29 @@ function Fight.frame(ctl, player, t)
     end
 end
 
--- The frame-rate reflex Brain counts on (Brain.REFLEX_REACH): standing and free, a zombie at
+-- The frame-rate reflex Brain counts on (Brain.REFLEX_REACH): standing or closing in, and free, a zombie at
 -- hand that is upright and not reeling is struck at once, without waiting for the next think
 -- step. Only a shove when fighting is switched off (self-defence).
 function Fight.reflex(ctl, player, t)
     local snap = ctl.snap
-    if not snap or ctl.moving or ctl.climb or ctl.tie or ctl.window then return false end
-    if t - (ctl.fight.reflexT or -1e9) < 0.3 or not Sense.canStrike(player) then return false end
-    -- The snapshot's entries (speed, pursuit, how long each has seen us) with this frame's
-    -- positions and states: the reflex weighs every zombie that could bite before a strike
-    -- is over, so it reads them as far out as the planner does.
-    local live, atHand = {}, false
-    local px, py = player:getX(), player:getY()
-    for _, e in ipairs(snap.zeds) do
-        if e.dist <= 8 then
-            local z = e.id
-            local st = z:getCurrentStateName() or ""
-            local zx, zy = z:getX(), z:getY()
-            -- A crawler is at hand from as far as its attack reaches (Brain.floorAction weighs it).
-            local hand = z:isCrawling() and math.max(Brain.REFLEX_REACH, Rules.engine.crawlerReach) or Brain.REFLEX_REACH
-            if (zx - px) * (zx - px) + (zy - py) * (zy - py) <= hand * hand then atHand = true end
-            local l = {}
-            for k, v in pairs(e) do l[k] = v end
-            l.x, l.y, l.dead, l.crawling = zx, zy, z:isDead(), z:isCrawling()
-            l.staggered = st:find("Stagger", 1, true) ~= nil or st:find("HitReaction", 1, true) ~= nil
-            l.climbing = st:find("Climb", 1, true) ~= nil
-            -- A bite under way, timed to this frame: a state entered since the snapshot is
-            -- taken to have begun right after it (under doom, as early as it could have).
-            l.biting = st:find("Attack", 1, true) ~= nil and st:find("Vehicle", 1, true) == nil
-            l.outcome = z:getAttackOutcome()
-            l.state = st
-            l.stateFor = (e.state == st) and ((e.stateFor or 0) + (t - snap.t)) or (t - snap.t)
-            live[#live + 1] = l
-        end
-    end
+    -- Standing, or walking up to a zombie to strike it (Brain.control: plans count on that).
+    local engaging = ctl.fight.waitFor and ctl.fight.waitFor.engage
+    if not snap or (ctl.moving and not engaging) or ctl.climb or ctl.tie or ctl.window then return false end
+    if t - (ctl.fight.reflexT or -1e9) < 0.3 or not Sense.canAct(player) then return false end
+    -- The reflex weighs every zombie that could bite before a strike is over, so it reads them as far out
+    -- as the planner does, as they are this frame.
+    local live, me, atHand = liveEntries(ctl, player, t)
     -- Nothing at hand: no strike to weigh (and no world to build this frame).
     if not atHand then return false end
     local prof = Fight.profile(ctl, player)
     local level = ctl.opts.combatLevel or Combat.WINNABLE
-    -- Facing and look this frame: a strike lands only in its cone around where we look.
-    local lx, ly = Sense.look(player)
-    local me = { x = px, y = py, fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(), lx = lx, ly = ly }
-    local kind, target, d = Brain.reflex(me, live, prof, { onlyShove = level == Combat.NEVER })
+    local strikeIn, shoveIn = Sense.strikeIn(player, ctl.fight.handLast)
+    -- (A shove that only waits for a weapon's melee delay to be cut is as good as ready.)
+    if not ctl.fight.handLast then shoveIn = 0 end
+    local kind, target, d = Brain.reflex(me, live, prof, { onlyShove = level == Combat.NEVER, carry = ctl.fight.carry,
+        moving = ctl.moving, vx = ctl.motion and ctl.motion.vx, vy = ctl.motion and ctl.motion.vy, goIn = goIn(ctl, player, t),
+        stopIn = stopIn(ctl, player), gait = gaitOf(ctl),
+        strikeIn = strikeIn, shoveIn = shoveIn, sight = Sense.sight(snap.me.z), proneIgnore = snap.me.proneIgnore })
     -- The look turning away from it (carrying on an earlier turn): the moment is the planner's.
     if kind and turningAway(ctl.fight, player, target.id) then kind, target = nil, "plan" end
     if not kind then
@@ -234,9 +350,21 @@ function Fight.reflex(ctl, player, t)
     ctl.fight.last = { kind = kind, why = "reflex" }
     ctl.fight.reflexT = t
     ctl.fight.waitFor = nil
-    Fight.strike(ctl, player, target.id, prof.name, t)
+    Fight.press(ctl, player, target, kind, prof, t)
     ctl.planWhy = string.format("reflex %s d=%.2f", kind, d)
     return true
+end
+
+-- Press a strike of `kind` at zombie entry `e`, or have the frame trigger press it the moment the last
+-- one's melee delay is over.
+function Fight.press(ctl, player, e, kind, prof, t)
+    if kind == "shove" then Motor.readyShove(player, ctl.fight.handLast) end
+    if Sense.canStrike(player) then return Fight.strike(ctl, player, e.id, prof.name, t) end
+    if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
+    ctl.goal = nil
+    ctl.fight.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6, now = true, kind = kind, prof = prof,
+        range = math.huge, entry = not onFloor(e) and e or nil, floor = onFloor(e) }
+    Motor.face(player, e.id)
 end
 
 function Fight.strike(ctl, player, z, name, t)
@@ -244,10 +372,10 @@ function Fight.strike(ctl, player, z, name, t)
     local fx0, fy0 = player:getForwardDirectionX(), player:getForwardDirectionY()
     local started = Motor.strike(ctl.motor, player, z, f.last ~= nil and f.last.kind == "shove")
     ctl.moving = false
-    f.swingStart, f.swingName = t, name
+    f.swingStart, f.approach = t, nil
+    f.prof = Fight.profile(ctl, player)
     f.struck[z] = (f.struck[z] or 0) + 1
     f.lastStrikeT = t
-    f.strikeEndurance = ctl.snap and ctl.snap.me.endurance
     if ctl.opts.debug then
         -- Alignment of the facing with the target before and after turning to it, and of
         -- where the survivor looks (the body and twist, which turn after the facing): a blow
@@ -262,13 +390,38 @@ function Fight.strike(ctl, player, z, name, t)
     end
 end
 
--- A zombie died: if we had been hitting it lately, count the kill and learn how many blows
--- a kill takes. Zombies hit long ago (the game reuses zombie objects) do not count.
+-- A zombie died: if we had been hitting it lately, count the kill. Zombies hit long ago (the game
+-- reuses zombie objects) do not count.
 Fight.CREDIT_SECONDS = 10
 
--- The game reports a blow that landed (OnHitZombie): only zombies actually hit count.
+-- The game reports a blow that landed (OnHitZombie): only zombies actually hit count. What a standing
+-- weapon blow is expected to do this one is kept until the zombie's health shows what it did.
 function Fight.onZombieHit(ctl, zombie)
-    if ctl.fight.struck[zombie] then ctl.fight.struckT[zombie] = Sense.now() end
+    local f = ctl.fight
+    Sense.struck(ctl, zombie, Sense.now())
+    if not f.struck[zombie] then return end
+    f.struckT[zombie] = Sense.now()
+    f.blow = nil
+    local player, prof = ctl.player, f.prof
+    if not player or not prof or prof.unarmed or player:isDoShove() or player:isAimAtFloor() then return end
+    local d = Planner.dist(zombie:getX(), zombie:getY(), player:getX(), player:getY())
+    local expected = prof.damage * Rules.rangeDel(d, prof.maxRange) / Rules.rangeDel(prof.damageAt, prof.maxRange)
+        * Combat.damageFactor(ctl.snap and ctl.snap.me.endurance) * Rules.hitWeight(zombie:getHitTime() + 1)
+        * Sense.armour(ctl, zombie, Sense.now()).body
+    f.blow = { zombie = zombie, health = zombie:getHealth(), expected = expected, t = Sense.now(), name = prof.name }
+end
+
+-- What the last blow did, once the zombie's health shows it (Combat.observeBlow); a killing blow, or
+-- one nothing shows of, tells nothing.
+function Fight.learnBlow(f, t)
+    local b = f.blow
+    if not b then return end
+    if b.zombie:isDead() or t - b.t > 1 then f.blow = nil; return end
+    local health = b.zombie:getHealth()
+    if health < b.health - 1e-4 and health > 0 then
+        Combat.observeBlow(statsFor(f, b.name), b.health - health, b.expected)
+        f.blow = nil
+    end
 end
 
 function Fight.onZombieDead(ctl, zombie)
@@ -277,9 +430,8 @@ function Fight.onZombieDead(ctl, zombie)
     if not n then return end
     local recent = (f.struckT[zombie] or -1e9) > Sense.now() - Fight.CREDIT_SECONDS
     f.struck[zombie], f.struckT[zombie] = nil, nil
-    if not recent then return end
-    f.kills = (f.kills or 0) + 1
-    Combat.observeKill(statsFor(f, f.swingName or "hands"), n, f.strikeEndurance)
+    if f.blow and f.blow.zombie == zombie then f.blow = nil end
+    if recent then f.kills = (f.kills or 0) + 1 end
 end
 
 -- Closest approach of zombie z to the segment from (x0, y0) to (x1, y1).
@@ -350,19 +502,26 @@ function Fight.describeSim(state, mode)
         p.unarmed and ",hands" or "", state.shoveKnock or 0) }
     for _, z in ipairs(state.zeds) do
         parts[#parts + 1] = string.format("z=%.2f,%.2f/v%.2f/n%.1f/s%.1f/st%.1f%s/dn%.1f/cl%.1f/b%s/%s/h%.2f%s",
-            z.x - me.x, z.y - me.y, z.speed, z.noticeIn, z.seen, z.staggerLeft, z.staggerKind == "shove" and "s" or "h",
-            z.downLeft, z.climbLeft, z.biteAt and string.format("%.2f", z.biteAt) or "-", tostring(z.outcome), z.health,
-            z.crawling and "/crawl" or "")
+            z.x - me.x, z.y - me.y, z.speed, z.noticeIn, z.seen, z.staggerLeft, z.staggerKind == "shove" and "s" or z.staggerKind == "bump" and "b" or "h",
+            z.downLeft, z.climbs and math.max(0, z.climbs.over) or 0, z.biteAt and string.format("%.2f", z.biteAt) or "-", tostring(z.outcome), z.health,
+            z.crawling and "/crawl" or z.fence and "/" .. z.fence.kind or z.climbOf and "/" .. tostring(z.climbOf.outcome) or "")
     end
     return table.concat(parts, " ")
 end
 
--- Steps the simulator may take: open ground, a clear line, no trees at a jog or faster.
+-- Steps the simulator may take: open ground, a clear line, no trees at a jog or faster, and above the ground floor room
+-- (EDGE, tiles) to come to a stand in before an edge it would fall over.
+Fight.EDGE = 0.3
 local function canMove(z)
     local world = Sense.world()
     return function(x0, y0, x1, y1, speed)
         if not world:walkable(x1, y1, z) or not Motor.lineClear(x0, y0, x1, y1, z) then return false end
         if speed > 2.5 and world:cover(x1, y1, z) >= 1 then return false end
+        if z > 0 then
+            local d = Planner.dist(x0, y0, x1, y1)
+            local on = d > 1e-6 and (Rules.doom.moveStop * speed + Fight.EDGE) / d or 0
+            if not Sense.floor(x1 + (x1 - x0) * on, y1 + (y1 - y0) * on, z) then return false end
+        end
         return true
     end
 end
@@ -372,7 +531,8 @@ end
 function Fight.routeGoal(ctl)
     local g = ctl.routeGoal
     if not g or (ctl.routeGoalT or -1e9) < Sense.now() - 2 then return nil end
-    return { x = g.x, y = g.y, speed = ctl.model:playerSpeed(ctl.routeGait or "run") }
+    g = g.way and ctl.snap and Route.next(g.way, ctl.snap.me.x, ctl.snap.me.y) or g
+    return { x = g.x, y = g.y, speed = ctl.model:playerSpeed(Gait.clear(ctl.routeGait or "run", ctl.summary and ctl.summary.all or {})) }
 end
 
 -- Brain's view of the moment (see Brain.lua): the snapshot, the survivor's state, the
@@ -380,26 +540,64 @@ end
 function Fight.view(ctl, player, snap, s, t, cornered)
     local f = ctl.fight
     local prof, learned = Fight.profile(ctl, player)
+    local R = Rules.doom
     local busy = 0
-    local recoil = Sense.recoilLeft(player)
-    if recoil then
-        busy = recoil
-    elseif not Sense.canStrike(player) then
-        busy = 0.3
-        if f.swingStart then busy = math.max(0.05, (prof.swing or 0.95) - (t - f.swingStart)) end
-    end
+    local recoil, free = Sense.recoilLeft(player), Sense.canAct(player)
     -- A strike under way guards for as long as it keeps us busy (a recoil does not); one aimed
     -- at the floor keeps the body from turning instead.
     local up, shoving, floor = Sense.guarding(player)
+    local strikeIn, shoveIn = Sense.strikeIn(player, f.handLast)
+    if recoil then
+        busy = recoil
+        strikeIn, shoveIn = math.max(busy, strikeIn), math.max(busy, shoveIn)
+    elseif not free then
+        -- What is under way takes its time, and its melee delay after that.
+        local shove = player:isDoShove()
+        local takes = shove and (floor and R.stompTime or prof.shove) or floor and prof.floorSwing or prof.swing or 0.95
+        busy = f.swingStart and math.max(0.05, takes - (t - f.swingStart)) or 0.3
+        local delay = shove and (floor and R.stompDelay / R.delayRate or prof.shoveDelay) or floor and prof.floorDelay or prof.delay
+        strikeIn = busy + (delay or 0)
+        shoveIn = busy + (shove and (delay or 0) or R.shoveAfter / R.delayRate)
+    end
+    local step = stepUnder(ctl, t)
     return {
-        me = snap.me, summary = s, prof = prof, perKill = learned, character = Sense.character(player, prof.item),
+        me = snap.me, summary = s, prof = prof, learned = learned, toughness = Combat.toughness,
+        step = step and { x = step.x, y = step.y, speed = step.speed, left = step.till - t } or nil,
+        character = Sense.character(player, prof.item),
         level = ctl.opts.combatLevel or Combat.WINNABLE, cornered = cornered, fighting = ctl.tactic == "fight",
-        free = Sense.canStrike(player), busy = busy, guard = (up and not recoil) and busy or 0, shoving = shoving,
-        floor = (floor and not recoil) and busy or 0, idleFor = Sense.idleFor(player, t),
-        moving = ctl.moving and player:isPlayerMoving(),
-        walk = ctl.model:playerSpeed("walk"), run = ctl.model:playerSpeed("run"), sprint = ctl.model:playerSpeed("sprint"),
-        routeGoal = Fight.routeGoal(ctl), canMove = canMove(snap.me.z), near = Fight.NEAR,
+        free = free, busy = busy, strikeIn = strikeIn, shoveIn = shoveIn, guard = (up and not recoil) and busy or 0, shoving = shoving,
+        floor = (floor and not recoil) and busy or 0, idleFor = Sense.idleFor(player, t), carry = f.carry,
+        moving = ctl.moving or false, vx = ctl.motion and ctl.motion.vx, vy = ctl.motion and ctl.motion.vy, goIn = goIn(ctl, player, t),
+        stopIn = stopIn(ctl, player), gait = gaitOf(ctl), bumpFor = f.bump and t - f.bump.t or nil, bumps = f.bump and f.bump.n or nil,
+        -- (One that may not run only walks.)
+        walk = ctl.model:playerSpeed("walk"), run = ctl.model:playerSpeed(snap.me.canRun == false and "walk" or "run"),
+        sprint = ctl.model:playerSpeed(snap.me.canRun == false and "walk" or "sprint"),
+        routeGoal = Fight.routeGoal(ctl), canMove = canMove(snap.me.z), near = Fight.NEAR, sight = Sense.sight(snap.me.z),
     }
+end
+
+-- From how far off a floor blow on zombie entry `e` meets its head or body, or its head alone, coming at
+-- it from where we are (Sim.floorReachOf, Sim.headReachOf).
+local function floorRange(me, e, prof, R, head)
+    local dx, dy = e.x - me.x, e.y - me.y
+    local d = math.max(1e-6, math.sqrt(dx * dx + dy * dy))
+    return head and Sim.headReachOf(prof, R, e, dx / d, dy / d) or Sim.floorReachOf(prof, R, e, dx / d, dy / d)
+end
+
+-- Where to walk to strike zombie entry `e` from `stop` tiles off: at the zombie itself when the way to
+-- it is clear; else (it stands in a tree's square, say, which nothing walks into) the nearest open
+-- square's point that far from it with nothing between the two.
+local function strikingPoint(me, e, stop)
+    if Motor.lineClear(me.x, me.y, e.x, e.y, me.z) then return e.x, e.y, stop end
+    local world = Sense.world()
+    local bearing = math.atan2(me.y - e.y, me.x - e.x)
+    for k = 0, 8 do
+        -- From our side first, then round it either way.
+        local a = bearing + math.ceil(k / 2) * (k % 2 == 0 and 1 or -1) * math.pi / 4
+        local x, y = e.x + math.cos(a) * stop, e.y + math.sin(a) * stop
+        if world:walkable(x, y, me.z) and Sense.sightClear(getCell(), x, y, e.x, e.y, me.z) then return x, y, 0.3 end
+    end
+    return e.x, e.y, stop
 end
 
 -- Carry out one of Brain's actions in the game.
@@ -409,57 +607,59 @@ function Fight.execute(ctl, player, snap, a, t, prof, why)
     local e = a.entry
     -- A pending ambush trigger belongs to an earlier decision.
     if a.kind ~= "ambush" and not a.trigger then f.waitFor = nil end
+    if a.kind ~= "move" then f.step = nil end
     if (a.kind == "swing" or a.kind == "shove" or a.kind == "stomp") and e then
         f.last = { kind = a.kind, target = e, why = why }
-        Fight.strike(ctl, player, e.id, prof.name, t)
+        Fight.press(ctl, player, e, a.kind, prof, t)
     elseif a.kind == "ambush" and e then
         f.last = { kind = "wait", target = e, why = why }
         if ctl.moving then Motor.stop(ctl.motor, player); ctl.moving = false end
         ctl.goal = nil
         -- Bare hands meet it with a shove timed to land as it comes into reach; a zombie on the
         -- floor is struck once it is in reach (and the look on it: see the trigger).
-        local floor = e.down or e.crawling
+        local floor = onFloor(e)
         local R = Rules.doom
-        f.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6, entry = (not floor) and e or nil, prof = prof,
-            range = floor and (prof.unarmed and R.stompReach or Sim.floorReach(prof, R))
-                or (prof.unarmed and Brain.shoveRange(e, R, nil, prof) or Brain.ambushRange(prof, e)),
-            kind = (prof.unarmed and not floor) and "shove" or nil,
-            minRange = (not prof.unarmed and not floor) and R.swingMinReach or nil }
+        f.waitFor = { target = e.id, name = prof.name, untilT = t + 0.6, entry = (not floor) and e or nil, floor = floor, prof = prof, near = a.near,
+            range = floor and floorRange(me, e, prof, R) or (prof.unarmed and Brain.shoveRange(e, R, nil, prof) or Brain.ambushRange(prof, e)),
+            kind = (prof.unarmed and not floor) and "shove" or nil }
         Motor.face(player, e.id)
     elseif a.kind == "engage" and e then
         -- Walk at it and let the per-frame trigger strike the moment it is in reach.
-        local floor = e.down or e.crawling
+        local floor = onFloor(e)
         local R = Rules.doom
-        local reach = floor and (prof.unarmed and R.stompReach or Sim.floorReach(prof, R))
+        local reach = floor and floorRange(me, e, prof, R, a.head)
             or (prof.unarmed and Brain.shoveRange(e, R, nil, prof) or Brain.ambushRange(prof, e))
         f.last = { kind = "wait", target = e, why = why }
+        approaching(f, e, t)
         ctl.gait = "walk"
-        ctl.goal = { x = e.x, y = e.y, z = me.z, why = "close combat: " .. why }
-        Motor.goTo(ctl.motor, player, e.x, e.y, me.z, t, math.max(0.3, reach - 0.15))
+        local x, y, arrive = strikingPoint(me, e, a.head and math.max(0.03, reach - 0.05) or math.max(0.3, reach - 0.15))
+        ctl.goal = { x = x, y = y, z = me.z, why = "close combat: " .. why }
+        Motor.goTo(ctl.motor, player, x, y, me.z, t, arrive)
         ctl.moving = true
-        f.waitFor = { target = e.id, range = reach, name = prof.name, untilT = t + 0.6,
-            entry = (not floor) and e or nil, prof = prof,
-            kind = (prof.unarmed and not floor) and "shove" or nil, minRange = (not floor) and R.swingMinReach or nil }
-    elseif a.kind == "move" and f.stepUntil and t < f.stepUntil and ctl.moving and not a.trigger then
-        -- A step under way is finished rather than replaced by another every think step.
+        f.waitFor = { target = e.id, range = reach, name = prof.name, untilT = t + 0.6, engage = true,
+            entry = (not floor) and e or nil, floor = floor, prof = prof,
+            kind = (prof.unarmed and not floor) and "shove" or nil }
+    elseif a.kind == "move" and (a.step or a.retreat) and stepUnder(ctl, t) then
+        -- A step under way goes on: the planner keeps it, or steps back once more.
         f.last = { kind = "step", why = why .. " (continuing)" }
     elseif a.kind == "move" then
         local x, y = a.x, a.y
         -- A step back goes where the world allows (walls, corners, trees, zombies to brush past).
-        if a.retreat then
+        if a.retreat and not canMove(me.z)(me.x, me.y, x, y, a.speed) then
             local p = Fight.retreatPoint(me, Fight.nearby(ctl.summary), Sense.world())
             if p then x, y = p.x, p.y end
         end
         f.last = { kind = "step", why = why }
-        f.stepUntil = t + (a.dur or 0.6)
+        f.step = not a.trigger and { x = x, y = y, speed = a.speed, till = t + (a.dur or 0.6) } or nil
         ctl.gait = a.speed > ((ctl.model:playerSpeed("walk") + ctl.model:playerSpeed("run")) / 2) and "run" or "walk"
         ctl.goal = { x = x, y = y, z = me.z, why = "close combat: " .. why }
-        Motor.goTo(ctl.motor, player, x, y, me.z, t)
+        -- (It goes on a little as it comes to a stand. Running into a zombie, the steering bends round none.)
+        Motor.goTo(ctl.motor, player, x, y, me.z, t, math.max(0.1, Rules.normal.moveStop * a.speed))
+        ctl.motor.through = a.charge
         ctl.moving = true
         if a.trigger and e then
             -- Walking out to meet it: strike the moment it is in reach.
-            f.waitFor = { target = e.id, range = Brain.ambushRange(prof, e), minRange = Rules.doom.swingMinReach,
-                name = prof.name, untilT = t + 0.6, entry = e, prof = prof }
+            f.waitFor = { target = e.id, range = Brain.ambushRange(prof, e), name = prof.name, untilT = t + 0.6, entry = e, prof = prof }
         end
     else
         f.last = { kind = "wait", why = why }
@@ -478,7 +678,9 @@ end
 function Fight.step(ctl, player, snap, s, t, cornered)
     local f = ctl.fight
     local me = snap.me
+    Combat.toughness = Sense.lore().toughness
     local v = Fight.view(ctl, player, snap, s, t, cornered)
+    markUnreachable(f, s.all, t)
     local t0 = getTimestampMs()
     local r = Brain.fightStep(v, f)
     if not r.own then
@@ -558,7 +760,7 @@ function Fight.hunt(ctl, player, snap, s, t)
         Motor.goTo(ctl.motor, player, target.x, target.y, me.z, t, math.max(0.5, reach - 0.1))
         ctl.moving = true
     end
-    ctl.fight.waitFor = { target = target.id, range = reach, name = prof.name, untilT = t + 0.6, prof = prof }
+    ctl.fight.waitFor = { target = target.id, range = reach, name = prof.name, untilT = t + 0.6, floor = onFloor(target), prof = prof }
     return true
 end
 
@@ -588,11 +790,11 @@ end
 -- Bandage the worst open wound when there is time: an escape that ends bleeding out is
 -- not an escape. Bleeding parts first, then any unbandaged injury. Uses any item the game
 -- accepts as a bandage, from the main inventory or a worn bag (vanilla actions).
-Fight.TREAT_SECONDS = 6      -- one bandage, with margin (vanilla: 120 ticks minus Doctor skill)
+Fight.TREAT_MARGIN = 9       -- s a zombie must still be away once it is done
 
 function Fight.treat(ctl, player, s, t)
     if t < (ctl.fight.treatRetryT or 0) then return false end
-    if #s.engaged > 0 and s.minTtc < Fight.TREAT_SECONDS + 6 then return false end
+    if #s.engaged > 0 and s.minTtc < Fight.TREAT_MARGIN then return false end
     if s.nearest < 6 then return false end
     local parts = player:getBodyDamage():getBodyParts()
     local part, bleeding
@@ -623,14 +825,17 @@ function Fight.treat(ctl, player, s, t)
         end
     end
     if not bandage then ctl.fight.treatRetryT = t + 20; return false end
+    -- The game's own actions, and how long they take.
+    local move = bandage:getContainer() ~= inv and ISInventoryTransferAction:new(player, bandage, bandage:getContainer(), inv) or nil
+    local apply = ISApplyBandage:new(player, player, bandage, part, true)
+    if #s.engaged > 0 and s.minTtc < Motor.seconds(apply) + (move and Motor.seconds(move) or 0) + Fight.TREAT_MARGIN then return false end
     Motor.stop(ctl.motor, player)
     ctl.moving = false
-    if bandage:getContainer() ~= inv then
-        local move = ISInventoryTransferAction:new(player, bandage, bandage:getContainer(), inv)
+    if move then
         move.zedwatch = true
         ISTimedActionQueue.add(move)
     end
-    Motor.queue(ctl.motor, player, ISApplyBandage:new(player, player, bandage, part, true), "treat")
+    Motor.queue(ctl.motor, player, apply, "treat")
     ctl.tactic = "treat"
     log("bandaging", tostring(part:getType()), bleeding and "(bleeding)" or "")
     return true

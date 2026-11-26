@@ -1,6 +1,7 @@
 -- ZedWatch threat assessment. Pure Lua over snapshot tables produced by Sense.
 --
--- A zombie snapshot entry: { id, x, y, z, vx, vy, class, dist, approach, targetsMe, sees, down }
+-- A zombie snapshot entry: { id, x, y, z, vx, vy, class, walk, dist, approach, targetsMe, sees, down }
+--   walk      = the engine's walk type (its pace: Model.zombieSpeed), when known
 --   approach  = velocity component toward the player (tiles/s, positive = closing)
 --   targetsMe = the game reports the player as its target
 --   sees      = line of sight from the zombie to the player is clear
@@ -9,6 +10,7 @@
 -- that loses sight of us is still a pursuer for a while.
 
 local Model = require "ZedWatch/Model"
+local Rules = require "ZedWatch/Rules"
 
 local Threat = {}
 
@@ -20,6 +22,7 @@ Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area 
 Threat.RELEVANT_RADIUS = 40    -- zombies beyond this are ignored entirely
 Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (big hordes)
 Threat.STAIRS_DETOUR = 6       -- extra tiles for a pursuer one floor away (find the stairs)
+Threat.WATCH_GAP = 1           -- seconds a zombie may go unwatched and still be timed from when it was last seen
 Threat.SECTORS = 16            -- bearings the horde count is split into (matches the planner)
 
 -- Sector (1..n) of the bearing (dx, dy): sector k is centred on angle (k - 1) * 2pi / n.
@@ -28,6 +31,24 @@ function Threat.sector(dx, dy, n)
     local a = math.atan2(dy, dx)
     if a < 0 then a = a + 2 * math.pi end
     return math.floor(a / (2 * math.pi) * n + 0.5) % n + 1
+end
+
+-- What a zombie is doing (`state`, its engine state, reeling or not), seen at time t with `hits` blows
+-- taken so far, after it was last seen as `w` = { state, since, t, hits, struck } (nil: never), which is
+-- brought up to date and returned: since when (`since`) it has been doing it. A change may have come right
+-- after it was last seen (not longer than WATCH_GAP ago, or nothing is known of when). A reaction starts over with every blow, its state the same (traced: a zombie comes
+-- on 1.78-1.95 s after the last of them): from the blow itself when it was ours (`struck`: when our last
+-- landed on it), else right after it was last seen.
+function Threat.watched(w, state, reeling, hits, t)
+    if not w or t - w.t > Threat.WATCH_GAP then return { state = state, since = t, t = t, hits = hits, struck = w and w.struck } end
+    local since = w.since
+    if w.state ~= state then since = w.t end
+    if reeling then
+        if w.struck and w.struck >= w.t then since = w.struck
+        elseif w.hits and hits and hits > w.hits then since = math.max(since, w.t) end
+    end
+    w.state, w.since, w.t, w.hits = state, since, t, hits
+    return w
 end
 
 function Threat.newMemory()
@@ -89,7 +110,8 @@ function Threat.assess(snap, model, memory)
     for _, z in ipairs(snap.zeds) do
         -- A pursuer one floor up or down is still coming, by way of the stairs.
         if z.z ~= nil and z.z ~= me.z and math.abs(z.z - me.z) == 1 and z.targetsMe and not z.down then
-            z.speed = model:zombieSpeed(z.class)
+            z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
+            z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
             z.engaged, z.otherFloor = true, true
             memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
             local d = z.dist + Threat.STAIRS_DETOUR
@@ -105,7 +127,8 @@ function Threat.assess(snap, model, memory)
                 memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
             end
             if z.sees and not z.down then s.seen = true end
-            z.speed = model:zombieSpeed(z.class)
+            z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
+            z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
             z.engaged = (memory.engagedUntil[z.id] or -1) > now and not z.down
             if z.dist < s.nearest then s.nearest = z.dist end
             if z.dist <= Model.REACH + 0.5 and not z.down then s.adjacent = s.adjacent + 1 end

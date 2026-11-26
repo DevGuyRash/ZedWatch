@@ -5,6 +5,7 @@
 
 local Model = require "ZedWatch/Model"
 local Planner = require "ZedWatch/Planner"
+local Rules = require "ZedWatch/Rules"
 
 local Gait = {}
 
@@ -12,6 +13,9 @@ local Gait = {}
 Gait.HORIZON = { sneak = 40, walk = 14, run = 5, sprint = 0 }
 Gait.BUFFER = 1.2            -- tiles kept free beyond reach
 Gait.DOWNGRADE_HOLD = 1.5    -- seconds a slower gait must stay sufficient before switching
+-- Sprinting into a zombie always fells the survivor, jogging only with a chance and not the first time (Sim's bump):
+-- with one on its feet this near it jogs.
+Gait.SPRINT_CLEAR = Rules.engine.bumpReach + 0.5
 
 function Gait.newState()
     return { gait = "walk", lowerSince = nil }
@@ -128,6 +132,15 @@ function Gait.choose(state, summary, me, model, opts, now, wantSneak)
     return chosen, reason
 end
 
+-- The gait with zombies `zeds` about: no sprint with one on its feet at hand (SPRINT_CLEAR).
+function Gait.clear(gait, zeds)
+    if gait ~= "sprint" then return gait end
+    for _, z in ipairs(zeds) do
+        if z.dist <= Gait.SPRINT_CLEAR and not z.down and not z.crawling and not z.climbing then return "run" end
+    end
+    return gait
+end
+
 -- Gait.choose judges flight in the best direction. The chosen route may not run that way,
 -- and a zombie ahead of or beside it closes much faster, so the route itself also sets a
 -- minimum: the slowest permitted
@@ -140,7 +153,8 @@ function Gait.forRoute(summary, me, goal, model, opts, canSprint, canRun)
     for _, g in ipairs({ "walk", "run", "sprint" }) do
         local ok = (g == "walk") or (g == "run" and canRun) or (g == "sprint" and canSprint and opts.allowSprint ~= false)
         if ok then
-            local risk = Planner.interception(me, goal, summary.all, model:playerSpeed(g))
+            local speed = model:playerSpeed(g)
+            local risk = Planner.interception(me, goal, summary.all, speed, goal.way and Planner.along(goal.way, me, speed))
             -- The endurance reserve holds unless jogging leaves the route badly contested.
             if g == "sprint" and tired and bestRisk and bestRisk < 1.0 then break end
             if risk <= Gait.ROUTE_RISK then return g, "route clear at " .. g end

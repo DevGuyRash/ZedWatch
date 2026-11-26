@@ -31,6 +31,19 @@ T.case("route past a zombie is an interception", function()
     T.near(Planner.interception(me, { x = -9.5, y = 0.5 }, summary.all, 1.9), 0, 1e-9, "away")
 end)
 
+T.case("with sprinters at its heels it does not run through them", function()
+    -- Two sprinters 0.7 and 1.0 tiles to the south-west: whichever way it runs one could be on it at once, and far enough
+    -- off every way ends as far from them. Straight over them each counts by how near the way passes (0: in full); to
+    -- the north-east nothing is ahead; due west both are, 0.5 and 0.7 tiles aside: 1 - 0.5 / 1.2 and 1 - 0.7 / 1.2.
+    local zeds = { T.zed(1, 0, 0, Model.SPRINTER, { targetsMe = true, engaged = true }), T.zed(2, -0.2, -0.2, Model.SPRINTER, { targetsMe = true, engaged = true }) }
+    local prepared = Planner.prepare(summaryFor(zeds).all)
+    T.near(Planner.through(me, { x = -9.5, y = -9.5 }, prepared), 2, 1e-6, "over them")
+    T.near(Planner.through(me, { x = 10.5, y = 10.5 }, prepared), 0, 1e-9, "away")
+    T.near(Planner.through(me, { x = -9.5, y = 0.5 }, prepared), 2 - 0.5 / 1.2 - 0.7 / 1.2, 1e-6, "past them")
+    local best = plan(T.world(), zeds, { mySpeed = 4.6 })
+    T.truthy((best.x - me.x) + (best.y - me.y) > 0, "away from them, best=(" .. best.x .. "," .. best.y .. ")")
+end)
+
 T.case("does not walk into an idle cluster", function()
     -- Pursuer to the east; idle cluster to the west. The planner should leave north or south.
     local zeds = { T.zed(1, 7.5, 0.5, Model.FAST, { targetsMe = true }) }
@@ -217,4 +230,90 @@ T.case("in a closing ring of six fast zombies the way out runs between two, past
     if off > 30 then off = 60 - off end
     T.truthy(off <= 15, "between two zombies, bearing " .. bearing)
     T.truthy(Planner.dist(me.x, me.y, best.x, best.y) > 7, "past the ring, best=(" .. best.x .. "," .. best.y .. ")")
+end)
+
+-- A walled yard nine squares by nine (`world:step`, Route) with a gate one square wide in the middle of its south side;
+-- or a fenced one, whose fence takes `climb` s to get over.
+local function yard(climb)
+    local w = T.world()
+    local function inside(x, y) return math.abs(x) <= 4 and y >= -4 and y <= 4 end
+    function w:step(x0, y0, x1, y1)
+        if inside(x0, y0) ~= inside(x1, y1) and not (x0 == 0 and x1 == 0 and math.max(y0, y1) == 5) then
+            if climb then return climb, "wall" end
+            return nil
+        end
+        return 0
+    end
+    return w
+end
+
+T.case("a goal beyond a wall is judged by the way there", function()
+    -- Two fast shamblers at the yard's gate, 5 and 6 tiles south. On open ground it runs north. Here the one way out
+    -- leads through them (the first is on it as the survivor gets there: 1), so nothing out there is as good as the
+    -- yard itself.
+    local function pursuers() return { T.zed(1, 0.5, 5.5, Model.FAST, { targetsMe = true }), T.zed(2, 1.5, 6.5, Model.FAST, { targetsMe = true }) } end
+    local open = plan(T.world(), pursuers(), { mySpeed = 3.7 })
+    T.truthy(open.y < -5, "open ground: north, best=(" .. open.x .. "," .. open.y .. ")")
+    local best, list = plan(yard(), pursuers(), { mySpeed = 3.7 })
+    T.truthy(math.abs(best.x) < 5 and best.y > -4 and best.y < 5, "in the yard, best=(" .. best.x .. "," .. best.y .. ")")
+    local judged = 0
+    for _, c in ipairs(list) do
+        if math.abs(c.x) < 3 and c.y < -5 and c.y > -12 then
+            judged = judged + 1
+            T.truthy(c.way and c.way.length > 15, "north of it, round by the south: " .. tostring(c.way and c.way.length))
+            T.truthy(c.terms.intercept >= 1, "through them: " .. c.terms.intercept)
+        end
+    end
+    T.truthy(judged > 0, "some lie north of it")
+end)
+
+T.case("with nobody in its way it leaves the yard by its gate", function()
+    -- One fast shambler 7 tiles off in the north-east, beyond the wall: out by the south and away, or nothing.
+    local best = plan(yard(), { T.zed(1, 5.5, -7.5, Model.FAST, { targetsMe = true }) }, { mySpeed = 3.7 })
+    T.truthy(best.y > 0, "south, best=(" .. best.x .. "," .. best.y .. ")")
+end)
+
+T.case("along a way a zombie's arrival is judged where the way leads", function()
+    -- Round a wall's end: 4 tiles north, across, 4 south. A zombie by the wall's end cuts it off; one beyond the goal,
+    -- 3 tiles on and slow, does not in the time the way takes at 3.7 tiles/s (8 tiles: 2.2 s; 0.5 tiles/s: 1.1 tiles).
+    local way = { n = 9, length = 9, x = {}, y = {}, at = {} }
+    for k = 1, 4 do way.x[k], way.y[k], way.at[k] = 0.5, 0.5 - k, k end
+    for k = 5, 9 do way.x[k], way.y[k], way.at[k] = 1.5, 0.5 - (9 - k), k end
+    local c = { x = 1.5, y = 0.5 }
+    local function cut(x, y) return Planner.interception(me, c, summaryFor({ T.zed(1, x, y, Model.SHAMBLER, { targetsMe = true }) }).all, 3.7, Planner.along(way, me, 3.7)) end
+    T.truthy(cut(1.5, -4.5) > 0.5, "at the wall's end: " .. cut(1.5, -4.5))
+    T.near(cut(1.5, 9.5), 0, 1e-9, "far beyond the goal")
+    -- Half the way gone, only what is left counts.
+    local half = Planner.along(way, { x = 0.5, y = -3.5 }, 3.7)
+    T.near(half.length, 5, 1e-9, "five tiles left")
+    T.near(half.t[half.n], 5 / 3.7, 1e-9, "in their time")
+end)
+
+T.case("trapped in a yard with a fence it can climb, it goes over it", function()
+    -- The same yard, the pursuers as slow as they come and 12 tiles down the way through its gate: a fence of 3 s is
+    -- climbed long before they are there (12 tiles at 0.64 tiles/s). One beyond climbing is not.
+    local function pursuers() return { T.zed(1, 0.5, 9.5, Model.SHAMBLER, { targetsMe = true }), T.zed(2, 1.5, 9.5, Model.SHAMBLER, { targetsMe = true }) } end
+    local best = plan(yard(3), pursuers(), { mySpeed = 3.7 })
+    T.truthy(best.way and best.way.wall, "over the fence, best=(" .. best.x .. "," .. best.y .. ")")
+    T.eq(best.way.wall.dy, -1, "the north one")
+    local shut = plan(yard(), pursuers(), { mySpeed = 3.7 })
+    T.truthy(not (shut.way and shut.way.wall), "no fence to climb")
+end)
+
+T.case("what stays in a pocket loses by how much its ways out are cut off", function()
+    -- Candidates 3 tiles off with nothing in their way, and one 12 tiles off, cut off by 1.5: with all but a tenth of the
+    -- ground's rim out of sight (0.9, and 0.3 is nothing yet: 0.6 of 0.7 counts) the near ones lose 6 x 0.857 x 1.5. A way
+    -- out with nothing in it leaves them as they were; so does open ground.
+    local function list(cut) return { { length = 3, score = 0, terms = { noway = 0, intercept = 0 } }, { length = 12, score = 0, terms = { noway = 0, intercept = cut } },
+        { length = 12, score = 0, terms = { noway = 1, intercept = 0 } } } end
+    local l = list(1.5)
+    T.eq(Planner.pocket(l, 0.9), true, "trapped")
+    T.near(l[1].score, -6 * (0.6 / 0.7) * 1.5, 1e-9, "the near one")
+    T.near(l[2].score, 0, 1e-9, "the way out")
+    l = list(0)
+    T.eq(Planner.pocket(l, 0.9), false, "not trapped")
+    T.near(l[1].score, 0, 1e-9, "a way out")
+    l = list(1.5)
+    T.eq(Planner.pocket(l, 0.2), false, "open ground")
+    T.near(l[1].score, 0, 1e-9, "open ground")
 end)

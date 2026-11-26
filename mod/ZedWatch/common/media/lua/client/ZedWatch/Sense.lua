@@ -29,9 +29,138 @@ function Sense.sightClear(cell, x0, y0, x1, y1, z)
     return r ~= "Blocked" and r ~= "ClearThroughClosedDoor"
 end
 
+-- What zombie `zed` at (zx, zy) has to climb to come straight at (px, py): the first low fence, or open or broken
+-- window, across its way: { kind, x, y (a point where its climb starts: half a tile before the edge, as traced),
+-- nx, ny (a unit vector across it, toward the zombie) }, or nil when there is none, or its way is shut (a wall, a
+-- door, a window it would have to break). (Whether it comes that way is the engine's to say.)
+Sense.FENCE_NEAR = 6    -- looked for of zombies this near
+function Sense.fence(cell, zed, zx, zy, px, py, pz)
+    local steps = math.max(1, math.ceil(math.max(math.abs(px - zx), math.abs(py - zy)) * 2))
+    local cx, cy = math.floor(zx), math.floor(zy)
+    local sq = cell:getGridSquare(cx, cy, pz)
+    for k = 1, steps do
+        local nx, ny = math.floor(zx + (px - zx) * k / steps), math.floor(zy + (py - zy) * k / steps)
+        -- (Across a corner: over the one edge, then the other.)
+        for turn = 1, 2 do
+            local tx, ty = nx, turn == 1 and cy or ny
+            if tx ~= cx or ty ~= cy then
+                local to = cell:getGridSquare(tx, ty, pz)
+                if not sq or not to then return nil end
+                local hop = sq:getHoppableTo(to)
+                if hop then
+                    local window = instanceof(hop, "IsoWindow")
+                    if window and not hop:canClimbThrough(zed) then return nil end
+                    local ex, ey = tx - cx, ty - cy
+                    return { kind = (window or sq:isWindowTo(to)) and "window" or "fence", nx = -ex, ny = -ey,
+                        x = math.max(cx, tx) - 0.5 * ex, y = math.max(cy, ty) - 0.5 * ey }
+                end
+                -- (A wall or a shut door: it goes some other way.)
+                if sq:isBlockedTo(to) then return nil end
+                cx, cy, sq = tx, ty, to
+            end
+        end
+    end
+    return nil
+end
+
+-- Can a blow pass from (x0, y0) to a zombie at (x1, y1) on floor z: the same test the engine makes of it
+-- (CombatManager.calcValidTarget, calculateHitListWeapon, calcHitListShove), by the squares each stands
+-- in: a wall blocks it, and so does a tree whose square blocks sight, on a diagonal past it. Returns that
+-- as a function which keeps each answer, for the plans of one moment.
+function Sense.sight(z)
+    local cell, known = getCell(), {}
+    return function(x0, y0, x1, y1)
+        local ax, ay, bx, by = math.floor(x0), math.floor(y0), math.floor(x1), math.floor(y1)
+        if ax == bx and ay == by then return true end
+        local key = (bx - ax + 40) * 81 + (by - ay + 40) + ((ax % 1000) * 1000 + ay % 1000) * 6561
+        local v = known[key]
+        if v == nil then
+            v = Sense.sightClear(cell, ax, ay, bx, by, z)
+            known[key] = v
+        end
+        return v
+    end
+end
+
+-- Is there a floor at (x, y, z), as the engine has it (IsoGridSquare.TreatAsSolidFloor: where there is none, one falls)?
+function Sense.floor(x, y, z)
+    local sq = squareAt(x, y, z)
+    return sq ~= nil and sq:TreatAsSolidFloor()
+end
+
+-- A square nothing stands in the way on: open ground, and no car on it (a car's squares count as free).
+function Sense.open(sq)
+    return sq:isFree(false) and not sq:isVehicleIntersecting()
+end
+
+-- Is there a tall fence between two squares beside one another that can be climbed from `a` (IsoPlayer.canClimbOverWall,
+-- which answers only for the square the survivor is on)?
+function Sense.tallFence(a, b)
+    if a:getBuilding() or b:getBuilding() or a:haveRoofFull() or b:haveRoofFull() or b:isSolid() or b:isSolidTrans() then return false end
+    local north = a:getX() == b:getX()
+    local on = (a:getX() + a:getY() > b:getX() + b:getY()) and a or b
+    local collide, hop = north and IsoFlagType.collideN or IsoFlagType.collideW, north and IsoFlagType.HoppableN or IsoFlagType.HoppableW
+    if on:has(IsoFlagType.CantClimb) or not on:has(IsoObjectType.wall) or not on:has(collide) or on:has(hop) then return false end
+    local above = squareAt(on:getX(), on:getY(), on:getZ() + 1)
+    return not (above and above:has(collide))
+end
+
+-- How long climbing over one takes the survivor (s), failed tries with it, by the engine's odds (ClimbOverWallState.
+-- setParams: it fails one time in getClimbingFailChanceInt, and struggles one in half of that), or nil when it would not.
+function Sense.wallSeconds(player)
+    local V = Rules.facts.vaults
+    local easy = getSandboxOptions():getOptionByName("EasyClimbing")
+    if easy and easy:getValue() then return V.wall end
+    local n = player:getClimbingFailChanceInt()
+    if n < 2 then return nil end
+    return V.struggle / (1 - 1 / n)
+end
+
+-- What getting across the edge between two squares beside one another takes the survivor on top of its walk (s; nil: no
+-- way; "wall": a tall fence): a fence's vault, an open or broken window's climb, a shut door's opening (the path finder sees
+-- to all three; not a door that is locked or barred, unless it is locked from within).
+Sense.DOOR = 0.05    -- it is opened as it is walked into: next to nothing, but no corner is cut through one
+local function edge(player, a, b)
+    local hop = a:getHoppableTo(b)
+    if hop then
+        if not instanceof(hop, "IsoWindow") then return Rules.facts.vaults.walk end
+        return hop:canClimbThrough(player) and Rules.facts.windows.climb or nil
+    end
+    if a:isBlockedTo(b) then
+        local door = a:getDoorTo(b)
+        if not door then return Sense.tallFence(a, b) and "wall" or nil end
+        if door:isBarricaded() or door:isLockedByKey() then return nil end
+        if door:isLocked() and not player:getCurrentSquare():getBuilding() then return nil end
+        return Sense.DOOR
+    end
+    local window = a:getWindowTo(b)
+    if window then return window:canClimbThrough(player) and Rules.facts.windows.climb or nil end
+    return 0
+end
+
+-- The edges last looked at, kept for EDGES_KEPT to twice as long: the ground changes little, and a plan asks for the
+-- same thousand edges as the one before.
+Sense.EDGES_KEPT = 3
+local edges = { new = {}, old = {}, t = 0 }
+local function edgeAt(player, x0, y0, x1, y1, z)
+    local t = now()
+    if t - edges.t > Sense.EDGES_KEPT then edges.old, edges.new, edges.t = edges.new, {}, t end
+    local key = ((math.min(x0, x1) * 40000 + math.min(y0, y1)) * 8 + z) * 2 + (x0 == x1 and 1 or 0)
+    local v = edges.new[key]
+    if v == nil then
+        v = edges.old[key]
+        if v == nil then
+            local a, b = squareAt(x0, y0, z), squareAt(x1, y1, z)
+            v = a and b and edge(player, a, b) or false
+        end
+        edges.new[key] = v
+    end
+    return v or nil
+end
+
 -- World view with a short-lived cache: the planner asks about the same squares many times
 -- per plan, and each answer costs a Java call.
-function Sense.world()
+function Sense.world(player, climbs)
     local w = { walk = {}, cov = {}, ind = {} }
     local cell = getCell()
 
@@ -42,7 +171,7 @@ function Sense.world()
         local v = self.walk[k]
         if v == nil then
             local sq = squareAt(x, y, z)
-            v = sq ~= nil and sq:isFree(false) and not isWater(sq)
+            v = sq ~= nil and Sense.open(sq) and not isWater(sq)
             self.walk[k] = v
         end
         return v
@@ -77,6 +206,16 @@ function Sense.world()
         return Sense.sightClear(cell, x0, y0, x1, y1, z)
     end
 
+    -- (`climbs`: over tall fences too.)
+    if player then
+        local wall = climbs and Sense.wallSeconds(player) or nil
+        function w:step(x0, y0, x1, y1, z)
+            local v = edgeAt(player, x0, y0, x1, y1, z)
+            if v == "wall" then return wall, "wall" end
+            return v
+        end
+    end
+
     return w
 end
 
@@ -90,12 +229,24 @@ function Sense.zombieClass(z)
     return Model.FAST
 end
 
+-- A zombie's climb over a fence or in through a window, as the engine plays it (ClimbOverFenceState,
+-- ClimbThroughWindowState): what it has become of it, set as it starts, and whether it has come over the top. nil
+-- when `state`, the engine state it is in, is neither.
+function Sense.climb(z, state)
+    local what = state:find("ClimbOverFence", 1, true) and "Fence" or (state:find("ClimbThroughWindow", 1, true) and "Window") or nil
+    if not what then return nil end
+    return { kind = what:lower(), outcome = z:getVariableString("Climb" .. what .. "Outcome"),
+        started = z:getVariableBoolean("Climb" .. what .. "Started") }
+end
+
 -- Down means temporarily harmless: knocked over or dead. Crawlers and fake-dead zombies are
 -- on the floor too, but they bite whoever comes close, so they are never "down".
 local function isDown(z)
     if z:isDead() or z:isKnockedDown() then return true end
     return z:isOnFloor() and not z:isCrawling() and not z:isFakeDead()
 end
+
+Sense.isDown = isDown
 
 local function stateName(obj)
     local st = obj:getCurrentState()
@@ -108,11 +259,24 @@ function Sense.attacking(player)
     return player:isPerformingHostileAnimation() or player:getCurrentStateName() == "SwipeStatePlayer"
 end
 
--- Ready for the next melee move: not mid-move and past the animation's melee delay. The
--- attack button handler does not check these itself (vanilla input code does).
+-- Free to act: not mid-move nor reeling. (A strike may still have to wait: Sense.strikeIn.)
+function Sense.canAct(player)
+    return not Sense.attacking(player) and not player:isAttackStarted() and not player:isSitOnGround()
+        and Sense.recoilLeft(player) == nil
+end
+
+-- Ready for the next melee move: free, and past the last one's melee delay. The attack button handler
+-- does not check these itself (vanilla input code does).
 function Sense.canStrike(player)
-    return not Sense.attacking(player) and not player:isAttackStarted() and player:getMeleeDelay() <= 0
-        and not player:isSitOnGround() and Sense.recoilLeft(player) == nil
+    return Sense.canAct(player) and player:getMeleeDelay() <= 0
+end
+
+-- Seconds until the last strike's melee delay has run down, and until a shove may be pressed: after a
+-- weapon's (handLast: not a shove's or a stomp's) the shove key cuts what is left (Motor.readyShove).
+function Sense.strikeIn(player, handLast)
+    local R = Rules.engine
+    local left = math.max(0, player:getMeleeDelay()) / R.delayRate
+    return left, handLast and left or math.min(left, R.shoveAfter / R.delayRate)
 end
 
 -- Is a guard up (the engine's tests as a bite lands, AttackState): a strike not aimed at the
@@ -129,8 +293,8 @@ function Sense.guarding(player)
 end
 
 -- Seconds a recoil still keeps the survivor from acting, or nil when there is none. The
--- engine ignores attacks during them: a bite's hit reaction and a bump last their measured
--- medians (Measured, through Rules' normal profile); getting up after a fall takes about
+-- engine ignores attacks during them: a bite's hit reaction and a bump (Sim's bump: it goes on, but can do
+-- nothing) last their measured medians (Measured, through Rules' normal profile); getting up after a fall takes about
 -- 1.1 s (seen in the lab, not measured apart from the fall: Measured.fall times both).
 Sense.RECOIL = { PlayerHitReactionState = Rules.normal.recoil, BumpedState = Rules.normal.bumpTime,
     PlayerGetUpState = 1.1, PlayerFallDownState = 1.6, PlayerKnockedDown = 2.5 }
@@ -143,6 +307,16 @@ function Sense.recoilLeft(player)
         Sense.recoilName, Sense.recoilPlayer, Sense.recoilT = name, player, t
     end
     return math.max(0.1, base - (t - Sense.recoilT))
+end
+
+-- Is the survivor bumping a zombie it has run into (or falling over it)?
+function Sense.bumping(player)
+    return stateName(player) == "BumpedState"
+end
+
+-- Does engine state `state` of a zombie mean that it reels, from a blow, a shove or a bump?
+function Sense.reeling(state)
+    return state:find("Stagger", 1, true) ~= nil or state:find("HitReaction", 1, true) ~= nil or state:find("Bumped", 1, true) ~= nil
 end
 
 -- When the survivor came to stand idle, kept up every frame (Fight.frame): the engine's body
@@ -199,6 +373,32 @@ function Sense.combatSpeedCheck(player, c)
     return live, Rules.combatSpeed(c, Rules.doom, Rules.speed.rollLow), Rules.combatSpeed(c, Rules.doom, Rules.speed.rollHigh)
 end
 
+-- The engine's own combat speed with the weapon held, at its fastest roll (calculateCombatSpeed: the
+-- survivor's clothing and arm injuries, which the engine keeps private, count in it). Every answer is rolled
+-- anew: the greatest of the last few, asked at most this often, which the fastest can only be over. nil
+-- until it has been asked a few times with this weapon.
+Sense.SPEED_EVERY, Sense.SPEED_LAST, Sense.SPEED_LEAST = 0.15, 10, 5
+function Sense.engineSpeed(player, item)
+    local s, name, t = Sense.speeds, item:getFullType(), now()
+    if not s or s.name ~= name then
+        s = { name = name, t = -1e9, k = 0, values = {} }
+        Sense.speeds = s
+    end
+    if t - s.t >= Sense.SPEED_EVERY then
+        local ok, v = pcall(function() return player:calculateCombatSpeed() end)
+        Sense.unread.combatSpeed = (not ok) or nil
+        if ok and type(v) == "number" and v > 0 then
+            s.k = s.k % Sense.SPEED_LAST + 1
+            s.values[s.k] = v
+        end
+        s.t = t
+    end
+    if #s.values < Sense.SPEED_LEAST then return nil end
+    local most = 0
+    for _, v in ipairs(s.values) do if v > most then most = v end end
+    return most
+end
+
 -- The doom rules with the damage factors of the combat configuration the running game has
 -- (getCombatConfig: a server or mod may change it), or the shipped defaults (GameFacts.combat,
 -- already in Rules) when the game does not answer.
@@ -232,6 +432,13 @@ local function answer(name, default, read)
     end
     Sense.unread[name] = true
     return default
+end
+
+-- When the survivor last bumped a zombie, by the engine's own clock (s; the game's alone has no state for the first
+-- bump, as a client has), or nil when it does not say.
+function Sense.lastBump(player)
+    local at = answer("lastBump", 0, function() return player:getLastBump() end)
+    return at > 0 and at / 1000 or nil
 end
 
 -- The engine's damage multipliers for this survivor and weapon (CombatManager.getDamage
@@ -268,6 +475,46 @@ function Sense.blowMods(player, item, c)
     }
 end
 
+-- A weapon's length (its script's WeaponLength, which no getter gives but its script's text does), which
+-- decides where its floor blow lands; nil when the game does not say (Sim.LENGTH then).
+local lengths = {}
+function Sense.weaponLength(item)
+    local kind = item:getFullType()
+    if lengths[kind] == nil then
+        lengths[kind] = false
+        pcall(function()
+            local lines = item:getScriptItem():getScriptLines()
+            for i = 0, lines:size() - 1 do
+                local v = tostring(lines:get(i)):match("WeaponLength%s*=%s*([%d%.]+)")
+                if v then lengths[kind] = tonumber(v) or false end
+            end
+        end)
+        Sense.unread.weaponLength = lengths[kind] == false or nil
+    end
+    return lengths[kind] or nil
+end
+
+-- The endurance a blow with `item` costs this survivor (Rules.swingEndurance), read live.
+function Sense.swingEndurance(player, item, wrongHands)
+    return Rules.swingEndurance({
+        weight = answer("weight", 1, function() return item:getWeight() end),
+        fatigue = answer("fatigueMod", 1, function() return item:getFatigueMod(player) * player:getFatigueMod() end),
+        mod = answer("enduranceMod", 1, function() return item:getEnduranceMod() end),
+        trait = answer("enduranceTrait", 1, function() return player:getCharacterTraits():getTraitEnduranceLossModifier() end),
+        wrongHands = wrongHands,
+    })
+end
+
+-- The stomp power of the survivor's shoes, nil barefoot or where the game does not say.
+function Sense.stompPower(player)
+    local ok, power = pcall(function()
+        local shoes = player:getWornItem(ItemBodyLocation.SHOES)
+        return shoes and shoes:getStompPower()
+    end)
+    Sense.unread.stompPower = (not ok) or nil
+    return ok and type(power) == "number" and power or nil
+end
+
 local function profileOf(player, item, name, unarmed)
     local speed = item:getBaseSpeed()
     if not speed or speed <= 0 then speed = 1 end
@@ -279,7 +526,8 @@ local function profileOf(player, item, name, unarmed)
     local tm = Rules.timing(c, Rules.doom)
     return {
         swing = tm.swing, hitAt = tm.hitAt, hitEarly = tm.hitEarly, floorSwing = tm.floorSwing,
-        floorHitAt = tm.floorHitAt, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
+        floorHitAt = tm.floorHitAt, floorHitEarly = tm.floorHitEarly, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
+        delay = tm.delay, floorDelay = tm.floorDelay, shoveDelay = tm.shoveDelay,
         name = name or item:getType(), item = item, unarmed = unarmed or nil,
         weaponType = (not unarmed) and Sense.weaponType(item) or nil,
         range = item:getMaxRange(player) * (item:getRangeMod(player) or 1), minRange = unarmed and 0 or item:getMinRange(),
@@ -292,10 +540,16 @@ local function profileOf(player, item, name, unarmed)
         -- MaxRange, maxRange); one on a zombie on the floor the more of floorBonus and its own
         -- critical multiplier times.
         level = level, maxRange = item:getMaxRange(player), critMultiplier = item:getCriticalDamageMultiplier(),
+        length = (not unarmed) and Sense.weaponLength(item) or nil,
+        stomp = unarmed and Rules.stomp({ strength = c.strength, stompPower = Sense.stompPower(player), tired = c.tired },
+            Sense.damageRules()) or nil,
         damageAt = item:getMaxRange(player) * (item:getRangeMod(player) or 1) - Rules.doom.rangeMargin,
         damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level, Sense.damageRules(), Sense.blowMods(player, item, c))
             * Rules.rangeDel(item:getMaxRange(player) * (item:getRangeMod(player) or 1) - Rules.doom.rangeMargin, item:getMaxRange(player)),
-        hits = item:getMaxHitCount(), endurance = 0.01 * math.max(0.2, item:getEnduranceMod()),
+        -- How many zombies a swing and a shove hit: several only where the sandbox lets blows do that.
+        hits = Sense.lore().multiHit and item:getMaxHitCount() or 1,
+        shoveHits = Sense.lore().multiHit and (unarmed and Rules.unarmedShoveHits or Rules.shoveHits) or 1,
+        endurance = Sense.swingEndurance(player, item, c.oneHandedTwoHander),
         -- A blow hits zombies within this dot of where the survivor looks (MinAngle: 0.72 is
         -- about 44 degrees; a zombie on the floor within 0.72 / 1.5, Rules.engine.proneCone).
         angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
@@ -361,6 +615,17 @@ function Sense.activity(player, ctl, t)
     return "idle"
 end
 
+-- Engine states in which a zombie is free to come for the survivor: idle, turning, walking or
+-- finding its way. In any other (reeling, on the floor, getting up, lunging, biting, climbing,
+-- thumping its way through something, eating) it is kept from it, or coming.
+local FREE_TO_COME = { "Idle", "Turn", "Walk", "PathFind" }
+local function freeToCome(state)
+    for _, part in ipairs(FREE_TO_COME) do
+        if state:find(part, 1, true) then return true end
+    end
+    return false
+end
+
 -- Where the survivor looks this frame, a unit vector: its animated body and twist
 -- (getLookAngleRadians), which turn after the facing. A bite from the front of it does
 -- nothing while we swing or shove (Rules.engine.guardDot), and a blow lands only in its cone
@@ -368,6 +633,101 @@ end
 function Sense.look(player)
     local look = player:getLookAngleRadians()
     return math.cos(look), math.sin(look)
+end
+
+-- How a zombie on the floor lies: its pose (GameFacts.poses) and where its head is toward. On its
+-- back its head is behind its facing; on its front, or crawling, ahead of it.
+function Sense.lying(z, crawling)
+    local fx, fy = z:getForwardDirectionX(), z:getForwardDirectionY()
+    local l = math.sqrt(fx * fx + fy * fy)
+    if l < 1e-6 then return nil end
+    if crawling then return "crawl", fx / l, fy / l end
+    if z:isFallOnFront() then return "front", fx / l, fy / l end
+    return "back", -fx / l, -fy / l
+end
+
+-- The sandbox's rules for zombies' health and armour and for blows that hit several (SandboxVars, which
+-- the game keeps in step with the server's), or the game's defaults where it does not say.
+function Sense.lore()
+    local lore = SandboxVars and SandboxVars.ZombieLore or {}
+    return { toughness = tonumber(lore.Toughness) or Rules.TOUGHNESS_NORMAL, armour = tonumber(lore.ZombiesArmorFactor) or 1,
+        armourMost = tonumber(lore.ZombiesMaxDefense) or 100, multiHit = SandboxVars ~= nil and SandboxVars.MultiHitZombies == true }
+end
+
+-- The share of a blow that zombie z's clothes let through to its body (the parts a standing blow
+-- picks from, and a floor blow on the body: hands to neck), its head (head and neck) and its legs
+-- (groin to feet), on average over the parts (IsoGameCharacter.getBodyPartClothingDefense, as the
+-- engine adds it up: Rules.letsThrough). Clothes hardly change, so it is read once in a while.
+Sense.NEAR_ARMOUR, Sense.ARMOUR_EVERY = 8, 6
+local PARTS = { body = { 0, 9 }, head = { 8, 9 }, legs = { 10, 16 } }
+function Sense.armour(ctl, z, t)
+    -- Zombies come and go: what was read of them is let go now and then.
+    if not ctl.armour or t - ctl.armourT > 60 then ctl.armour, ctl.armourT = {}, t end
+    local a = ctl.armour[z]
+    if a and t - a.t < Sense.ARMOUR_EVERY then return a end
+    a = { t = t }
+    local lore = Sense.lore()
+    for name, range in pairs(PARTS) do
+        local sum, n = 0, 0
+        for i = range[1], range[2] do
+            local scratch = answer("armour", 0, function() return z:getBodyPartClothingDefense(i, false, false) end)
+            local bite = answer("armour", 0, function() return z:getBodyPartClothingDefense(i, true, false) end)
+            sum, n = sum + Rules.letsThrough(scratch, bite, lore.armour, lore.armourMost), n + 1
+        end
+        a[name] = sum / n
+    end
+    ctl.armour[z] = a
+    return a
+end
+
+-- A zombie this close (tiles) is told apart by whether it is in a building (Combat.position walks up
+-- to nothing on the other side of a wall): as far as the fight looks (Fight.NEAR).
+Sense.NEAR_INDOORS = 20
+
+-- What zombie z is doing and since when (Threat.watched), as seen at time t: reels, bites, falls and
+-- getting up run on the engine's clocks from when they start.
+local function watched(ctl, z, t)
+    local state = z:getCurrentStateName() or ""
+    local down = isDown(z)
+    local reeling = Sense.reeling(state)
+    -- (One getting up is one thing it does, though it counts as down only for the first of it. One climbing
+    -- comes up to the top first, then goes by its clips from coming over it on: Rules.climbing.)
+    local climb = Sense.climb(z, state)
+    local key = state
+    if climb then key = climb.started and state .. "|over" or state
+    elseif down and not state:find("GetUp", 1, true) then key = state .. "|down" end
+    local w = Threat.watched(ctl.watched[z], key, reeling, z:getHitTime(), t)
+    ctl.watched[z] = w
+    return w, state, down, reeling
+end
+
+-- Every frame, the zombies near: what each is doing is then timed to the frame, not to the snapshot.
+Sense.WATCH_NEAR = 8
+function Sense.watch(ctl, t)
+    if not ctl.snap then return end
+    ctl.watched = ctl.watched or {}
+    for _, e in ipairs(ctl.snap.zeds) do
+        if e.dist <= Sense.WATCH_NEAR and not e.id:isDead() then watched(ctl, e.id, t) end
+    end
+end
+
+-- The survivor's own velocity (tiles/s), over the last tenth of a second of frames: nil until there is one.
+Sense.MOTION_OVER = 0.1
+function Sense.motion(ctl, player, t)
+    local m = ctl.motion
+    local x, y = player:getX(), player:getY()
+    if not m or t - m.t > 1 then m = { x = x, y = y, t = t }; ctl.motion = m
+    elseif t - m.t >= Sense.MOTION_OVER then
+        m.vx, m.vy = (x - m.x) / (t - m.t), (y - m.y) / (t - m.t)
+        m.x, m.y, m.t = x, y, t
+    end
+    return m.vx, m.vy
+end
+
+-- A blow or a shove of ours landed on zombie z at time t (Threat.watched).
+function Sense.struck(ctl, z, t)
+    local w = ctl.watched and ctl.watched[z]
+    if w then w.struck = t end
 end
 
 -- Snapshot: player state plus every relevant zombie with velocity from the previous sample.
@@ -387,6 +747,8 @@ function Sense.snapshot(player, ctl)
         -- Floor attacks (stomps, weapon blows on a downed zombie) only happen with the
         -- player's "auto prone attack" option; a client mod cannot press the manual key.
         canStomp = getCore():isOptionAutoProneAtk(),
+        -- How near a standing zombie keeps a press from being aimed at the floor (the player's option).
+        proneIgnore = getCore():getIgnoreProneZombieRange(),
         heavyLoad = player:getMoodles():getMoodleLevel(MoodleType.HEAVY_LOAD),
         panic = player:getMoodles():getMoodleLevel(MoodleType.PANIC),
         strength = player:getPerkLevel(Perks.Strength),
@@ -399,6 +761,8 @@ function Sense.snapshot(player, ctl)
     }
     local prev = ctl.prevZeds or {}
     local nextPrev = {}
+    ctl.watched = ctl.watched or {}
+    local seen = {}
     local zeds = {}
     local list = getCell():getZombieList()
     local cell = getCell()
@@ -409,40 +773,62 @@ function Sense.snapshot(player, ctl)
         local d = math.sqrt(dx * dx + dy * dy)
         if d <= Threat.RELEVANT_RADIUS and not z:isDead() then
             local zz = math.floor(z:getZ())
-            local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = isDown(z),
-                crawling = z:isCrawling() }
+            local w, state, down, reeling = watched(ctl, z, t)
+            seen[z] = w
+            local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = down,
+                crawling = z:isCrawling(), prone = z:isProne() }
             -- On a multiplayer client the lunge state is "LungeNetworkState".
-            local state = z:getCurrentStateName() or ""
             entry.state = state
             entry.climbing = state:find("Climb", 1, true) ~= nil
+            entry.climb = entry.climbing and Sense.climb(z, state) or nil
+            if d <= Sense.FENCE_NEAR and zz == me.z and not entry.climbing and not entry.crawling and not down then
+                entry.fence = Sense.fence(cell, z, zx, zy, me.x, me.y, zz)
+            end
             entry.lunging = state:find("Lunge", 1, true) ~= nil
-            -- Reeling from a hit or shove: it cannot attack for a moment.
-            entry.staggered = state:find("Stagger", 1, true) ~= nil or state:find("HitReaction", 1, true) ~= nil
+            -- Reeling from a blow, a shove or a bump: it cannot attack for a moment.
+            entry.staggered = reeling
             -- Biting: the engine's attack state (bite start, then success or fail).
             entry.biting = state:find("Attack", 1, true) ~= nil and state:find("Vehicle", 1, true) == nil
             entry.outcome = entry.biting and z:getAttackOutcome() or nil
             entry.health = z:getHealth()
+            entry.walk = z:getWalkType()
+            -- The blows it has taken (the engine counts them: Rules.hitWeight), how it lies, if it is on
+            -- the floor, and what its clothes let through.
+            entry.hits = z:getHitTime()
+            if entry.down or entry.crawling then
+                entry.pose, entry.hx, entry.hy = Sense.lying(z, entry.crawling)
+            end
+            if d <= Sense.NEAR_ARMOUR then
+                local a = Sense.armour(ctl, z, t)
+                entry.takes, entry.takesHead, entry.takesLegs = a.body, a.head, a.legs
+            end
             -- How long it has watched its target: a bite needs half a second of it.
             entry.seen = z:getTargetSeenTime()
-            if me.building then
+            if me.building or d <= Sense.NEAR_INDOORS then
                 local zsq = z:getCurrentSquare()
-                entry.inside = zsq ~= nil and zsq:getBuilding() == me.building
+                local building = zsq and zsq:getBuilding()
+                entry.indoors = building ~= nil
+                if me.building then entry.inside = building == me.building end
             end
             local p = prev[z]
             local window = { x = zx, y = zy, t = t }
+            -- How far it has come nearer by its own moving since gainT, when it last came a
+            -- body's width (so jitter in where it is reported does not count as coming).
+            local gain, gainT = 0, t
             if p and t > p.t then
                 local dt = t - p.t
                 entry.vx, entry.vy = (zx - p.x) / dt, (zy - p.y) / dt
                 if d > 0.01 then entry.approach = -(entry.vx * dx + entry.vy * dy) / d end
                 window = p.window
+                gain, gainT = math.max(0, p.gain + (entry.approach or 0) * dt), p.gainT
+                if gain > Rules.engine.bodyGap or entry.down or not freeToCome(state) then gain, gainT = 0, t end
             end
-            nextPrev[z] = { x = zx, y = zy, t = t, window = window }
+            nextPrev[z] = { x = zx, y = zy, t = t, window = window, gain = gain, gainT = gainT }
+            -- How long it has been free to come and come no nearer (Combat.standsOff).
+            entry.stalledFor = t - gainT
             -- Seconds in the current engine state (a bite lands 0.51 s after it starts; a
-            -- stagger or hit reaction lasts a known time).
-            local key = state .. (entry.down and "|down" or "")
-            if p and p.state == key then nextPrev[z].stateT = p.stateT else nextPrev[z].stateT = t end
-            nextPrev[z].state = key
-            entry.stateFor = t - nextPrev[z].stateT
+            -- stagger or hit reaction lasts a known time, from the last blow).
+            entry.stateFor = t - w.since
             entry.targetsMe = z:getTarget() == player
             entry.remote = z:isRemoteZombie()
             if entry.targetsMe and zz == me.z and d < 30 then
@@ -454,14 +840,14 @@ function Sense.snapshot(player, ctl)
             if t - win.t >= 1.0 then
                 if entry.targetsMe and entry.approach and entry.approach > 0.2 and not entry.down then
                     local wx, wy = zx - win.x, zy - win.y
-                    ctl.model:observeZombie(entry.class, math.sqrt(wx * wx + wy * wy) / (t - win.t))
+                    ctl.model:observeZombie(entry.class, math.sqrt(wx * wx + wy * wy) / (t - win.t), entry.walk)
                 end
                 nextPrev[z].window = { x = zx, y = zy, t = t }
             end
             zeds[#zeds + 1] = entry
         end
     end
-    ctl.prevZeds = nextPrev
+    ctl.prevZeds, ctl.watched = nextPrev, seen
     return { t = t, me = me, zeds = zeds }
 end
 
@@ -532,6 +918,7 @@ function Sense.character(player, item)
         burglar = trait(CharacterTrait.BURGLAR), gymnast = trait(CharacterTrait.GYMNAST),
         thickSkinned = trait(CharacterTrait.THICK_SKINNED), thinSkinned = trait(CharacterTrait.THIN_SKINNED),
         axeman = trait(CharacterTrait.AXEMAN), chopSpeed = player:getChopTreeSpeed(),
+        bellyPain = answer("bellyPain", 0, function() return player:getBodyDamage():getBodyPart(BodyPartType.Torso_Lower):getAdditionalPain(true) end),
     }
     if item and instanceof(item, "HandWeapon") then
         c.baseSpeed = item:getBaseSpeed()
@@ -541,6 +928,7 @@ function Sense.character(player, item)
         c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
         c.weaponType = Sense.weaponType(item)
         c.weaponLevel = player:getWeaponLevel(item)
+        if item == player:getPrimaryHandItem() then c.engineSpeed = Sense.engineSpeed(player, item) end
     end
     c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer")
     -- Body temperature slows or speeds every swing (calculateCombatSpeed multiplies by the

@@ -6,11 +6,39 @@ local function assess(zeds, memory, t)
     return Threat.assess({ t = t or 0, me = { x = 0, y = 0, z = 0 }, zeds = zeds }, Model.new(), memory or Threat.newMemory())
 end
 
+T.case("what a zombie is doing is timed from when it changed, and a reel from the last blow", function()
+    -- Seen lunging at 10.0; at 10.1 it bites: the bite may have begun right after 10.0, so at 10.1 it has gone
+    -- on for 0.1 s, and at 10.4, still biting, for 0.4.
+    local w = Threat.watched(nil, "Lunge", false, 0, 10.0)
+    T.near(10.0 - w.since, 0, 1e-9, "first seen: nothing known of when")
+    w = Threat.watched(w, "Attack", false, 0, 10.1)
+    T.near(10.1 - w.since, 0.1, 1e-9, "since it was last seen doing something else")
+    w = Threat.watched(w, "Attack", false, 0, 10.4)
+    T.near(10.4 - w.since, 0.4, 1e-9, "the same bite")
+    -- Our blow lands at 10.45 and its reaction shows at 10.5: 0.05 s of it so far.
+    w.struck = 10.45
+    w = Threat.watched(w, "HitReaction", true, 1, 10.5)
+    T.near(w.since, 10.45, 1e-9, "from the blow")
+    -- Struck again at 11.6, its state the same: the reaction starts over (run m24: zombies came on 1.78-1.95 s
+    -- after the last of two blows).
+    w = Threat.watched(w, "HitReaction", true, 1, 11.5)
+    w.struck = 11.6
+    w = Threat.watched(w, "HitReaction", true, 2, 11.65)
+    T.near(w.since, 11.6, 1e-9, "from the last blow")
+    -- A blow of someone else's shows only in its count: it may have landed right after it was last seen.
+    w = Threat.watched(w, "HitReaction", true, 3, 11.9)
+    T.near(w.since, 11.65, 1e-9, "another's blow")
+    -- Coming on again, the blows are behind it; and one not watched for a while is timed from now.
+    w = Threat.watched(w, "Lunge", false, 3, 13.0)
+    T.near(w.since, 13.0, 1e-9, "not watched for over a second: nothing known of when")
+end)
+
 T.case("targeting zombie is engaged and timed", function()
-    -- fast shambler 5.05 tiles away: (5.05 - 1.05) / 1.3 = 3.077 s -> danger (< 4.5 s)
+    -- fast shambler 5.05 tiles away: (5.05 - 1.05) / 1.4593 (the fastest of its class's walks) =
+    -- 2.741 s -> danger (< 4.5 s)
     local s = assess({ T.zed(1, 5.05, 0, Model.FAST, { targetsMe = true }) })
     T.eq(#s.engaged, 1, "engaged")
-    T.near(s.minTtc, 4 / 1.3, 1e-3, "ttc")
+    T.near(s.minTtc, 4 / 1.4593, 1e-3, "ttc")
     T.eq(s.level, Threat.DANGER, "level")
 end)
 
@@ -59,10 +87,10 @@ T.case("four sides blocked covers most of the circle", function()
 end)
 
 T.case("far sprinter sets the pace over a near shambler", function()
-    -- shambler ttc (4-1.05)/0.6 = 4.9 s; sprinter ttc (30-1.05)/4.1 = 7.1 s < 20 s, so relevant
+    -- shambler ttc (4-1.05)/0.64 = 4.6 s; sprinter ttc (30-1.05)/4.08 = 7.1 s < 20 s, so relevant
     local s = assess({ T.zed(1, 4, 0, Model.SHAMBLER, { targetsMe = true }), T.zed(2, 30, 0, Model.SPRINTER, { targetsMe = true }) })
     T.eq(s.fastestClass, Model.SPRINTER, "fastest class")
-    T.near(s.pursuitSpeed, 4.1, 1e-6, "pursuit speed")
+    T.near(s.pursuitSpeed, 4.0819, 1e-6, "pursuit speed")
 end)
 
 T.case("planning considers only the nearest zombies of a huge horde", function()
@@ -74,11 +102,11 @@ T.case("planning considers only the nearest zombies of a huge horde", function()
 end)
 
 T.case("a pursuer one floor away counts with a stairs detour", function()
-    -- 4 tiles away upstairs: effective distance 4 + 6 = 10; shambler ttc (10-1.05)/0.6 = 14.9 s
+    -- 4 tiles away upstairs: effective distance 4 + 6 = 10; shambler ttc (10-1.05)/0.6446 = 13.9 s
     local s = assess({ T.zed(1, 4, 0, Model.SHAMBLER, { targetsMe = true, z = 1 }) })
     T.eq(#s.engaged, 1, "engaged")
     T.near(s.nearestEngaged, 10, 1e-6, "nearest")
-    T.near(s.minTtc, 8.95 / 0.6, 1e-3, "ttc")
+    T.near(s.minTtc, 8.95 / 0.6446, 1e-3, "ttc")
     T.eq(#s.all, 0, "not part of same-floor route planning")
 end)
 

@@ -13,12 +13,16 @@
 -- input: forced run/sprint is cleared whenever there is no movement, so one call would not
 -- stick. Every timed action ZedWatch queues is a vanilla action tagged `zedwatch = true`.
 
+local Rules = require "ZedWatch/Rules"
+local Route = require "ZedWatch/Route"
+
 local Motor = {}
 
 Motor.ARRIVE = 0.7          -- tiles: close enough to a goal
 Motor.REPATH_NEAR = 4.0     -- a pending path is kept when the new goal is this close to it
 Motor.PATH_PATIENCE = 2.5   -- seconds before a pending path request may be replaced anyway
 Motor.STEER_LOOKAHEAD = 2.5 -- tiles that must be clear to steer while a path is pending
+Motor.VIA, Motor.VIA_EVERY = 8, 0.15  -- points of the way looked at for how far straight on it goes, and how often (s)
 
 local function dist(ax, ay, bx, by)
     local dx, dy = ax - bx, ay - by
@@ -29,8 +33,8 @@ function Motor.new()
     return { goal = nil, status = "idle", mode = nil, requestT = 0, requested = nil }
 end
 
--- Squares along the segment are walkable and no wall, closed door, window or fence edge lies
--- between consecutive squares.
+-- Squares along the segment are walkable, with no car on them, and no wall, closed door, window or
+-- fence edge lies between consecutive squares.
 function Motor.lineClear(x0, y0, x1, y1, z, limit)
     local cell = getCell()
     local length = dist(x0, y0, x1, y1)
@@ -44,7 +48,8 @@ function Motor.lineClear(x0, y0, x1, y1, z, limit)
     for k = 1, steps do
         local f = k / steps
         local sq = cell:getGridSquare(math.floor(x0 + (x1 - x0) * f), math.floor(y0 + (y1 - y0) * f), z)
-        if not sq or not sq:isFree(false) then return false end
+        -- (A car's squares count as free.)
+        if not sq or not sq:isFree(false) or sq:isVehicleIntersecting() then return false end
         if sq ~= prev then
             if prev:isBlockedTo(sq) or prev:getHoppableTo(sq) or prev:isWindowTo(sq) then return false end
             prev = sq
@@ -62,15 +67,15 @@ local function steerInput(wx, wy)
     return ix / len, iy / len
 end
 
--- Bend a world direction away from zombies close to the survivor's path: brushing past
--- one at speed can knock the survivor over (Build 42 collisions), and a knocked-down
--- survivor is bitten. `m.obstacles` is refreshed by the controller every think step.
+-- Bend a world direction away from zombies close to the survivor's path, where they would bite it, and
+-- where, sprinting into one, it would fall (Sim's bump); not on its way through one (`m.through`). `m.obstacles` is
+-- refreshed by the controller every think step.
 Motor.AVOID_RADIUS = 2.2
 
 local function avoid(m, px, py, dx, dy)
     local obs = m.obstacles
     local len = math.sqrt(dx * dx + dy * dy)
-    if not obs or len < 1e-6 then return dx, dy end
+    if not obs or m.through or len < 1e-6 then return dx, dy end
     dx, dy = dx / len, dy / len
     local ax, ay = 0, 0
     for _, o in ipairs(obs) do
@@ -161,13 +166,34 @@ function Motor.releaseGait(player)
     if player:isSneaking() then player:setSneaking(false) end
 end
 
--- Request travel to (x, y, z). `arrive` overrides how close counts as there.
-function Motor.goTo(m, player, x, y, z, t, arrive)
+-- How far along the way the planner found (m.way) the straight line to it is clear.
+local function via(m, px, py, z)
+    local w = m.way
+    if not w then return nil end
+    local t = getTimestampMs() / 1000
+    if m.viaT and t - m.viaT < Motor.VIA_EVERY then return m.viaX, m.viaY end
+    m.viaT, m.viaX, m.viaY = t, nil, nil
+    local first = Route.near(w, px, py)
+    for k = math.min(w.n, first + Motor.VIA), first, -1 do
+        if dist(px, py, w.x[k], w.y[k]) > 0.5 and Motor.lineClear(px, py, w.x[k], w.y[k], z) then
+            m.viaX, m.viaY = w.x[k], w.y[k]
+            break
+        end
+    end
+    return m.viaX, m.viaY
+end
+
+-- Request travel to (x, y, z). `arrive` overrides how close counts as there; `way` is the way there the planner found
+-- where the straight line is none (Route.to).
+function Motor.goTo(m, player, x, y, z, t, arrive, way)
     local px, py = player:getX(), player:getY()
     m.goal = { x = x, y = y, z = z }
     m.arrive = arrive
+    m.way, m.viaT = way, nil
     m.status = "working"
-    if Motor.lineClear(px, py, x, y, z) then
+    m.through = nil
+    -- (Not where a straight line has just been stopped by something: the controller's watchBlocked.)
+    if t >= (m.noSteerUntil or -1) and Motor.lineClear(px, py, x, y, z) then
         cancelPath(m, player)
         m.mode = "steer"
         return
@@ -199,9 +225,16 @@ function Motor.update(m, player)
         steerToward(m, player, g.x, g.y)
         return m.status
     end
-    -- Path mode. While the request is still pending, steer if the first stretch is clear.
-    if player:getPath2() == nil and Motor.lineClear(px, py, g.x, g.y, g.z, Motor.STEER_LOOKAHEAD) then
-        steerToward(m, player, g.x, g.y)
+    -- Path mode. While the request is still pending, steer along the way the planner found, or, where it found none,
+    -- if the first stretch is clear.
+    local pending = player:getPath2() == nil
+    local vx, vy
+    if pending then
+        if m.way then vx, vy = via(m, px, py, g.z)
+        elseif Motor.lineClear(px, py, g.x, g.y, g.z, Motor.STEER_LOOKAHEAD) then vx, vy = g.x, g.y end
+    end
+    if vx then
+        steerToward(m, player, vx, vy)
     else
         stopSteering(m, player)
     end
@@ -225,6 +258,19 @@ end
 -- Remove the player's own queued actions (or another mod's) when taking control.
 function Motor.clearActions(player)
     ISTimedActionQueue.clear(player)
+end
+
+-- How long (s) one of the game's own timed actions takes this survivor as it is now: the ticks the action itself
+-- names, with what moods, pain and temperature add to them (ISBaseTimedAction.adjustMaxTime, as the game does when it
+-- starts one), at the engine's clock (its multiplier, 1.6 a thirtieth of a second).
+Motor.TICKS = Rules.facts.formulas["GameTime.getThirtyFPSMultiplier"][1] * 30
+function Motor.seconds(action)
+    local ticks = action.maxTime or 0
+    if ticks > 1 and action.adjustMaxTime then
+        local ok, adjusted = pcall(action.adjustMaxTime, action, ticks)
+        if ok and type(adjusted) == "number" then ticks = adjusted end
+    end
+    return math.max(0, ticks) / Motor.TICKS
 end
 
 -- Queue a vanilla timed action as ZedWatch's own. `m.action` pauses movement until done.
@@ -276,6 +322,13 @@ function Motor.strike(m, player, zombie, shove)
     m.ownSwingT = getTimestampMs() / 1000
     player:setDoShove(shove == true)
     return player:DoAttack(0)
+end
+
+-- Ready a shove after a weapon's blow: what is left of its melee delay is cut as the game's own shove key
+-- cuts it (IsoPlayer's controls: to shoveAfter, unless the last attack was a shove or a stomp).
+function Motor.readyShove(player, handLast)
+    if handLast or player:getMeleeDelay() <= Rules.engine.shoveAfter then return end
+    player:setMeleeDelay(Rules.engine.shoveAfter)
 end
 
 -- Turn to watch a zombie without moving.

@@ -7,16 +7,25 @@
 -- from where the survivor looks, a shove's guard and a bite's late landing, the look's own
 -- pace standing idle and in floor strikes, blows judged where a zombie stops to bite and
 -- reeling timed from the blow, every blow's cone taken from where the survivor looks, a body
--- turning about carrying on its turn first, a blow's damage as the engine makes it, and
+-- turning about carrying on its turn first, a blow's damage as the engine makes it,
 -- crawlers attacking on their own clock, and a floor blow on a crawler doing what the
--- formula says).
+-- formula says; and in the eleventh round the zombies' own health, paces, leans and clothes,
+-- the melee delay, what counts as on the floor and what a press takes, shoves that take the
+-- place of a reel, bites that cut a strike short, the survivor's motion, zombies that climb by
+-- their clips, running into zombies, bites begun where a zombie comes within their reach, a
+-- survivor that turns back the way it came, and under normal luck a walk of its own for each
+-- zombie and the engine's critical blows; and the traces of runs m32 to m34, in which a kill's
+-- blows did as little as 0.602 of what the formula expects: two normal-luck rounds then lack a
+-- kill they need, untouched).
 return {
     rounds = 10,
     survived = {
-        ["sprinter-behind"] = 9, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
+        ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
         ["crawler-stunlock"] = 10, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
-        ["sprinter-pair"] = 10, ["window-breach"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
-        ["hesitant-shambler"] = 10, ["hesitant-pair"] = 9, ["unaware-shambler"] = 10,
-        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["happy-veteran-pair"] = 10,
+        ["sprinter-pair"] = 10, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
+        ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
+        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 10, ["normal-fast-pair"] = 9,
+        ["normal-mixed"] = 10, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
     },
 }

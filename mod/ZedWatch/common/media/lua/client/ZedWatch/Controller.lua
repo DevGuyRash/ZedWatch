@@ -42,11 +42,13 @@ Controller.log = log
 -- Per-engagement state that must never leak into the next engagement.
 local function clearTransient(ctl)
     ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
-    ctl.climb, ctl.tie = nil, nil
+    ctl.climb, ctl.tie, ctl.wall = nil, nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.trappedT = nil, nil
-    ctl.fight.struck, ctl.fight.struckT = {}, {}
+    ctl.watch, ctl.blockedT, ctl.motor.noSteerUntil = nil, nil, nil
+    ctl.fight.struck, ctl.fight.struckT, ctl.fight.step = {}, {}, nil
+    ctl.fight.approach, ctl.fight.unreachable = nil, {}
 end
 
 function Controller.engage(ctl, player, reason)
@@ -128,6 +130,31 @@ local function doorsBehind(ctl, player, t)
     end
 end
 
+-- Moving into something that stops us (an edge the straight line did not show, a trunk): told by the
+-- survivor getting nowhere, every frame, rather than by the slower stuck test. What stopped a
+-- straight line is left to the path finder for a while.
+Controller.BLOCKED_SECONDS, Controller.BLOCKED_SHARE, Controller.NO_STEER_SECONDS = 0.45, 0.25, 3
+
+local function watchBlocked(ctl, player, t)
+    local m = ctl.motor
+    local going = ctl.moving and m.status == "working" and player:getCurrentStateName() == "PlayerMovementState"
+        and (m.mode == "steer" or player:getPath2() ~= nil)
+    local x, y = player:getX(), player:getY()
+    local w = ctl.watch
+    if not going then ctl.watch = nil; return end
+    if not w then ctl.watch = { x = x, y = y, t = t }; return end
+    if t - w.t < Controller.BLOCKED_SECONDS then return end
+    local went = Planner.dist(x, y, w.x, w.y)
+    if went < Controller.BLOCKED_SHARE * ctl.model:playerSpeed(ctl.gait) * (t - w.t) then
+        if not ctl.blockedT or t - ctl.blockedT > 1 then
+            log(ctl, string.format("blocked at %.2f,%.2f going to %.1f,%.1f (%s)", x, y, m.goal and m.goal.x or 0, m.goal and m.goal.y or 0, tostring(m.mode)))
+        end
+        ctl.blockedT = t
+        if m.mode == "steer" then m.noSteerUntil = t + Controller.NO_STEER_SECONDS end
+    end
+    ctl.watch = { x = x, y = y, t = t }
+end
+
 local function calibrate(ctl, snap, t)
     local last = ctl.lastSample
     ctl.lastSample = { x = snap.me.x, y = snap.me.y, t = t, gait = ctl.gait, moving = ctl.moving and ctl.motor.status == "working" }
@@ -197,6 +224,18 @@ local function think(ctl, player, t)
     end
 end
 
+-- The zombies near, as far off as they are this frame.
+local function atHand(ctl, player)
+    local out = {}
+    local px, py = player:getX(), player:getY()
+    for _, e in ipairs(ctl.snap and ctl.snap.zeds or {}) do
+        if e.dist < 4 and not e.id:isDead() then
+            out[#out + 1] = { dist = Planner.dist(e.id:getX(), e.id:getY(), px, py), down = Sense.isDown(e.id), crawling = e.crawling, climbing = e.climbing }
+        end
+    end
+    return out
+end
+
 function Controller.update(ctl, player)
     local t = Sense.now()
     checkReclaim(ctl, player, t)
@@ -221,13 +260,14 @@ function Controller.update(ctl, player)
             and (ctl.summary and ctl.summary.minTtc or 1e9) > 2.5 and Motor.fenceAhead(player) then
             gait = "walk"
         end
-        -- Sprinting into a tree square always trips the survivor; jog through trees.
-        if gait == "sprint" and Motor.treeAhead(player) then gait = "run" end
+        -- Sprinting into a tree square always trips the survivor; jog through trees. So does sprinting into a zombie.
+        if gait == "sprint" and (Motor.treeAhead(player) or Gait.clear(gait, atHand(ctl, player)) ~= gait) then gait = "run" end
         Motor.applyGait(player, gait)
         if ctl.moving then
             local status = Motor.update(ctl.motor, player)
             if status ~= "working" then ctl.moving = false end
         end
+        watchBlocked(ctl, player, t)
         doorsBehind(ctl, player, t)
         Fight.frame(ctl, player, t)
         -- Debug: every player state change, to see what puts the survivor on the ground.

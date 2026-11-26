@@ -8,7 +8,7 @@
 -- Where the game rolls dice or timing varies, the measured range is kept and a profile picks
 -- from it:
 --   doom    every uncertain quantity at its worst for the survivor: the slowest blows, the
---           shortest staggers, no knock-downs, every bump a fall, the fastest lunges, the
+--           shortest staggers, no knock-downs, every fall the dice allow, the fastest lunges, the
 --           longest recoil. ZedWatch decides with this profile, and the arena tests against
 --           it, so the decisions that come out hold when luck runs against the survivor.
 --   normal  the measured medians.
@@ -47,6 +47,9 @@ local SPEED = {
     base = cs[1], oneHand = cs[2], endurance = cs[3], heavyLoad = cs[4], skill = cs[5], fitness = cs[6],
     bag = cs[7], rollLow = cs[8], rollHigh = cs[9], most = cs[10], least = cs[11], heavy = cs[12],
 }
+-- A critical swing, decided as it is pressed, plays faster by the last constant pressedAttack loads (1.1).
+local pressed = Facts.formulas["CombatManager.pressedAttack"]
+SPEED.critical = pressed[6]
 Rules.speed = SPEED
 
 -- The constants IsoZombie.getShouldAttack loads (GameFacts.formulas): a crawler attacks a
@@ -92,10 +95,84 @@ local rangeDel = Facts.formulas["CombatManager.getRangeDel"]
 local processHit = Facts.formulas["IsoGameCharacter.processHitDamage"]
 local rawDamage = Facts.formulas["CombatManager.getDamage"]
 
+-- Repeated blows (IsoGameCharacter.Hit): from the third constant's (4th) blow a zombie takes, a
+-- blow does (how many it has taken by then, this one counted, less the fourth: 2) times the fifth
+-- (1.5) as much: three times, four and a half, six ... The engine counts every blow that does
+-- damage, stomps too, shoves not, and never forgets one (IsoZombie.getHitTime, read live).
+local repeated = Facts.formulas["IsoGameCharacter.Hit"]
+
+-- A floor blow's part (CombatManager.calculateHitData, DoSwingCollisionBoneCheck): the first bone
+-- of the list (GameFacts.poses: head, spine, calves, feet) whose place, seen from above, is nearer
+-- than its constant (head and spine 0.28, calves 0.13, feet 0.23) to a point of the line the
+-- survivor faces along, at tenths of the weapon's length and the first constant (0.5) together (a
+-- stomp's, the second: 0.3); none: the blow does nothing. Bones are the model's, times its scale
+-- in the world (Model.vectorToWorldCoords). A head hit does HEAD_HIT_DAMAGE_SPLIT_MODIFIER
+-- (3) times the damage, one on the legs LEG_HIT_DAMAGE_SPLIT_MODIFIER (a twentieth).
+local boneReach = Facts.formulas["CombatManager.calculateHitData"]
+local boneCheck = Facts.formulas["CombatManager.DoSwingCollisionBoneCheck"]
+local modelScale = Facts.formulas["Model.vectorToWorldCoords"][1]
+
+-- A zombie's health as it is made, by the sandbox's toughness (IsoZombie.resetForReuse): tough,
+-- normal, fragile, or random, each the least and most.
+local newborn = Facts.formulas["IsoZombie.resetForReuse"]
+Rules.toughness = {
+    { newborn[3], newborn[3] + newborn[4] }, { newborn[5], newborn[5] + newborn[6] },
+    { newborn[7], newborn[7] + newborn[8] }, { newborn[9], newborn[10] + newborn[11] },
+}
+Rules.TOUGHNESS_NORMAL = 2
+
+-- Where zombies lunge from (IsoZombie's callback for the bLunge variable), a stomp's reach
+-- (calculateAttackVars), and dragging down: how many attackers it takes (AddRandomDamageFromZombie's
+-- fifteenth) and how near they count (getSurroundingAttackingZombies: the square of it).
+local lungeFrom = Facts.formulas["IsoZombie.bLunge"]
+local attackVars = Facts.formulas["CombatManager.calculateAttackVars"]
+local dragged = Facts.formulas["BodyDamage.AddRandomDamageFromZombie"]
+local draggers = Facts.formulas["IsoGameCharacter.getSurroundingAttackingZombies"]
+
+-- Running into a zombie (IsoMovingObject.separate): on the run, however it comes, a survivor within the two
+-- bodies' widths (IsoMovingObject's, as made, and IsoZombie's) of a zombie that is on its feet and does not
+-- reel from a blow bumps it, and the zombie reels (GameFacts.reactions.bumped). Walking bumps nobody. The survivor
+-- goes on as its body faces (BumpedState) and falls only sprinting; within reach of two at once (it bumps them in turn
+-- every frame, and the chance grows with every one in a row until it is certain); or with a chance (Rules.bumpFall) when
+-- its last bump is not over for the 21st of the 20th constant's milliseconds (1.5 s).
+local separate = Facts.formulas["IsoMovingObject.separate"]
+local bodyWidth, zombieWidth = Facts.formulas["IsoMovingObject.<init>"][1], Facts.formulas["IsoZombie.<init>"][14]
+
+-- The hand of a zombie that lunges as it comes over a fence or through a window (IsoGameCharacter.attackFromWindowsLunge):
+-- how near it must be to the survivor (the third constant, one tile); the survivor staggers, and falls with the
+-- seventh's chance (30), changed by its moodles, skills and traits, but the seventeenth's (5) at least, in the eighteenth (100).
+local lungeHit = Facts.formulas["IsoGameCharacter.attackFromWindowsLunge"]
+-- Which climbers lunge (IsoZombie.shouldDoFenceLunge): those less than the sixth constant (3.9 tiles) from their
+-- target as they start, but for one in the second (3).
+local climbLunge = Facts.formulas["IsoZombie.shouldDoFenceLunge"]
+
+-- What a zombie's clothes keep off a blow: half their scratch and all their bite defence on the part
+-- it hits (calculateTotalDefense), times the sandbox's factor, at most its cap.
+local defense = Facts.formulas["CombatManager.calculateTotalDefense"]
+
+-- How far a blow reaches: its MaxRange, measured to the nearest of a standing zombie's head, pelvis and
+-- own place (CombatManager.getNearestTargetPosAndDot), and the third constant isMeleeAttackRange loads
+-- (0.2) more for one lunging at the survivor. A lunging zombie's head leans toward the survivor
+-- (GameFacts.leans), so its own place may be that much farther off (Rules.lean).
+local meleeRange = Facts.formulas["IsoGameCharacter.isMeleeAttackRange"]
+
+-- How many zombies a shove hits with a weapon in hand, and bare-handed, where the sandbox lets blows hit
+-- several (CombatManager.calculateHitInfoList); else a blow hits one.
+local hitList = Facts.formulas["CombatManager.calculateHitInfoList"]
+Rules.shoveHits, Rules.unarmedShoveHits = hitList[1], hitList[2]
+
+-- The press aims a blow at the floor at no zombie while a standing one with a target is this near in
+-- front of the survivor (CombatManager.shouldIgnoreProneZombies): the player's "ignore prone zombies"
+-- option's ranges (Core.getIgnoreProneZombieRange), the second the default's (read live in game).
+local proneIgnore = Facts.formulas["Core.getIgnoreProneZombieRange"]
+
 -- A shove's knock-down odds (the critical chance of one: IsoPlayer.calculateCritChance's
 -- constants): the first (35) percent, less the ninth (5) per endurance and the tenth (5) per
 -- heavy-load moodle level and the eleventh (1.3) per panic level, plus the twelfth (2) per
--- Strength level, whole percents.
+-- Strength level, whole percents. A weapon blow's: the weapon's own, less a 21st (third) of it with a two-hander
+-- in one hand, then a 23rd (fifth) of what is left (chargeTime: a press that is not held), the 24th (3) per level
+-- of its skill and the 31st, 32nd and 33rd (5, 5, 1.3) the moodles'; the 35th and 37th (6) the zombies' toughness,
+-- tough ones' less, fragile ones' more; between the 38th (10) and the 39th (90).
 local shoveOdds = Facts.formulas["IsoPlayer.calculateCritChance"]
 
 -- A crawler's attack clips (GameFacts.bites).
@@ -127,15 +204,17 @@ Rules.engine = {
     -- shouldBeTurningAround loads (45 degrees): a turn animation, whose own rotation the body
     -- keeps for a while (the carry-on readings, Measured.turnCarry, are of strikes pressed then).
     turnAboutGoesOn = math.rad(turnAround[1]),
-    -- Lunges (IsoZombie: within 3.5 tiles, same floor, a clear line). Measured about 2.5-2.6 tiles/s.
-    lungeRange = 3.5,
-    -- A zombie climbing in through a window can lunge through it and knock the survivor
-    -- over during the last part of its climb.
-    windowLunge = 1.7, windowLungeLead = 0.6,
+    -- Lunges (IsoZombie's bLunge: within this, same floor, a clear line); how fast is a zombie's own
+    -- (Model.lungeSpeed: its animation's).
+    lungeRange = lungeFrom[1],
+    -- A lunging climber's hand counts this near the survivor (Rules.climbing), which staggers.
+    lungeHand = lungeHit[3],
+    climbLunge = { within = climbLunge[6], chance = 1 - 1 / climbLunge[2] },
     -- Blows (CombatManager, weapon scripts).
     -- A weapon blow on a zombie on the floor does this many times the damage at least, or the
     -- weapon's own critical multiplier if more (processHitDamage).
     floorBonus = processHit[10],
+    critLeast = 2,
     -- A blow's cone is measured from where the survivor looks (getDotWithForwardDirection takes
     -- getLookVector: the animated body and twist, not the facing), both as the press looks for
     -- a target (calcValidTargets) and where the blow lands: the weapon's MinAngle, divided by
@@ -144,14 +223,32 @@ Rules.engine = {
     -- stomp only within stompReach); otherwise the blow is a standing one, which hits no zombie
     -- on the floor, as one aimed at the floor hits no standing one (calculateHitListWeapon).
     proneCone = prone[1],
-    -- A shove hits whatever is in reach when it lands, not when it is pressed: the engine
-    -- works out the hit list again at the collision (CombatManager.attackCollisionCheck), within
-    -- BareHands' MaxRange 1.1 (0.2 more on a zombie lunging at us; isMeleeAttackRange). The
-    -- reach measured at the collision is a profile value (shoveReach).
+    -- A blow hits whatever is in reach when it lands, not when it is pressed: the engine works
+    -- out the hit list again at the collision (CombatManager.attackCollisionCheck), nearest first,
+    -- within its MaxRange (bare hands': shoveReach) of each zombie's nearest part, and lungeBonus
+    -- more of one lunging at the survivor. It asks for no least distance there: the weapon's MinRange counts
+    -- at the press, where a standing zombie found nearer than it (its nearest part) turns the
+    -- swing into a shove (calculateAttackVars; traced: 16 of 119 chosen swings).
+    lungeBonus = meleeRange[3],
     shoveCone = Facts.bareHands.angle,  -- the shove's cone: bare hands' MinAngle (0.5, 60 degrees)
-    shoveTooClose = 0.35,    -- a zombie this close is missed (measured: 0.3 tiles missed)
+    -- No blow is aimed at the floor while a standing zombie with a target is this near in front of
+    -- the survivor (the player's option, read live: Sense.snapshot; this is its default).
+    proneIgnore = proneIgnore[2],
     bodyGap = 0.3,           -- zombies close in this near, centre to centre (measured: bites started at 0.32)
-    stompReach = 0.6, stompTime = 0.96, stompHit = 0.32, stompDamage = 0.25,
+    bumpReach = bodyWidth + zombieWidth,              -- on the run the survivor bumps a zombie this near
+    bumpAgain = separate[20] * separate[21] / 1000,   -- ... and may fall, the last bump this little ago
+    -- A stomp (the engine's floor attack bare-handed): its reach, how long it takes and when it lands
+    -- (its animation node). Its damage: the profile's roll (getHitDamage's fifth, 0.7, to 1) plus the
+    -- sixth (0.2) a Strength level, times the shoes' stomp power (the seventh, 0.5, barefoot).
+    stompReach = attackVars[2], stompTime = Facts.stomp.clip / Facts.stomp.speed,
+    stompHit = Facts.stomp.hit * Facts.stomp.clip / Facts.stomp.speed,
+    stompRoll = hitDamage[5], stompStrength = hitDamage[6], stompBare = hitDamage[7],
+    -- Repeated blows, and where a floor blow lands (Rules.hitWeight, Rules.floorPart).
+    repeatFrom = repeated[3], repeatLess = repeated[4], repeatTimes = repeated[5],
+    partDamage = { head = Facts.combat.HEAD_HIT_DAMAGE_SPLIT_MODIFIER, body = 1, legs = Facts.combat.LEG_HIT_DAMAGE_SPLIT_MODIFIER },
+    boneReach = { boneReach[2], boneReach[3], boneReach[4], boneReach[5], boneReach[6], boneReach[7] },
+    floorLength = boneCheck[1], stompLength = boneCheck[2], floorSamples = boneCheck[4], modelScale = modelScale,
+    scratchShare = defense[1], -- of a zombie's clothes' scratch defence that counts against a blow
     -- A blow's damage (Rules.damage): the weapon's damage roll times the base multiplier, plus
     -- the increment per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier,
     -- with the combat configuration's defaults read from the game's code: GameFacts.combat),
@@ -176,9 +273,14 @@ Rules.engine = {
     -- A heavy two-hander swings faster after the combat speed limits (calculateCombatSpeed),
     -- and a bag in the off hand slower.
     heavyBonus = SPEED.heavy, bagPenalty = SPEED.bag,
-    -- Being dragged down: three zombies on the survivor at once.
-    dragDown = 3,
-    zombieHealth = 1.0,      -- a fresh default-toughness zombie (measured)
+    -- After a strike the survivor may move but not strike until the melee delay its animation sets as it
+    -- ends (GameFacts: delay) has run down: the engine takes 0.625 off at its clock's multiplier, 1.6 a
+    -- thirtieth of a second (updateInternal, getThirtyFPSMultiplier), so thirty a second. What is left of a
+    -- weapon's the shove key cuts to shoveAfter (updatePlayerControls' rule), not a shove's or a stomp's.
+    delayRate = 0.625 * Facts.formulas["GameTime.getThirtyFPSMultiplier"][1] * 30, shoveAfter = 2,
+    stompDelay = Facts.stomp.delay,
+    -- Being dragged down: this many zombies on the survivor at once, within dragNear of it.
+    dragDown = dragged[15], dragNear = math.sqrt(draggers[1]),
     -- ZedWatch's own think step (the controller decides this often; a frame reflex in between).
     think = 0.2,
 }
@@ -186,18 +288,22 @@ Rules.engine = {
 -- Measured or uncertain: worst, median and best case for the survivor.
 Rules.profiles = {
     doom = {
-        lungeSpeed = 2.7,        -- tiles/s: measured 2.5-2.6
+        lungeShare = 1.05,       -- of its animation's pace a zombie lunges at (measured: Rules.MEASURED)
         hitReaction = 1.6,       -- s a hit zombie cannot bite (measured: Rules.MEASURED)
         shoveStagger = 0.62,     -- s a shoved zombie is out (measured: Rules.MEASURED)
-        shovePush = 0.8,         -- tiles it reels back: measured 0.5-1.2
-        hitPush = 0.2,           -- tiles a hit pushes it back
+        shovePush = 0.55,        -- tiles it reels back (measured: Rules.MEASURED)
+        hitPush = 0,             -- tiles a hit pushes it back (measured) ...
+        hitPushMost = 0.2,       -- ... and the most it may, for a blow at it while it reels (measured)
         -- Swings and shoves follow their animations (GameFacts): the blow is checked part way
         -- into the clip; these two are the measured rest.
         hitDelay = 0.04,         -- s from the animation's collision point to the blow landing (measured
                                  -- 0.01-0.035: axe 313-319 ms against 295 predicted, shove 140-160 against 125)
         release = 0.85,          -- share of the clip after which the survivor can act again (measured
                                  -- 0.80-0.83: axe 0.98 of 1.18 s, bat 0.78 of 0.97, shove 0.69 of 0.83)
-        moveStart = 0.2,         -- s from standing to moving
+        moveStart = 0.22,        -- s from standing to moving (measured) ...
+        moveTurn = 0.42,         -- ... and when it must turn round to go there (measured)
+        moveStop = 0.14,         -- s it goes on at its pace as it comes to a stand for a strike (measured)
+        moveBack = 0.77,         -- s from going one way until it goes another, over two thirds of the way round (measured)
         turnRate = 2.9,          -- radians a second the look closes on a new facing during a strike
                                  -- (measured: Rules.MEASURED)
         turnIdleRate = 2.57,     -- ... standing idle (measured); a strike aimed at the floor turns it not
@@ -208,6 +314,8 @@ Rules.profiles = {
                                  -- look carries on its turn first, gaining nothing on the new facing
                                  -- (measured: Rules.MEASURED) ...
         turnCarryAngle = 0,      -- ... and how much farther off the facing its look gets meanwhile
+        biteNear = 0.06,         -- s a zombie goes on within the reach of its bite before it starts it (measured) ...
+        biteNearMost = 0.08,     -- ... and the most
         biteLate = 0.18,         -- s a bite lands after its clips say (measured: Rules.MEASURED);
                                  -- a guard must last this much longer to cover it
         shoveSideShare = 0,      -- share of the engine's chance that a shove voids a side bite
@@ -217,52 +325,65 @@ Rules.profiles = {
                                  -- the latest, latency + jitter, and blows that must land on a
                                  -- zombie coming in also the soonest, at once
         knockdown = 0,           -- share of the game's knock-down chance that comes true
-        multiHit = false,        -- plans count on a swing's second and third targets being hit
+        crits = 0,               -- ... and of a weapon blow's critical chance (dice only: the arena's world)
+        variants = true,         -- of the attacks the engine may play, the latest and the longest
         damage = 0.85,           -- of the expected damage a blow does
-        bumpFall = 1,            -- share of bumps that end in a fall
-        bumpReach = 0.65,        -- tiles: moving this close into a standing zombie bumps us
+        healthShare = 1,         -- where in the range its toughness gives a zombie of unknown health lies
+        stompLuck = 0,           -- where in its range a stomp's roll lies
+        downFall = 2.0, downLie = 0.9, downGetUp = 2.0, -- s a knocked-down zombie falls, lies and gets up
+                                 -- (measured: Rules.MEASURED)
+        bumpFall = math.huge,    -- times the chance that a bump ends in a fall: any comes true
+        bumpStart = 0.1,         -- s from setting off on the run until it bumps what is at hand (measured: Rules.MEASURED)
+        bumpTime = 0.5,          -- s the survivor is bumping, and can do nothing else (measured) ...
+        bumpPace = 2.9,          -- ... going on at this pace (tiles/s, measured)
+        bumpStagger = 2.07,      -- s a bumped zombie is out (measured)
         fallTime = 1.6,          -- s down after a fall (measured: Rules.MEASURED)
-        bumpTime = 0.5,          -- s halted by a bump (measured: Rules.MEASURED)
         recoil = 2.0,            -- s the survivor cannot act after a bite (measured: Rules.MEASURED)
         combatRoll = 1.1,        -- the engine's per-swing speed roll (from its bytecode: below)
-        minRangeMargin = 0.05,   -- a blow inside MinRange plus this misses
-        rangeMargin = 0.05,      -- ... and one beyond MaxRange minus this
+        rangeMargin = 0.05,      -- a blow beyond its reach minus this misses
+        leanShare = 0,           -- where in its clip's range the lean of a lunging zombie lies that a blow
+                                 -- reaches farther by ...
+        leanMostShare = 1,       -- ... and the one that brings it inside a weapon's MinRange
         timing = 0.1,            -- a blow stops a bite only landing this much before it
-        shoveReach = 0.85,       -- a shove connects with a zombie within this when it lands (measured: hits
-                                 -- at 0.77 and 0.84 tiles from shoves pressed at 1.11 and 1.18; the
-                                 -- engine's own reach is 1.1)
-        swingMinReach = 0.5,     -- a swing misses a zombie closer than this when the blow lands (weapon
-                                 -- MinRange is 0.61, but 27 of 30 swings pressed at 0.4-0.6 tiles hit)
+        climbLate = 0.33, climbSoon = 0, -- s later than its clips say that a climbing zombie lies down, and is up (measured)
     },
     normal = {
-        lungeSpeed = 2.5, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 1.0, hitPush = 0.2,
-        hitDelay = 0.025, release = 0.82, moveStart = 0.15, turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0.04, turnCarry = 0, turnCarryAngle = 0, biteLate = 0.08, shoveSideShare = 1,
+        lungeShare = 1, healthShare = 0.5, stompLuck = 0.5, downFall = 2.1, downLie = 2.0, downGetUp = 2.3, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 0.7, hitPush = 0.02, hitPushMost = 0.1,
+        hitDelay = 0.025, release = 0.82, moveStart = 0.12, moveTurn = 0.25, moveStop = 0.14, moveBack = 0.37, turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0.04, turnCarry = 0, turnCarryAngle = 0, biteNear = 0.06, biteNearMost = 0.06, biteLate = 0.08, shoveSideShare = 1,
         latency = 0.02, jitter = 0.02,
-        knockdown = 1, multiHit = true, damage = 1, bumpFall = 0.35, bumpReach = 0.6, fallTime = 1.1, bumpTime = 0.46,
-        recoil = 1.5, minRangeMargin = 0.03, rangeMargin = 0, timing = 0.08, combatRoll = 1.15,
-        shoveReach = 1.0, swingMinReach = 0.4,
+        knockdown = 1, crits = 1, damage = 1, bumpFall = 1, bumpStart = 0.06, bumpTime = 0.46, bumpPace = 2.9, bumpStagger = 2.1, fallTime = 1.1,
+        recoil = 1.5, rangeMargin = 0, leanShare = 0.5, leanMostShare = 0.5, timing = 0.08, combatRoll = 1.15, climbLate = 0.06, climbSoon = 0.06,
     },
     happy = {
-        lungeSpeed = 2.4, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.2, hitPush = 0.3,
-        hitDelay = 0.015, release = 0.8, moveStart = 0.1, turnRate = 4.4, turnIdleRate = 5.4, idleWait = 0, idleWaitAbout = 0, turnCarry = 0, turnCarryAngle = 0, biteLate = 0, shoveSideShare = 1,
+        lungeShare = 1, healthShare = 0, stompLuck = 1, downFall = 2.2, downLie = 2.9, downGetUp = 2.5, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.05, hitPush = 0.13, hitPushMost = 0.13,
+        hitDelay = 0.015, release = 0.8, moveStart = 0.06, moveTurn = 0.13, moveStop = 0.14, moveBack = 0.2, turnRate = 4.4, turnIdleRate = 5.4, idleWait = 0, idleWaitAbout = 0, turnCarry = 0, turnCarryAngle = 0, biteNear = 0.06, biteNearMost = 0.06, biteLate = 0, shoveSideShare = 1,
         latency = 0, jitter = 0,
-        knockdown = 1, multiHit = true, damage = 1.15, bumpFall = 0.1, bumpReach = 0.55, fallTime = 1.0, bumpTime = 0.4,
-        recoil = 1.47, minRangeMargin = 0, rangeMargin = -0.05, timing = 0.05, combatRoll = 1.2,
-        shoveReach = 1.1, swingMinReach = 0.3,
+        knockdown = 1, crits = 0, damage = 1.15, bumpFall = 0, bumpStart = 0.03, bumpTime = 0.4, bumpPace = 2.9, bumpStagger = 2.15, fallTime = 1.0,
+        recoil = 1.47, rangeMargin = -0.05, leanShare = 1, leanMostShare = 0, timing = 0.05, combatRoll = 1.2, climbLate = 0, climbSoon = 0.33,
     },
 }
 
 -- Measured in game (Measured.lua, written from the lab's combat traces by `zw-lab calibrate`):
 -- doom takes the worst reading the game has shown, normal the median, happy the best; which
--- end is worse for the survivor is given here, and what part of a reading the engine's own
+-- end is worse for the survivor is given here (either: every profile takes the median), and what part of a reading the engine's own
 -- facts already account for (taken off, never below none). With fewer than MIN_MEASURED
 -- readings, a profile keeps its own value above.
 Rules.MIN_MEASURED = 20
 Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse, accounted for }
     hitReaction = { "hitReaction", "shorter" },   -- a zombie reeling from a blow comes on again sooner
     shoveStagger = { "shoveStagger", "shorter" }, -- a shoved zombie comes on again sooner
+    shovePush = { "shovePush", "shorter" },       -- ... and is moved less far away
+    hitPush = { "hitPush", "shorter" },           -- a blow moves a zombie less far away ...
+    hitPushMost = { "hitPush", "longer" },        -- ... or farther, out of reach of the next
+    moveStart = { "moveStart", "longer" },        -- the survivor gets under way later
+    moveTurn = { "moveTurn", "longer" },          -- ... turning round to go
+    moveStop = { "moveStop", "either" },          -- it goes on as it comes to a stand: nearer, or farther, may be worse
+    moveBack = { "moveBack", "longer" },          -- on its way, it goes back, or nearly, later
     recoil = { "recoil", "longer" },              -- the survivor reels longer after a bite
-    bumpTime = { "bump", "longer" },              -- a bump halts the survivor longer
+    bumpStart = { "bumpStart", "longer" },        -- the survivor, setting off on the run, bumps what is at hand later
+    bumpTime = { "bump", "longer" },              -- it is bumping longer ...
+    bumpPace = { "bumpPace", "either" },          -- ... and goes on farther, or less far: either may be worse
+    bumpStagger = { "bumpStagger", "shorter" },   -- a bumped zombie comes on again sooner
     fallTime = { "fall", "longer" },              -- a fall keeps it down longer (the fall and getting up)
     turnRate = { "turn", "slower" },              -- the look turns to a new facing slower during a strike
     turnIdleRate = { "turnIdle", "slower" },      -- ... and standing idle
@@ -270,9 +391,18 @@ Rules.MEASURED = {   -- profile value = { Measured quantity, which end is worse,
     idleWaitAbout = { "idleWaitAbout", "longer" }, -- ... or turns about
     turnCarry = { "turnCarry", "longer" },         -- a body still turning carries on its turn longer
     turnCarryAngle = { "turnCarryAngle", "longer" }, -- ... and farther
+    biteNear = { "biteNear", "either" },          -- a zombie starts its bite a moment within reach: nearer, or not, may be worse ...
+    biteNearMost = { "biteNear", "longer" },      -- (... as near as it may)
     biteLate = { "biteLand", "longer", Rules.engine.biteLand }, -- a bite lands later than its clips say
     damage = { "damage", "less" },                -- a blow does a zombie less of what the formula expects
+    lungeShare = { "lunge", "longer" },           -- a zombie lunges faster than its animation's pace
+    downFall = { "downFall", "shorter" },         -- a knocked-down zombie is up again sooner: it falls ...
+    downLie = { "downLie", "shorter" },           -- ... lies ...
+    downGetUp = { "downGetUp", "shorter" },       -- ... and gets up faster
+    climbLate = { "climbLate", "longer" },         -- a climbing zombie lies down later than its clips say ...
+    climbSoon = { "climbLate", "shorter" },        -- ... and stands up again, and is done, less late
     crawlerReact = { "crawlerReact", "shorter" },  -- a crawler's attack takes hold sooner ...
+    crawlerReactLate = { "crawlerReact", "longer" }, -- (... or later: from a survivor coming nearer)
     crawlerReel = { "crawlerReel", "longer" },     -- ... for longer ...
     crawlerAgain = { "crawlerAgain", "shorter" },  -- ... and it attacks again sooner
 }
@@ -280,7 +410,8 @@ for name, how in pairs(Rules.MEASURED) do
     local m = Measured[how[1]]
     if m and (m.n or 0) >= Rules.MIN_MEASURED then
         local worst, best = m.min, m.max
-        if how[2] == "longer" then worst, best = m.max, m.min end
+        if how[2] == "longer" then worst, best = m.max, m.min
+        elseif how[2] == "either" then worst, best = m.median, m.median end
         local less = how[3]
         local function value(v) return less and math.max(0, v - less) or v end
         Rules.profiles.doom[name], Rules.profiles.normal[name], Rules.profiles.happy[name] = value(worst), value(m.median), value(best)
@@ -293,8 +424,19 @@ Rules.measured = Measured
 -- are over.
 for _, p in pairs(Rules.profiles) do
     p.crawlerReact = p.crawlerReact or played(crawl.start)
+    p.crawlerReactLate = p.crawlerReactLate or p.crawlerReact
     p.crawlerReel = p.crawlerReel or p.recoil
     p.crawlerAgain = p.crawlerAgain or played(crawl.start) + played(crawl.success)
+end
+
+-- How long a crawler reels from a blow it lives through, its attack over: the hit reaction's clip
+-- for one on its back or on its front (GameFacts.reactions; two traced cases ran 0.71-0.72 s):
+-- doom the shorter, happy the longer.
+do
+    local reel = Facts.reactions.crawler
+    local short, long = played(reel.back), played(reel.front)
+    if short > long then short, long = long, short end
+    Rules.profiles.doom.crawlerHit, Rules.profiles.normal.crawlerHit, Rules.profiles.happy.crawlerHit = short, (short + long) / 2, long
 end
 
 -- The share of a crawler's attacks that wound as they take hold (Measured.crawlerWound): doom
@@ -309,9 +451,101 @@ Rules.profiles.happy.crawlerWound = 0
 Rules.profiles.doom.combatRoll = SPEED.rollLow
 Rules.profiles.normal.combatRoll = (SPEED.rollLow + SPEED.rollHigh) / 2
 Rules.profiles.happy.combatRoll = SPEED.rollHigh
--- At best a shove reaches as far as bare hands' own MaxRange (the engine's reach, before its
--- bonus against a lunging zombie); doom and normal keep the reach measured at the collision.
-Rules.profiles.happy.shoveReach = Facts.bareHands.range
+-- How far a lunging zombie of walk type `walk` (nil: as most do) leans toward the survivor: how much
+-- farther off than a blow's reach its own place may be (its lean, and the engine's bonus on a lunging
+-- one), and how much nearer than its own place its nearest part may be, for a weapon's MinRange. (The
+-- profiles hold the same for one that bites, biteLeanMost.)
+local function leanAt(range, share) return (range[1] + (range[2] - range[1]) * share) * modelScale end
+function Rules.lean(walk, R)
+    R = R or Rules.doom
+    local l = Facts.leans.lunge[walk or ""] or Facts.leans.lunge.default
+    return leanAt(l, R.leanShare) + Rules.engine.lungeBonus, leanAt(l, R.leanMostShare)
+end
+
+-- The same for one that has reeled from a blow for `t` seconds: thrown back first, it leans in again, as its
+-- reaction's clips have it between the two moments about then (neither, once it is over).
+local reel = Facts.leans.hit
+function Rules.reelLean(t, R)
+    R = R or Rules.doom
+    local k = math.floor(math.max(0, t) / reel.step + 1e-9) + 1
+    local n = #reel.least
+    if k > n then return 0, 0 end
+    local after = math.min(k + 1, n)
+    local range = { math.min(reel.least[k], reel.least[after]), math.max(reel.most[k], reel.most[after]) }
+    return math.max(0, leanAt(range, R.leanShare)), math.max(0, leanAt(range, R.leanMostShare))
+end
+
+-- A knocked-down zombie is up again after its fall, lying and getting up; it counts as on the floor (the
+-- engine's isProne: GameFacts.reactions.floor, checked against the traces) only from part way through its fall
+-- (fallStands s of it) until part way through getting up (riseStands s before it comes on): doom the least time,
+-- happy the most. One whose own lunge is not known lunges, and leans, as most do. A shove reaches as far as bare
+-- hands' MaxRange.
+local onFloor = Facts.reactions.floor
+for name, p in pairs(Rules.profiles) do
+    local worst = name == "doom" and 1 or name == "happy" and 0 or 0.5
+    p.down = p.downFall + p.downLie + p.downGetUp
+    p.fallStands = onFloor.fall[1] + (onFloor.fall[2] - onFloor.fall[1]) * worst
+    p.riseStands = math.max(0, p.downGetUp - (onFloor.rise[2] + (onFloor.rise[1] - onFloor.rise[2]) * worst))
+    p.lungeSpeed = Facts.speeds.lunge.default * p.lungeShare
+    p.lungeLean, p.leanMost = Rules.lean(nil, p)
+    p.biteLeanMost = { start = leanAt(Facts.leans.bite.start, p.leanMostShare), success = leanAt(Facts.leans.bite.success, p.leanMostShare) }
+    -- One that has been run into, from the front or from behind.
+    local bumped = Facts.leans.bumped
+    bumped = { math.min(bumped.front[1], bumped.behind[1]), math.max(bumped.front[2], bumped.behind[2]) }
+    p.bumpLean, p.bumpLeanMost = math.max(0, leanAt(bumped, p.leanShare)), math.max(0, leanAt(bumped, p.leanMostShare))
+    -- A lunging climber's hand: how far off its own place it is, how long the survivor staggers from it, and the
+    -- chance that it falls.
+    local lunge, stagger = Facts.climbs.fence.lunge, Facts.climbs.stagger
+    p.handOff = leanAt(lunge.hand, worst)
+    p.climbStruck = Facts.climbs.struck
+    p.lungeStagger = worst * math.max(stagger.front, stagger.behind) + (1 - worst) * math.min(stagger.front, stagger.behind)
+    p.lungeFall = name == "doom" and 1 or (name == "happy" and lungeHit[17] or lungeHit[7]) / lungeHit[18]
+    p.shoveReach = Facts.bareHands.range - p.rangeMargin
+end
+
+-- How long a zombie that is knocked down, or getting up, stays so under R: the rest of what it is at (`held` seconds into
+-- the engine's `state`: falling, lying or getting up; reeling, it was struck as it lay or is falling) and what comes after.
+function Rules.downLeft(state, held, R)
+    R, state, held = R or Rules.doom, state or "", held or 0
+    local left
+    if state:find("GetUp", 1, true) then left = R.downGetUp - held
+    elseif state:find("OnGround", 1, true) then left = R.downLie - held + R.downGetUp
+    elseif state:find("HitReaction", 1, true) then left = math.min(R.climbStruck, R.downFall) - held + R.downLie + R.downGetUp
+    else left = R.downFall - held + R.downLie + R.downGetUp end
+    return math.max(0.1, left)
+end
+
+-- A zombie's climb over a fence or in through a window (GameFacts.climbs, checked against the traces).
+-- `climb` = { kind ("fence" or "window"), outcome (what the engine has become of it, set as it starts: "success",
+-- "lunge" or "obstacle"; of anything else it is not known when it lies on the floor, and it may lunge), started
+-- (it has come over the top) }, `t` seconds into coming up to the top, or (started) since it came over it. What
+-- is left of it, each in seconds from now (a past one negative): over (it is done, and free), flop and up (it lies
+-- on the floor from the one until the other: to be counted on, none when they are equal), check and
+-- checkTo (its hand is checked between them, at `R.handOff` from its own place, nil when never), and how far it
+-- still comes: `come`, tiles from `from` (it is over the top) until `by`, then `rest` until `still`.
+function Rules.climbing(climb, t, R)
+    R = R or Rules.doom
+    local kind = Facts.climbs[climb.kind] or Facts.climbs.fence
+    local c = kind[climb.outcome or ""]
+    local known = c ~= nil
+    c = c or kind.lunge
+    local into = climb.started and t or t - kind.start
+    local out = { over = c.over + R.climbSoon - into }
+    out.flop, out.up = out.over, out.over
+    if known then
+        out.flop, out.up = c.floor[1] + R.climbLate - into, c.floor[2] + R.climbSoon - into
+    end
+    local by, come = c.still, c.travel
+    if c.check then
+        out.check, out.checkTo = c.check + R.climbSoon - into, c.check + R.climbLate - into
+        by, come = c.check, c.reached
+    end
+    out.from, out.by, out.still = math.max(0, -into), by - into, c.still - into
+    local gone = math.max(0, math.min(1, into / by))
+    out.come = come * (1 - gone)
+    out.rest = (c.travel - come) * (1 - (c.still > by and math.max(0, math.min(1, (into - by) / (c.still - by))) or 1))
+    return out
+end
 
 local merged = {}
 
@@ -340,9 +574,10 @@ end
 -- The character ------------------------------------------------------------------------
 -- A character table (built by Sense.character, or by a test) holds perk levels, moodle
 -- levels and traits: { strength, fitness, nimble, sprinting, lightfooted, sneak, weaponLevel,
--- endurance, heavy, drunk, pain (moodle levels), torsoPain, and trait flags such as clumsy,
--- graceful, obese, overweight, underweight, veryUnderweight, thickSkinned, axeman }, plus the
--- held weapon's baseSpeed, axe, oneHandedTwoHander and the survivor's chopSpeed.
+-- endurance, heavy, drunk, pain (moodle levels), and trait flags such as clumsy, graceful,
+-- obese, overweight, underweight, veryUnderweight, thickSkinned, axeman }, plus the held
+-- weapon's baseSpeed, axe, oneHandedTwoHander, the survivor's chopSpeed and, in game, the engine's
+-- own engineSpeed.
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1 left):
 -- getHitDamage's cut for its level (Rules.engine.enduranceCuts).
@@ -367,12 +602,16 @@ end
 -- less 0.07 per endurance and per heavy-load moodle level, plus 0.03 per weapon-skill level
 -- and 0.02 per Fitness level, x 0.95 with a bag in the off hand, times the per-swing roll
 -- (`roll`, default the profile's) and the body temperature's modifier (`thermo`, read live in
--- game), between 0.8 and 1.6; then x 1.2 for a heavy two-hander. (Clothing and arm injuries
--- also slow it, through values the engine keeps private; in game the survivor's own swings,
--- timed as they happen, correct for them: Fight.profile.)
+-- game), between 0.8 and 1.6; then x 1.2 for a heavy two-hander. Clothing and arm injuries
+-- also slow it, through values the engine keeps private: in game the engine's own answer at its
+-- fastest roll (`engineSpeed`, Sense.engineSpeed) stands for all of it but the roll.
 function Rules.combatSpeed(c, R, roll)
     R = R or Rules.doom
     c = c or {}
+    if c.engineSpeed then
+        local k = c.weaponType == "heavy" and c.twoHanded and SPEED.heavy or 1
+        return math.max(SPEED.least * k, math.min(SPEED.most * k, c.engineSpeed * (roll or R.combatRoll or SPEED.rollLow) / SPEED.rollHigh))
+    end
     local s = SPEED.base * (c.baseSpeed or 1)
     if c.oneHandedTwoHander then s = s * SPEED.oneHand end
     -- An axe swings at the survivor's chop speed (IsoGameCharacter.getChopTreeSpeed, read live in
@@ -404,27 +643,42 @@ local function clipFor(node, c, R, roll)
     return node.clip / (node.speed or 1)
 end
 
+-- The melee delay of an attack whose animation gives none: the two-handed attack's.
+Rules.DELAY = Facts.attacks["2handed"].delay
+
 -- The timing of character c's strikes with its weapon (c carries the weapon's weaponType,
 -- baseSpeed, axe, twoHanded, oneHandedTwoHander): seconds from the moment the engine starts
 -- each move until its blow lands and until the survivor can act again, under rules R.
--- `hitEarly` is the soonest a swing's blow can land at all (the engine's fastest roll and
--- event delay): a blow planned to land on a zombie coming in must reach it then too.
---   { swing, hitAt, hitEarly, floorSwing, floorHitAt, shove, shoveHitAt }
+-- `hitEarly` is the soonest a swing's blow can land at all (the engine's fastest roll, a critical
+-- swing, and the least event delay): a blow planned to land on a zombie coming in must reach it
+-- then too.
+-- `delay`, `floorDelay` and `shoveDelay`: how long after a swing, a floor swing and a shove is over the
+-- next strike may be pressed (the melee delay).
+--   { swing, hitAt, hitEarly, floorSwing, floorHitAt, floorHitEarly, shove, shoveHitAt, delay, floorDelay, shoveDelay }
 function Rules.timing(c, R)
     R = R or Rules.doom
     c = c or {}
     local a = Rules.attack(c.weaponType)
     local clip = clipFor(a, c, R)
-    local fastest = clipFor(a, c, R, SPEED.rollHigh)
+    local fastest = clipFor(a, c, R, SPEED.rollHigh) / SPEED.critical
+    -- The engine plays one of the type's attacks (GameFacts: default, overhead, stab, critical):
+    -- under doom the one that lands latest, and the longest.
+    local late, long = a.hit * clip, clip
+    if R.variants and a.late then late = a.late.hit * clipFor(a.late, c, R) end
+    if R.variants and a.long then long = clip * a.long / a.clip end
     local floor = a.floor or a
     local floorClip = clipFor(floor, c, R)
     local sh = Rules.shoveAnim(c.unarmed and "default" or c.weaponType)
     local shoveClip = clipFor(sh, c, R)
     return {
-        swing = clip * R.release, hitAt = a.hit * clip + R.hitDelay,
+        swing = long * R.release, hitAt = late + R.hitDelay,
         hitEarly = a.hit * fastest + (Rules.happy and Rules.happy.hitDelay or 0),
         floorSwing = floorClip * R.release, floorHitAt = (floor.hit or a.hit) * floorClip + R.hitDelay,
+        floorHitEarly = (floor.hit or a.hit) * clipFor(floor, c, R, SPEED.rollHigh) / (floor.speed == "combat" and SPEED.critical or 1)
+            + (Rules.happy and Rules.happy.hitDelay or 0),
         shove = shoveClip * R.release, shoveHitAt = sh.hit * shoveClip + R.hitDelay,
+        delay = (a.delay or Rules.DELAY) / R.delayRate, floorDelay = (floor.delay or a.delay or Rules.DELAY) / R.delayRate,
+        shoveDelay = (sh.delay or Rules.DELAY) / R.delayRate,
     }
 end
 
@@ -460,6 +714,89 @@ function Rules.damage(minDamage, maxDamage, level, R, mods)
         * R.zombiesReceive * R.meleeReduction
 end
 
+-- What the n-th blow a zombie takes does, over the first (Rules.engine.repeatFrom).
+function Rules.hitWeight(n, R)
+    R = R or Rules.engine
+    if n < R.repeatFrom then return 1 end
+    return (n - R.repeatLess) * R.repeatTimes
+end
+
+-- How many blows, each doing `perBlow` but for that, take `health` off a zombie that has taken
+-- `taken` before (a whole number; a huge one if they never do).
+function Rules.blowsToKill(health, perBlow, taken, R)
+    if (perBlow or 0) <= 0 then return 1e9 end
+    local n, sum = 0, 0
+    repeat
+        n = n + 1
+        sum = sum + perBlow * Rules.hitWeight((taken or 0) + n, R)
+    until sum >= health - 1e-9 or n >= 1000
+    return n
+end
+
+-- The health of a zombie of the sandbox's `toughness` (default: normal) when its own is not known.
+function Rules.zombieHealth(R, toughness)
+    local range = Rules.toughness[toughness or Rules.TOUGHNESS_NORMAL] or Rules.toughness[Rules.TOUGHNESS_NORMAL]
+    return range[1] + (range[2] - range[1]) * ((R or Rules.doom).healthShare or 0.5)
+end
+
+-- The damage a stomp does a zombie's body, landing at reach factor 1: the roll plus the survivor's
+-- Strength, by its shoes' stomp power (c.stompPower, nil barefoot), with the tired moodle's cut, what a
+-- zombie takes, an unskilled blow's level factor and the melee reduction.
+function Rules.stomp(c, R)
+    R = R or Rules.doom
+    c = c or {}
+    local roll = R.stompRoll + (1 - R.stompRoll) * (R.stompLuck or 0)
+    local blow = (roll + R.stompStrength * (c.strength or 5)) * (c.stompPower or R.stompBare)
+    local tired = c.tired or 0
+    if tired > 0 then blow = blow * (R.tiredCuts[tired] or R.tiredCuts[#R.tiredCuts]) end
+    return blow * R.damageBase * R.zombiesReceive * R.meleeReduction
+end
+
+-- The part of a zombie lying in `pose` ("back", "front" or "crawl": GameFacts.poses) that a floor blow
+-- hits, or nil for none: the zombie (zx, zy) from the survivor, its head toward (hx, hy), the
+-- survivor facing (fx, fy), with a weapon `length` long (nil: a stomp). `mirror`: -1 for the
+-- pose's other side.
+function Rules.floorPart(pose, hx, hy, zx, zy, fx, fy, length, mirror, R)
+    R = R or Rules.engine
+    local reach = length and length + R.floorLength or R.stompLength
+    local bones = Facts.poses[pose] or Facts.poses.back
+    for i, bone in ipairs(bones) do
+        local along, side = bone[2] * R.modelScale, bone[3] * R.modelScale * (mirror or 1)
+        local bx, by = zx + hx * along - hy * side, zy + hy * along + hx * side
+        local r2 = R.boneReach[i] * R.boneReach[i]
+        for k = 1, R.floorSamples do
+            local s = reach * k / R.floorSamples
+            local dx, dy = bx - fx * s, by - fy * s
+            if dx * dx + dy * dy < r2 then return bone[1] end
+        end
+    end
+    return nil
+end
+
+-- The endurance (of the 0..1 bar) a blow costs (CombatManager.processWeaponEndurance, every swing,
+-- and applyMeleeEnduranceLoss, each zombie it hits): the weapon's `weight` times its and the
+-- survivor's fatigue modifiers (`fatigue`, together) and its endurance modifier `mod`, by the
+-- engine's scales, and a two-hander's penalty in one hand (`wrongHands`); the traits' multiplier on
+-- the swing. The hit's share counts in full, as a blow that does the weapon's greatest damage.
+local swingCost = Facts.formulas["CombatManager.processWeaponEndurance"]
+function Rules.swingEndurance(c)
+    local K = Facts.combat
+    local weight, share = c.weight or 1, (c.fatigue or 1) * (c.mod or 1)
+    local swingPenalty = c.wrongHands and weight / swingCost[1] / swingCost[2] or 0
+    local swing = (weight * swingCost[3] * share * swingCost[4] + swingPenalty) * swingCost[5] * (c.trait or 1)
+    local hitPenalty = c.wrongHands and weight / K.ENDURANCE_LOSS_TWO_HANDED_PENALTY_DIVISOR / K.ENDURANCE_LOSS_TWO_HANDED_PENALTY_SCALE or 0
+    local hit = (weight * K.ENDURANCE_LOSS_BASE_SCALE * share * K.ENDURANCE_LOSS_WEIGHT_MODIFIER + hitPenalty) * K.ENDURANCE_LOSS_FINAL_MULTIPLIER
+    return swing + hit
+end
+
+-- The share of a blow a zombie's clothes let through where their defence is `scratch` and `bite`
+-- (percent), under the sandbox's armour `factor` and `cap` (calculateTotalDefense, applyTotalDefense).
+function Rules.letsThrough(scratch, bite, factor, cap)
+    local total = (scratch * Rules.engine.scratchShare + bite) * factor
+    if total > math.min(cap, 100) then total = math.min(cap, 100) end
+    return 1 - total / 100
+end
+
 -- What pain in the arms and hands (`pain`, the sum of their parts' pain) divides a blow's
 -- damage by (getDamage).
 function Rules.painDivide(pain)
@@ -477,6 +814,28 @@ function Rules.rangeDel(d, maxRange, R)
     return del
 end
 
+-- What the chance that a bump ends in a fall starts from, for character c (separate): Fitness and Strength, less
+-- drunkenness, by its build and its grace (the traits the rule names, in its order: GameFacts.fields) and the pain in
+-- its belly.
+local BUILD = { CLUMSY = "clumsy", GRACEFUL = "graceful", VERY_UNDERWEIGHT = "veryUnderweight", UNDERWEIGHT = "underweight",
+    OBESE = "obese", OVERWEIGHT = "overweight" }
+function Rules.bumpBase(c)
+    c = c or {}
+    local base = separate[25] + (c.fitness or 5) + (c.strength or 5) - separate[27] * (c.drunk or 0)
+    for k, trait in ipairs(Facts.fields["IsoMovingObject.separate"]) do
+        if c[BUILD[trait]] then base = base + separate[27 + k] end
+    end
+    local pain = c.bellyPain or 0
+    if pain > separate[35] then base = math.floor(base - (pain - separate[37]) / separate[38]) end
+    return base
+end
+
+-- The chance that the survivor falls as it bumps a zombie, not sprinting, for the n-th time without a break of
+-- bumpAgain between (the first break starts the count at none).
+function Rules.bumpFall(base, n)
+    return 1 / math.max(separate[40], math.min(separate[39], base - separate[26] * n))
+end
+
 -- The shove's knock-down roll (shoveOdds: IsoPlayer.calculateCritChance).
 function Rules.shoveKnock(c)
     c = c or {}
@@ -485,22 +844,15 @@ function Rules.shoveKnock(c)
     return math.max(0, math.min(1, math.floor(p) / 100))
 end
 
--- The chance a crawler's lunge knocks the survivor over (IsoGameCharacter): 30 percent,
--- plus 3 per drunk and per endurance moodle level and 5 per heavy-load level, less 2 per
--- Fitness level and 1 per Nimble level, plus lower-torso pain above 20 (per 10), +10
--- Clumsy, -10 Graceful, +30 Very Underweight (the engine checks it twice), -10 Obese,
--- -5 Overweight; never below 5.
-function Rules.crawlerTrip(c)
+-- A weapon blow's critical chance (0..1) with a weapon of critical chance `crit` (percent): `c` as Rules.combatSpeed's,
+-- with { oneHandedTwoHander, weaponLevel }, `toughness` the zombies' (the sandbox's: 1 tough, 3 fragile).
+function Rules.critChance(crit, c, toughness)
     c = c or {}
-    local p = 30 + 3 * (c.drunk or 0) + 3 * (c.endurance or 0) + 5 * (c.heavy or 0)
-        - 2 * (c.fitness or 5) - (c.nimble or 0)
-    if (c.torsoPain or 0) > 20 then p = p + math.floor(((c.torsoPain or 0) - 20) / 10) end
-    if c.clumsy then p = p + 10 end
-    if c.graceful then p = p - 10 end
-    if c.veryUnderweight then p = p + 30 end
-    if c.obese then p = p - 10 end
-    if c.overweight then p = p - 5 end
-    return math.max(5, p) / 100
+    local o, p = shoveOdds, crit or 0
+    if c.oneHandedTwoHander then p = p - p / o[21] end
+    p = p - p / o[23] + o[24] * (c.weaponLevel or 0) - o[31] * (c.endurance or 0) - o[32] * (c.heavy or 0) - o[33] * (c.panic or 0)
+    if toughness == 1 then p = p - o[35] elseif toughness == 3 then p = p + o[37] end
+    return math.floor(math.max(o[38], math.min(o[39], p))) / 100
 end
 
 Rules.doom = Rules.profile("doom")

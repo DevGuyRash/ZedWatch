@@ -8,12 +8,21 @@ local axe = { name = "Axe", range = 1.2, minRange = 0.61, swing = 0.95, damage =
 local hands = { name = "hands", unarmed = true, range = 1.3, minRange = 0, swing = 0.65, damage = 0, hits = 1, endurance = 0.005 }
 local me = { x = 0, y = 0, z = 0, endurance = 1 }
 
--- An engaged zombie walks in at its own speed (approach = closing speed toward us).
+-- An engaged zombie walks in at its own speed (approach = closing speed toward us), and lunges
+-- at 2.7 tiles/s.
 local function zed(x, y, extra)
-    local z = { x = x, y = y, speed = 0.6, approach = 0.6, engaged = true, down = false, class = Model.SHAMBLER }
+    local z = { x = x, y = y, speed = 0.6, lunge = 2.7, approach = 0.6, engaged = true, down = false, class = Model.SHAMBLER }
     for k, v in pairs(extra or {}) do z[k] = v end
     return z
 end
+
+T.case("a knife stabs inside its MinRange while no more than one zombie is after the survivor", function()
+    -- calculateAttackVars: a press that finds a standing zombie inside MinRange is a shove, but a knife's while
+    -- numChasingZombies is at most one.
+    T.eq(Combat.minRange({ weaponType = "knife", minRange = 0.61 }, 1), 0, "one after us")
+    T.eq(Combat.minRange({ weaponType = "knife", minRange = 0.61 }, 2), 0.61, "two")
+    T.eq(Combat.minRange({ weaponType = "2handed", minRange = 0.61 }, 1), 0.61, "any other weapon")
+end)
 
 T.case("downed zombie a step away: step in to stomp", function()
     local d = Combat.position(me, { zed(0.8, 0, { down = true }) }, hands)
@@ -49,15 +58,61 @@ T.case("two arriving from both sides at once: step back to split them", function
     T.eq(Combat.position(me, { zed(3, 0), zed(-3, 0) }, axe).kind, "retreat", "kind")
 end)
 
-T.case("tired blows are weaker: kills take longer", function()
-    -- Zombie health 1.0 (measured). Endurance 0.6 is moodle level 1: the game halves melee
-    -- damage, so ceil(1.0 / 0.21) = 5 swings instead of ceil(1.0 / 0.42) = 3.
-    T.eq(Combat.swingsToKill(axe, nil, 0.6), 5, "swings")
-    T.eq(Combat.swingsToKill(axe, nil, 1), 3, "fresh swings")
+T.case("a step back is taken only where it spaces them out, and is kept once begun", function()
+    -- An axe swing (0.95 s) and the 0.35 s margin: the next to arrive must be 1.3 s behind the first. Two of 0.6
+    -- tiles/s from one side, 4.6 and 5.0 tiles off: they arrive 0.67 s apart ((4.6 - 1.05) / 0.6 and (5.0 - 1.05) / 0.6),
+    -- and 0.67 s apart wherever the survivor backs off to: it lets them come.
+    T.eq(Combat.position(me, { zed(4.6, 0), zed(5.0, 0.2) }, axe).kind, "wait", "of one pace: backing off is no use")
+    -- The first of 1.2 tiles/s at 4.6 (2.96 s off), the other of 0.6 at 3.6 (4.25 s): 1.29 s apart. Three tiles back,
+    -- 1.58 s later, the first has 5.7 tiles left and the other 5.65: 3.9 and 7.7 s: 3.8 s apart.
+    local faster = { zed(4.6, 0, { speed = 1.2, approach = 1.2 }), zed(3.6, 0.1) }
+    local d = Combat.position(me, faster, axe)
+    T.eq(d.kind, "retreat", "the first the faster: spaced out")
+    T.truthy(d.to.x < 0, "backwards")
+    -- Begun, it goes on until they are 1.3 / 0.6 = 2.17 s apart (at 3.9 tiles the other is 4.75 s off: 1.79 apart), where
+    -- one that waits already would go on waiting, and one that has just begun to position itself waits too.
+    local apart = { zed(4.6, 0, { speed = 1.2, approach = 1.2 }), zed(3.9, 0.1) }
+    T.eq(Combat.position(me, apart, axe).kind, "wait", "far enough apart")
+    T.eq(Combat.position(me, apart, axe, { last = { kind = "retreat" } }).kind, "retreat", "not yet, stepping back already")
+    T.eq(Combat.position(me, faster, axe, { last = { kind = "wait" } }).kind, "wait", "waiting already")
 end)
 
+T.case("one that will not come is not walked up to among others", function()
+    -- An unaware zombie 6 tiles off, alone: a walk of 4.8 tiles at 1.9 and one blow of 0.95 s to kill it (its health 0.3)
+    -- take 3.5 s; with another unaware one a tile and a half from it, that would be there 1.2 s + (1.5 - 1.05) / 2.7 from now
+    -- (within lunge range of it), before the kill is done.
+    local idle = { approach = 0, engaged = false, health = 0.3 }
+    local a, b = zed(6, 0, idle), zed(6, 1.5, idle)
+    T.eq(Combat.position(me, { a }, axe, { fight = true }).kind, "approach", "alone")
+    T.truthy(Combat.position(me, { a, b }, axe, { fight = true }).kind ~= "approach", "another beside it")
+end)
+
+T.case("tired blows are weaker: kills take longer", function()
+    -- A zombie of health 1.0. Endurance 0.6 is moodle level 1: the game halves melee damage, so
+    -- three blows do 0.63 and the fourth, three times a first blow's, 0.63 more: 4, instead of
+    -- ceil(1.0 / 0.42) = 3.
+    T.eq(Combat.blowsToKill(axe, nil, 0.6, { health = 1 }), 4, "swings")
+    T.eq(Combat.blowsToKill(axe, nil, 1, { health = 1 }), 3, "fresh swings")
+end)
+
+T.case("a kill takes what the zombie's health, clothes and earlier blows make it", function()
+    -- At 0.42 a blow: health 2.1 takes 3 x 0.42 = 1.26, the fourth 1.26 more: 4. Its clothes letting
+    -- half through, 0.21: 0.63, 1.26 at the fourth, the fifth 0.945: 2.205 >= 2.1: 5. Struck three
+    -- times already, the next is its fourth: 1.26, then the fifth 1.89: 2. A zombie nobody knows is
+    -- of the middle of the normal toughness, 1.95: 4. Its swings take 0.95 s each.
+    T.eq(Combat.blowsToKill(axe, nil, 1, { health = 2.1 }), 4, "health 2.1")
+    T.eq(Combat.blowsToKill(axe, nil, 1, { health = 2.1, takes = 0.5 }), 5, "dressed")
+    T.eq(Combat.blowsToKill(axe, nil, 1, { health = 2.1, hits = 3 }), 2, "struck three times")
+    T.eq(Combat.blowsToKill(axe, nil, 1), 4, "nobody knows")
+    T.near(Combat.killSeconds(axe, nil, 1, nil, { health = 2.1 }), 4 * 0.95, 1e-9, "seconds")
+end)
+
+-- The zombies of the fights judged below have a health of 1.0: three of the axe's swings.
 local function summary(zeds, enclosure)
-    for _, z in ipairs(zeds) do z.dist = math.sqrt(z.x * z.x + z.y * z.y) end
+    for _, z in ipairs(zeds) do
+        z.dist = math.sqrt(z.x * z.x + z.y * z.y)
+        z.health = z.health or 1
+    end
     return { engaged = zeds, enclosure = enclosure or 0 }
 end
 
@@ -112,13 +167,18 @@ T.case("any weapon beats bare hands; a nearly broken one counts less", function(
     T.eq((Combat.best({ worn, axe })), axe, "best")
 end)
 
-T.case("learned blows per kill replace the prior", function()
+T.case("what blows do is learned from the zombies they leave alive", function()
+    -- Four blows that did half of what was expected of them: from then on a blow counts half. A
+    -- fifth that did all of it moves that to 0.5 x 0.85 + 0.15 = 0.575; at 0.42 x 0.575 = 0.2415 a blow
+    -- a zombie of 1.0 takes 0.7245 in three and 0.7245 more in the fourth: 4 x 0.95 s.
     local st = Combat.newStats()
-    Combat.observeKill(st, 4)
-    T.eq(st.perKill, 4, "first kill")
-    Combat.observeKill(st, 4, 0.6)   -- 4 tired blows = 2 fresh ones
-    T.near(st.perKill, 3.4, 1e-6, "smoothed")
-    T.near(Combat.killSeconds(axe, st.perKill), 3.4 * 0.95, 1e-6, "kill seconds")
+    for _ = 1, 3 do Combat.observeBlow(st, 0.21, 0.42) end
+    T.eq(Combat.learned(st), nil, "too few to tell")
+    Combat.observeBlow(st, 0.21, 0.42)
+    T.near(Combat.learned(st), 0.5, 1e-9, "half")
+    Combat.observeBlow(st, 0.42, 0.42)
+    T.near(Combat.learned(st), 0.575, 1e-9, "smoothed")
+    T.near(Combat.killSeconds(axe, Combat.learned(st), 1, nil, { health = 1 }), 4 * 0.95, 1e-6, "kill seconds")
 end)
 
 T.case("shoves needed follow the game's knock-down roll", function()
@@ -165,6 +225,56 @@ T.case("a zombie that is not coming is closed in on only if nobody could arrive 
     local idle = zed(1.9, 0, { approach = 0, engaged = false })
     T.eq(Combat.position(me, { idle, zed(-5, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "approach", "the other far")
     T.eq(Combat.position(me, { idle, zed(-4, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "the other near")
+end)
+
+T.case("a zombie stands off once it has come no nearer for longer than it needed to reach us", function()
+    -- A shambler 4 tiles off that has us in sight needs (4 - 1.05) / 0.6 = 4.917 s to reach us.
+    local function off(stalled, extra)
+        local z = zed(4, 0, { approach = 0, targetsMe = true, seen = 5, stalledFor = stalled, dist = 4 })
+        for k, v in pairs(extra or {}) do z[k] = v end
+        return z
+    end
+    T.eq(Combat.standsOff(off(4.9)), false, "not yet")
+    T.eq(Combat.standsOff(off(5.0)), true, "standing off")
+    T.eq(Combat.standsOff(off(5.0, { lunging = true })), false, "lunging")
+    T.eq(Combat.standsOff(off(5.0, { staggered = true })), false, "reeling")
+    T.eq(Combat.standsOff(off(5.0, { targetsMe = false, seen = 0 })), false, "has not noticed us: not coming at all")
+    -- Met halfway while it may come (alone, farther than 1.2 + 1.5), walked up to and struck
+    -- once it stands off; not through a wall, nor when no way to it was found.
+    T.eq(Combat.position(me, { off(4.9) }, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "may still come")
+    local d = Combat.position(me, { off(5.0) }, axe, { kill = 4.75, walk = 1.9 })
+    T.eq(d.kind, "approach", "standing off")
+    T.truthy(d.why:find("stands off"), d.why)
+    T.eq(Combat.position({ x = 0, y = 0, z = 0, endurance = 1, indoors = true }, { off(5.0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "outside, us inside")
+    T.eq(Combat.position(me, { off(5.0, { unreachable = true }) }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "no way to it")
+end)
+
+T.case("one standing off does not keep us from meeting the one that comes", function()
+    -- The one standing off at 4 tiles could still come, in 4.917 s, before its kill (1.474 to
+    -- walk there, 4.75 and 0.35 of margin = 6.574 s) would be done if the coming one, 8 tiles
+    -- behind, arrives in (8 - 1.05) / 0.6 = 11.58 s: alone it is approached. With the coming one
+    -- at 4.5 tiles ((4.5 - 1.05) / 0.6 = 5.75 s < 6.574) it is not, and the coming one is the one
+    -- looked to (at 5.75 s with the other at 4.917: no time for a swing between, 5.75 + 0.95 +
+    -- 0.35 > 4.917: step back), not waited beside the one that stands.
+    local off = zed(4, 0, { approach = 0, targetsMe = true, seen = 5, stalledFor = 6, dist = 4 })
+    T.eq(Combat.position(me, { off, zed(-8, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "approach", "the other far")
+    local coming = zed(-4.5, 0)
+    local d = Combat.position(me, { off, coming }, axe, { kill = 4.75, walk = 1.9 })
+    T.eq(d.target, coming, "the coming one is looked to")
+end)
+
+T.case("a crawler far off is met, not waited for, when nobody else could arrive first", function()
+    -- A crawler does not get up: alone at 8 tiles it is walked to (it would take (8 - 1.05) /
+    -- 0.35 = 19.9 s to come, if it comes at all). With a shambler 9 tiles behind, which arrives
+    -- first (13.25 s), the shambler comes first; a knocked-down zombie that far will be up
+    -- again before we are there.
+    local crawler = zed(8, 0, { crawling = true, speed = 0.35, approach = 0, dist = 8 })
+    local d = Combat.position(me, { crawler }, axe, { kill = 4.75, walk = 1.9 })
+    T.eq(d.kind, "approach", "alone")
+    T.eq(d.target, crawler, "its target")
+    T.eq(Combat.position(me, { crawler, zed(-9, 0) }, axe, { kill = 4.75, walk = 1.9 }).kind, "advance", "a shambler first")
+    T.eq(Combat.position(me, { zed(8, 0, { down = true }) }, axe, { kill = 4.75, walk = 1.9 }).kind, "none", "knocked down, far")
+    T.eq(Combat.position({ x = 0, y = 0, z = 0, endurance = 1, indoors = true }, { crawler }, axe, { kill = 4.75, walk = 1.9 }).kind, "wait", "outside, us inside")
 end)
 
 T.case("advance ignores zombies far behind", function()
@@ -231,6 +341,30 @@ T.case("a fast pair far enough apart is still a fight", function()
     -- First 0.61 s as above; second (6 - 1.05) / 1.3 = 3.81 s >= 3.03 s.
     local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
     T.truthy((Combat.viable(summary({ zed(2.7, 0, fast), zed(6, 0, fast) }), me, axe, Combat.WINNABLE, false)), "viable")
+end)
+
+T.case("a reeling zombie is struck on at once, and first where that is done before another arrives", function()
+    -- One reeling from our first blow 1.1 tiles off, in the axe's 1.2: its kill, 2.85 s, starts now, not once
+    -- it comes on again. A fast one 5 tiles off arrives in (5 - 1.05) / 1.3 = 3.04 s >= 2.85 * 0.85 = 2.42 s;
+    -- one 4 tiles off in 2.27 s, before.
+    local fast = { class = Model.FAST, speed = 1.3, approach = 1.3 }
+    local reeling = { class = Model.FAST, speed = 1.3, approach = 0, staggered = true, state = "ZombieHitReactionState", stateFor = 0.5 }
+    local function with(d, extra)
+        local r = {}
+        for k, v in pairs(reeling) do r[k] = v end
+        for k, v in pairs(extra or {}) do r[k] = v end
+        return (Combat.viable(summary({ zed(1.1, 0, r), zed(d, 0, fast) }), me, axe, Combat.WINNABLE, false, nil, 1.9))
+    end
+    T.eq(with(5), true, "the second comes late enough")
+    T.eq(with(4), false, "it comes mid-kill")
+    -- With a blow's worth of health left its kill takes 0.95 s: a second that lunges in at 2.7 tiles/s, 3.4 tiles
+    -- off, is there in (3.4 - 1.05) / 2.7 = 0.87 s, before the reeling one comes on, but not before its kill is as
+    -- good as done (0.81 s); one 3.1 tiles off, in 0.76 s, is.
+    T.eq(with(3.4, { health = 0.4 }), true, "done with it first")
+    T.eq(with(3.1, { health = 0.4 }), false, "no time for that")
+    -- Reeling out of reach it must be walked up to: at 1.9 tiles/s a zombie 3.1 tiles off is struck in
+    -- (3.1 - 1.2) / 1.9 = 1.0 s, and the second, 3.04 s off, comes before 1.0 + 2.42 s.
+    T.eq((Combat.viable(summary({ zed(3.1, 0, reeling), zed(5, 0, fast) }), me, axe, Combat.WINNABLE, false, nil, 1.9)), false, "walked up to")
 end)
 
 T.case("pursuers all beyond the queue radius do not break the fight test", function()

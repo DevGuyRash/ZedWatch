@@ -48,15 +48,28 @@ S[#S + 1] = { name = "exhausted-trio", about = "Three shamblers against a surviv
 S[#S + 1] = { name = "sprinter-pair", about = "Two sprinters from opposite sides; an axe",
     seed = 18, duration = 20, weapon = "axe", character = "average",
     zeds = { { x = 12, y = 1, kind = "sprinter" }, { x = -11, y = -2, kind = "sprinter" } } }
-S[#S + 1] = { name = "window-breach", about = "Shamblers climbing in through a window beside the survivor, one every three seconds; an axe",
+-- A fence 3 tiles to the east, and a window 1.6 (zombies come at the survivor over the one, through the other).
+local FENCE = { kind = "fence", at = 3, nx = 1, ny = 0 }
+local WINDOW = { kind = "window", at = 1.6, nx = 1, ny = 0 }
+S[#S + 1] = { name = "window-breach", about = "Shamblers coming in through a window beside the survivor, one every three seconds; an axe",
     seed = 19, duration = 30, weapon = "axe", character = "average",
-    zeds = { { x = 1.6, y = 0, kind = "shambler", climbLeft = 2.0 } },
+    zeds = { { x = 2.5, y = 0, kind = "shambler", over = WINDOW }, { x = 5, y = 0, kind = "shambler", over = WINDOW } },
     waves = {
-        { t = 3, { x = 1.6, y = 0, kind = "shambler", climbLeft = 2.0 } },
-        { t = 6, { x = 1.6, y = 0, kind = "shambler", climbLeft = 2.0 } },
-        { t = 9, { x = 1.6, y = 0, kind = "fast", climbLeft = 2.0 } },
-        { t = 12, { x = 1.6, y = 0, kind = "shambler", climbLeft = 2.0 } },
+        { t = 3, { x = 5, y = 0.5, kind = "shambler", over = WINDOW } },
+        { t = 8, { x = 7, y = -0.5, kind = "fast", over = WINDOW } },
+        { t = 9, { x = 5, y = 0, kind = "shambler", over = WINDOW } },
     } }
+S[#S + 1] = { name = "fence-file", about = "Zombies coming over a low fence one after the other; a crowbar",
+    seed = 37, duration = 45, weapon = "crowbar", character = "average",
+    zeds = { { x = 4.5, y = 0, kind = "shambler", over = FENCE } },
+    waves = {
+        { t = 3, { x = 6, y = 2, kind = "shambler", over = FENCE } },
+        { t = 8, { x = 8, y = -2, kind = "fast", over = FENCE } },
+        { t = 13, { x = 6, y = 0, kind = "shambler", over = FENCE } },
+    } }
+S[#S + 1] = { name = "fence-pair", about = "Two shamblers coming over a low fence side by side; an axe",
+    seed = 38, duration = 35, weapon = "axe", character = "average",
+    zeds = { { x = 4, y = -0.8, kind = "shambler", over = FENCE }, { x = 4.2, y = 0.8, kind = "shambler", over = FENCE } } }
 do
     -- A minute of zombies from all sides: two every five seconds, a fast one every third
     -- wave, a crawler every fourth.
@@ -89,6 +102,18 @@ S[#S + 1] = { name = "hesitant-pair", about = "A shambler finding its way round 
 S[#S + 1] = { name = "unaware-shambler", about = "A shambler two tiles behind that never notices the survivor, which must kill it (run m18); an axe",
     seed = 25, duration = 20, weapon = "axe", character = "average", kills = 1,
     zeds = { { x = -2.1, y = 0.6, kind = "shambler", noticeIn = 1000 } } }
+S[#S + 1] = { name = "standoff-shambler", about = "A shambler that sees the survivor but stops coming 3.9 tiles off (run m18), which must be killed; an axe",
+    seed = 33, duration = 40, weapon = "axe", character = "average", kills = 1,
+    zeds = { { x = 8, y = 0.5, kind = "shambler", pause = { at = 3.9, seconds = 1000, wake = 1.4 } } } }
+S[#S + 1] = { name = "standoff-still", about = "A shambler that sees the survivor, stops coming 3 tiles off and never comes on, which must be killed; an axe",
+    seed = 36, duration = 40, weapon = "axe", character = "average", kills = 1,
+    zeds = { { x = 6, y = 0.5, kind = "shambler", pause = { at = 3, seconds = 1000 } } } }
+S[#S + 1] = { name = "standoff-crawler", about = "A crawler that sees the survivor but never comes from 5 tiles off (runs m20 and m21), which must be killed; an axe",
+    seed = 34, duration = 40, weapon = "axe", character = "average", kills = 1,
+    zeds = { { x = 5.1, y = 0.5, kind = "crawler", pause = { at = 9, seconds = 1000 } } } }
+S[#S + 1] = { name = "standoff-and-fast", about = "A shambler standing off at 3 tiles while a fast one comes from behind, both of which must be killed; an axe",
+    seed = 35, duration = 40, weapon = "axe", character = "average", kills = 2,
+    zeds = { { x = 3, y = 0.5, kind = "shambler", pause = { at = 9, seconds = 1000, wake = 1.4 } }, { x = -9, y = -1, kind = "fast" } } }
 
 -- Fair and kind luck, last.
 S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler and an axe", profile = "normal", jitter = 0.02,
@@ -97,6 +122,25 @@ S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler 
 S[#S + 1] = { name = "normal-crawler-stunlock", about = "Normal luck: a crawler at hand attacking again and again as a shambler comes, one of which must be killed; an axe",
     profile = "normal", jitter = 0.02, seed = 26, duration = 25, weapon = "axe", character = "average", kills = 1,
     zeds = { { x = 0.7, y = 0, kind = "crawler" }, { x = -6, y = 1, kind = "shambler" } } }
+-- The lab's fights (fight-shambler-trio, fight-fast-pair, fight-mixed-types, fight-all-four) as the game has them:
+-- normal luck, each zombie with a walk of its own, every one to be killed. They guard against a survivor that
+-- keeps out of fights it wins in the game.
+S[#S + 1] = { name = "normal-trio", about = "Normal luck: three shamblers from one side and a baseball bat: kill all three", profile = "normal", jitter = 0.02,
+    seed = 41, duration = 75, weapon = "bat", character = "average", kills = 3,
+    zeds = { { x = 9, y = 1.5, kind = "shambler" }, { x = 10, y = -2, kind = "shambler" }, { x = 11, y = 0.5, kind = "shambler" } } }
+S[#S + 1] = { name = "normal-fast-pair", about = "Normal luck: two fast shamblers and an axe: kill both", profile = "normal", jitter = 0.02,
+    seed = 42, duration = 60, weapon = "axe", character = "average", kills = 2,
+    zeds = { { x = 11, y = 1, kind = "fast" }, { x = -9, y = 4, kind = "fast" } } }
+S[#S + 1] = { name = "normal-mixed", about = "Normal luck: a crawler, a shambler and a fast shambler from three sides, and an axe: kill all three", profile = "normal", jitter = 0.02,
+    seed = 43, duration = 75, weapon = "axe", character = "average", kills = 3,
+    zeds = { { x = 6, y = 1, kind = "crawler" }, { x = -8, y = -2, kind = "shambler" }, { x = 0, y = 10, kind = "fast" } } }
+S[#S + 1] = { name = "normal-all-four", about = "Normal luck: one of each kind from four sides, and an axe: kill all four", profile = "normal", jitter = 0.02,
+    seed = 44, duration = 90, weapon = "axe", character = "average", kills = 4,
+    zeds = { { x = 7, y = 1, kind = "crawler" }, { x = -9, y = -2, kind = "shambler" }, { x = 0, y = 12, kind = "fast" }, { x = 1, y = -16, kind = "sprinter" } } }
+S[#S + 1] = { name = "normal-stragglers", about = "Normal luck: six of three kinds strung out from several sides (run m26), and an axe: kill four", profile = "normal", jitter = 0.02,
+    seed = 45, duration = 110, weapon = "axe", character = "average", kills = 4,
+    zeds = { { x = 7, y = 1, kind = "crawler" }, { x = -9, y = -3, kind = "shambler" }, { x = 3, y = 12, kind = "fast" }, { x = 9, y = -9, kind = "shambler" },
+        { x = -13, y = 5, kind = "shambler" }, { x = -6, y = -13, kind = "shambler" } } }
 S[#S + 1] = { name = "happy-veteran-pair", about = "Good luck: a veteran with an axe and two shamblers", profile = "happy", jitter = 0,
     seed = 32, duration = 30, weapon = "axe", character = "veteran",
     zeds = { { x = 5, y = 1, kind = "shambler" }, { x = -6, y = 2, kind = "shambler" } } }

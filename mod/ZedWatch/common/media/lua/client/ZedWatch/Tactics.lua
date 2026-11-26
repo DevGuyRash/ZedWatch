@@ -8,6 +8,7 @@
 --            inside, then wait somewhere no pursuer can see; leave if the building is breached
 -- Tactics.decide is called from the controller's think step.
 
+local Rules = require "ZedWatch/Rules"
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Gait = require "ZedWatch/Gait"
@@ -21,8 +22,8 @@ local Tactics = {}
 Tactics.PLAN_INTERVAL = 0.6
 Tactics.ENTRY_INTERVAL = 2.0
 Tactics.BAD_GOAL_SECONDS = 8
--- Seconds each window step takes (measured in the lab; vanilla durations vary with traits).
-Tactics.WINDOW_TIME = { open = 1.2, smash = 1.6, glass = 3.5, climb = 2.2 }
+Tactics.STEP_GAP = 0.3   -- s from one of the game's actions to the next
+Tactics.FOOT = 0.35       -- tiles from the middle of the square at a tall fence's foot: there
 
 local function log(...)
     local parts = {}
@@ -52,12 +53,14 @@ function Tactics.plan(ctl, player, snap, s, t, wantHide)
     -- Getting out past a horde or a closing ring is judged at a jog: the route gait rises to
     -- what the chosen way out needs.
     local speed = Planner.judgeSpeed(snap.me, s, ctl.model, ctl.gait)
+    local t0 = getTimestampMs()
     local best, list = Planner.plan({
-        me = snap.me, summary = s, world = Sense.world(), pois = Tactics.entries(ctl, player, t),
+        me = snap.me, summary = s, world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
         current = ctl.goal, mySpeed = speed, wantHide = wantHide,
         avoid = avoidList(ctl, t),
     })
     ctl.lastPlanT = t
+    if best then best.why = string.format("%s, %d ms", best.why, getTimestampMs() - t0) end
     return best, list
 end
 
@@ -66,7 +69,14 @@ local function go(ctl, player, goal, t)
     -- The way out, for close combat while escaping (Fight.routeGoal).
     ctl.routeGoal, ctl.routeGoalT, ctl.routeGait = goal, t, ctl.gait
     ctl.planWhy = goal.why
-    Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t)
+    -- Over a tall fence, which the path finder never leads: to its foot, and Tactics.wallStep climbs it.
+    local wall = goal.way and goal.way.wall
+    ctl.wall, ctl.wallT = wall, t
+    if wall then
+        Motor.goTo(ctl.motor, player, wall.x, wall.y, goal.z, t, Tactics.FOOT, goal.way)
+    else
+        Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t, nil, goal.way)
+    end
     ctl.moving = true
 end
 
@@ -99,9 +109,21 @@ local function arrival(s, x, y)
     return best
 end
 
+-- How long (s) each step through `window` takes the survivor: the game's own actions (Motor.seconds) and the
+-- animations it plays after them (GameFacts.windows).
+function Tactics.windowTimes(player, window)
+    local W, gap = Rules.facts.windows, Tactics.STEP_GAP
+    return {
+        open = Motor.seconds(ISOpenCloseWindow:new(player, window)) + W.open + gap,
+        smash = Motor.seconds(ISSmashWindow:new(player, window)) + W.smash + gap,
+        glass = Motor.seconds(ISRemoveBrokenGlass:new(player, window)) + gap,
+        climb = Motor.seconds(ISClimbThroughWindow:new(player, window, 0)) + W.climb + gap,
+    }
+end
+
 -- Steps needed to get through `window`, given how much time we have.
-local function windowSteps(window, budget, emergencyOk)
-    local T = Tactics.WINDOW_TIME
+local function windowSteps(player, window, budget, emergencyOk)
+    local T = Tactics.windowTimes(player, window)
     local steps, time = {}, 0
     if window:isBarricaded() then return nil end
     -- isSmashed() and isDestroyed() read the same engine flag: a broken pane.
@@ -142,7 +164,7 @@ function Tactics.windowEscape(ctl, player, snap, s, t)
             if me.indoors then nearX, nearY, farX, farY = e.x, e.y, e.outX, e.outY end
             local walk = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed
             local budget = arrival(s, nearX, nearY) - walk - 0.8
-            local steps, time = windowSteps(e.obj, budget, ctl.opts.glassEmergency and s.level >= Threat.CRITICAL)
+            local steps, time = windowSteps(player, e.obj, budget, ctl.opts.glassEmergency and s.level >= Threat.CRITICAL)
             if steps and walk < 8 and budget >= time then
                 local farArrival = arrival(s, farX, farY)
                 local score = farArrival - (walk + time) - walk * 0.3
@@ -273,7 +295,7 @@ function Tactics.climbEscape(ctl, player, snap, s, t, emergency)
             if not Motor.lineClear(me.x, me.y, opt.x, opt.y, me.z) then walk = walk + 0.8 end
             -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
             local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
-            if opt.window then opt.exposed = Tactics.WINDOW_TIME.climb end
+            if opt.window then opt.exposed = Rules.facts.windows.climb + Tactics.STEP_GAP end
             local ok, margin, why = Climb.judge(climber, opt, walk, arrival(s, opt.x, opt.y), landing, emergency)
             if ok and walk < 6 and (not bestMargin or margin > bestMargin) then
                 best, bestMargin, bestWhy = opt, margin, why
@@ -652,7 +674,6 @@ local function wornBags(player)
     return bags
 end
 
-Tactics.TRANSFER_SECONDS = 1.2   -- rough time per vanilla transfer
 Tactics.PACK_MARGIN = 6          -- seconds of separation kept while packing
 
 -- Move loose, unequipped items into worn bags (heaviest first) using vanilla transfers, as
@@ -660,8 +681,8 @@ Tactics.PACK_MARGIN = 6          -- seconds of separation kept while packing
 function Tactics.organize(ctl, player, t, budget)
     if not ctl.opts.organize or t < (ctl.organizeRetryT or 0) then return false end
     if player:getInventoryWeight() <= player:getMaxWeight() then return false end
-    local maxItems = math.floor((budget or 1e9) / Tactics.TRANSFER_SECONDS)
-    if maxItems < 1 then return false end
+    local left = budget or 1e9
+    if left <= 0 then return false end
     ctl.organizeRetryT = t + 30
     local bags = wornBags(player)
     local inv = player:getInventory()
@@ -675,19 +696,25 @@ function Tactics.organize(ctl, player, t, budget)
         end
     end
     table.sort(loose, function(a, b) return a:getUnequippedWeight() > b:getUnequippedWeight() end)
-    local last, queued = nil, 0
+    local last, queued, noTime = nil, 0, false
     for _, item in ipairs(loose) do
-        if queued >= maxItems then break end
         for _, bag in ipairs(bags) do
             if bag:hasRoomFor(player, item) then
                 local action = ISInventoryTransferAction:new(player, item, inv, bag)
-                action.zedwatch = true
-                ISTimedActionQueue.add(action)
-                last, queued = action, queued + 1
+                local takes = Motor.seconds(action) + Tactics.STEP_GAP
+                if takes <= left then
+                    action.zedwatch = true
+                    ISTimedActionQueue.add(action)
+                    last, queued, left = action, queued + 1, left - takes
+                else
+                    noTime = true
+                end
                 break
             end
         end
     end
+    -- Time for none of them: later.
+    if not last and noTime then ctl.organizeRetryT = t + 5; return false end
     -- No room in bags: an item held in a hand weighs 30% (the game's equipped-weight rule), so
     -- the heaviest loose item goes into a free second hand when the weapon leaves one free.
     if not last then
@@ -732,11 +759,47 @@ local function stuck(ctl, snap, t)
     end
     -- An unstick manoeuvre gets time to work before it can be judged stuck again.
     if t < (ctl.unstickGraceT or -1) then return false end
+    -- Just stopped by something (the controller's watchBlocked): no need to wait and see.
+    if ctl.blockedT and t - ctl.blockedT < 0.5 then
+        ctl.blockedT = nil
+        return true
+    end
     local failures = 0
     for _, g in ipairs(ctl.badGoals or {}) do
         if g.failed and g.until_ > t + Tactics.BAD_GOAL_SECONDS - 4 then failures = failures + 1 end
     end
     return t - p.t >= Tactics.STUCK_SECONDS or failures >= 2
+end
+
+-- Climb the tall fence on the way out, from the square at its foot, unless a zombie could be at hand before the survivor
+-- is half way over (the planner has weighed what may reach it while it climbs).
+function Tactics.wallStep(ctl, player, snap, s, t)
+    local w, me = ctl.wall, snap.me
+    if t - (ctl.wallT or -1e9) > 2 or math.floor(me.x) ~= math.floor(w.x) or math.floor(me.y) ~= math.floor(w.y) then return false end
+    if arrival(s, me.x, me.y) < Rules.facts.vaults.wall / 2 then return false end
+    local dir
+    for _, c in ipairs(CARDINALS) do
+        if c.dx == w.dx and c.dy == w.dy then dir = c.dir end
+    end
+    -- (Climbing is refused while sprinting.)
+    if player:isSprinting() then
+        stopMoving(ctl, player)
+        ctl.holdGait = "walk"
+        return true
+    end
+    ctl.wall = nil
+    if not dir or not player:canClimbOverWall(IsoDirections[dir]) then
+        table.insert(ctl.badGoals, { x = ctl.goal and ctl.goal.x or w.x, y = ctl.goal and ctl.goal.y or w.y, until_ = t + Tactics.BAD_GOAL_SECONDS, failed = true })
+        return false
+    end
+    stopMoving(ctl, player)
+    ctl.holdGait = "walk"
+    player:climbOverWall(IsoDirections[dir])
+    ctl.lastClimb = { dx = w.dx, dy = w.dy, t = t }
+    ctl.unstickGraceT = t + 2.5
+    ctl.progress = nil
+    log("climbing over a fence on the way out (" .. dir .. ")")
+    return true
 end
 
 -- Directions ordered by how directly they lead away from the pursuers.
@@ -832,6 +895,9 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.tactic = "climb"
         return
     end
+    -- So does its climb over a fence or a wall (the path finder takes up its way after one).
+    local state = player:getCurrentStateName()
+    if state == "ClimbOverFenceState" or state == "ClimbOverWallState" then return end
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
         if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat")
@@ -851,6 +917,9 @@ function Tactics.decide(ctl, player, snap, s, t)
     if ctl.window and Tactics.windowStep(ctl, player, snap, s, t) then return end
     if ctl.climb and Tactics.climbStep(ctl, player, snap, s, t) then return end
     if ctl.tie and Tactics.tieStep(ctl, player, snap, s, t) then return end
+    -- A strike under way keeps the survivor where it is, looking where it strikes: it cannot move until the strike is
+    -- over, and going on with an escape would only turn it away before the blow lands.
+    if ctl.fight.swingStart then return end
     -- Lighten the load whenever there is time: nobody pursuing, or contact far enough away
     -- and no ring forming (a closing ring needs the time for getting out).
     if s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3 then
@@ -897,12 +966,13 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.tactic = "evade"
         local wantSneak = ctl.opts.allowSneak and not s.seen and s.sinceSeen > 3 and s.nearestEngaged > 12
         ctl.gait, ctl.gaitReason = Gait.choose(ctl.gaitState, s, snap.me, ctl.model, ctl.opts, t, wantSneak)
+        if ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
         -- A zombie at arm's length gets shoved; a lone leader gets hit (kiting).
         if Fight.opportunity(ctl, player, snap, s, t) then return end
         if needsReplan(ctl, t) then
             local best = Tactics.plan(ctl, player, snap, s, t, false)
             if best then
-                local trapped = best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75
+                local trapped = best.terms.intercept > 1.2 or (s.coverage or 0) > 0.75 or best.trapped
                 if trapped then ctl.trappedT = t end
                 -- A rope or ladder out of reach ends the chase outright: take it whenever a
                 -- crowd is after us or the ground routes are contested.
@@ -920,6 +990,7 @@ function Tactics.decide(ctl, player, snap, s, t)
                 ctl.gaitState.gait, ctl.gaitState.lowerSince = routeGait, nil
             end
         end
+        ctl.gait = Gait.clear(ctl.gait, s.all)
         -- A wall climb is pending and climbing is refused while sprinting.
         if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
     elseif s.level == Threat.AWARE and Fight.hunt(ctl, player, snap, s, t) then
