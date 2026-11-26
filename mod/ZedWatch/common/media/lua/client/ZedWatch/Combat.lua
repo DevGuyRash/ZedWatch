@@ -241,24 +241,8 @@ function Combat.killSeconds(prof, learned, endurance, me, z)
         local downs = math.max(1, math.ceil(stomps / math.max(Rules.normal.down - Rules.normal.downFall, Combat.STOMP_SECONDS)))
         return downs * (Combat.shovesToDrop(me) * Combat.SHOVE_SECONDS + 1) + stomps
     end
-    local floor = z and (not me or me.canStomp ~= false) and (z.down or Combat.liesFor(z))
-    local blows = Combat.blowsToKill(prof, learned, endurance, z, floor and Combat.FLOOR_BONUS or 1)
-    local seconds = blows * prof.swing + math.max(0, blows - 1) * (prof.delay or 0)
-    -- (A climber is struck on the floor for only as long as it lies there.)
-    if floor and not z.down and seconds > Combat.liesFor(z) then
-        blows = Combat.blowsToKill(prof, learned, endurance, z)
-        seconds = blows * prof.swing + math.max(0, blows - 1) * (prof.delay or 0)
-    end
-    return seconds
-end
-
--- How long zombie z, coming over a fence or in through a window, will lie on the floor on this side by its clips (s),
--- where it is struck as one that is down; nil for any other.
-function Combat.liesFor(z)
-    if not (z.climbing and z.climb) then return nil end
-    local c = Rules.climbing(z.climb, z.stateFor or 0, R)
-    if c.up > c.flop then return c.up - math.max(0, c.flop) end
-    return nil
+    local blows = Combat.blowsToKill(prof, learned, endurance, z, z and z.down and (not me or me.canStomp ~= false) and Combat.FLOOR_BONUS or 1)
+    return blows * prof.swing + math.max(0, blows - 1) * (prof.delay or 0)
 end
 
 -- Endurance spent to kill zombie z (default: any).

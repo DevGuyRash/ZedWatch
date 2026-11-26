@@ -67,15 +67,3 @@ T.case("climbing out of a window onto a rope counts the time at the sill", funct
     T.truthy((Climb.judge(fit, viaWindow, 1, 4.5, 1e9)), "just in time")
     T.eq((Climb.judge(fit, viaWindow, 1, 3.5, 1e9)), false, "too late")
 end)
-
-T.case("trapped, a climb that only just makes it is taken", function()
-    -- A ladder up (no fall), the foot 1 s off, the first zombie there in 1.5 s: up out of reach after its exposed
-    -- seconds. With 0.8 s of slack that is too close; trapped, it is taken if the survivor is out of reach first.
-    local c = { strength = 5, fitness = 5 }
-    local exposed = Climb.exposedSeconds(c)
-    local opt = { kind = "ladder", floors = 1 }
-    local arrive = 1 + exposed + 0.5
-    T.eq((Climb.judge(c, opt, 1, arrive, 1e9, false)), false, "with slack")
-    T.eq((Climb.judge(c, opt, 1, arrive, 1e9, true)), true, "trapped")
-    T.eq((Climb.judge(c, opt, 1, 1 + exposed - 0.1, 1e9, true)), false, "caught on it")
-end)

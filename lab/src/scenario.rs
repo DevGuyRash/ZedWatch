@@ -588,11 +588,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
             break;
         }
     }
-    // The server keeps only some sixty zombies of a big horde about the client (its natural population is none): a
-    // horde is played with what of it reached the client, said so.
-    if !staged(seen, expected) && expected >= HORDE && seen * 4 >= expected {
-        println!("    note: playing the horde with the {seen} of its {expected} zombies the client has");
-    } else if !staged(seen, expected) {
+    if !staged(seen, expected) {
         out.verdict = format!("lab error: the client saw {seen} of the {expected} zombies set up");
         session.server("clear 150").ok();
         session.client("cleanup 150").ok();
@@ -721,8 +717,6 @@ const HUNT_EVERY: Duration = Duration::from_secs(8);
 const SPAWN_ATTEMPTS: u32 = 4;
 const SPAWN_PATIENCE: Duration = Duration::from_secs(10);
 const SPAWN_PATIENCE_EACH: Duration = Duration::from_millis(200);
-/// Zombies from which a group is a horde, played with what of it reaches the client.
-const HORDE: u32 = 100;
 /// How often a round that ended in a lab error is played.
 const ROUND_ATTEMPTS: u32 = 3;
 

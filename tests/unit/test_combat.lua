@@ -107,19 +107,6 @@ T.case("a kill takes what the zombie's health, clothes and earlier blows make it
     T.near(Combat.killSeconds(axe, nil, 1, nil, { health = 2.1 }), 4 * 0.95, 1e-9, "seconds")
 end)
 
-T.case("one coming over a fence is killed where it will lie, while it lies there long enough", function()
-    -- Just over the top of a low fence it lies down 0.4 s on and gets up 2.7 s on (its clips): a blow on the floor does
-    -- five times as much (the engine's least floor multiple), 2.1, the health it has: one swing, 0.95 s. 2.5 s into its
-    -- climb it is up again in no more than 0.2 s: the four standing swings. One whose clip nobody knows is coming.
-    local function climber(into, outcome)
-        return { health = 2.1, climbing = true, stateFor = into, climb = { kind = "fence", outcome = outcome, started = true } }
-    end
-    T.eq(Combat.FLOOR_BONUS, 5, "the floor's multiple")
-    T.near(Combat.killSeconds(axe, nil, 1, nil, climber(0, "success")), 0.95, 1e-9, "on the floor")
-    T.near(Combat.killSeconds(axe, nil, 1, nil, climber(2.5, "success")), 4 * 0.95, 1e-9, "up again first")
-    T.near(Combat.killSeconds(axe, nil, 1, nil, climber(0, "nobody knows")), 4 * 0.95, 1e-9, "no clip")
-end)
-
 -- The zombies of the fights judged below have a health of 1.0: three of the axe's swings.
 local function summary(zeds, enclosure)
     for _, z in ipairs(zeds) do

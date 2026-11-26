@@ -15,7 +15,6 @@ local Climb = {}
 Climb.UNITS_PER_SECOND = 30
 Climb.BITE_HEIGHT = 0.25        -- floors above the ground beyond a zombie's reach (it bites within 0.2)
 Climb.FALL_SCALE_UP, Climb.FALL_SCALE_DOWN = 100, 300
-Climb.SLACK = 0.8               -- seconds kept between the survivor being out of reach and the first zombie arriving
 
 local SPEED_TABLE = { [0] = 0.04, 0.05, 0.06, 0.07, 0.16, 0.16, 0.18, 0.21, 0.23, 0.25, 0.28 }
 
@@ -80,9 +79,7 @@ function Climb.judge(c, opt, walk, arrive, landing, emergency)
     -- zombies on the ground may be waiting.
     -- Climbing out of a window onto a rope keeps us at the sill for `opt.exposed` seconds.
     local exposed = up and Climb.exposedSeconds(c) or (opt.exposed or 0)
-    -- Trapped (no way out the planner trusts), the slack kept on top goes: a climb that only just makes it beats being
-    -- pinned where the survivor is.
-    local margin = arrive - (walk + exposed) - (emergency and 0 or Climb.SLACK)
+    local margin = arrive - (walk + exposed) - 0.8
     -- The far end must be clear when we get there, whichever way we climb.
     margin = math.min(margin, landing - (walk + climb) - 1.0)
     if margin < 0 then return false, margin, "they would reach us first" end
