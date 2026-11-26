@@ -17,7 +17,7 @@
 --     name, an alias in Arena.ALIASES, or "hands"),
 --     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } },
 --     kills (a round counts as survived only with at least this many killed, as the lab's
---     fight scenarios require) }
+--     fight scenarios require), ground (a map: Ground.lua; the scene is then not turned from round to round) }
 -- A zombie spec: { x, y (relative to the survivor), kind = "shambler"|"fast"|"sprinter"|
 --   "crawler", noticeIn, health, over = { kind = "fence"|"window", at } (it comes at the survivor over a fence,
 --   or through a window, across its way: `at` tiles east of where the survivor started, as x and y are), pause = { at, seconds, around, wake } (the first time
@@ -32,6 +32,7 @@ local Combat = require "ZedWatch/Combat"
 local Threat = require "ZedWatch/Threat"
 local Planner = require "ZedWatch/Planner"
 local Route = require "ZedWatch/Route"
+local Ground = require "Ground"
 local Gait = require "ZedWatch/Gait"
 local Model = require "ZedWatch/Model"
 
@@ -227,7 +228,7 @@ function Arena.variant(sc, r)
     for k, val in pairs(sc) do v[k] = val end
     v.seed = (sc.seed or 1) + 7919 * r
     local rnd = Arena.rng(v.seed * 31 + 17)
-    local turn = (rnd() * 2 - 1) * math.rad(20)
+    local turn = sc.ground and 0 or (rnd() * 2 - 1) * math.rad(20)
     local c, s = math.cos(turn), math.sin(turn)
     local function move(spec)
         local out = {}
@@ -276,10 +277,13 @@ function Arena.run(sc)
     for k, v in pairs(Rules.timing(char, R)) do weapon[k] = v end
     local endurance = sc.endurance or 1
     local level = sc.level or Combat.WINNABLE
-    local me0 = { x = 0, y = 0, fx = 1, fy = 0, busy = 0, moving = false,
+    -- (On ground the survivor starts in the middle of its square.)
+    local ground = sc.ground and Ground.new(sc.ground) or nil
+    local me0 = { x = ground and 0.5 or 0, y = ground and 0.5 or 0, fx = 1, fy = 0, busy = 0, moving = false,
         walk = model:playerSpeed("walk"), run = model:playerSpeed("run"), sprint = model:playerSpeed("sprint") }
     local w = Sim.world({ me = me0, zeds = {}, prof = weapon, shoveKnock = Rules.shoveKnock(char), bumpBase = Rules.bumpBase(char) }, R,
         { rng = rng, jitter = sc.jitter or R.jitter or 0, latency = R.latency or 0, horizon = 1e9 })
+    if ground then w.ground = ground.hook end
     local spawned, classes = 0, {}
     -- Healths and walks are drawn apart from the fight's own dice, so a change that rolls them once more or
     -- less does not change who is met.
@@ -302,7 +306,28 @@ function Arena.run(sc)
 
     local memory = Threat.newMemory()
     local fight = {}
-    local world = sc.world or openWorld
+    local world = ground or openWorld
+    -- A fence on the way is climbed as the game climbs it: from the middle of the square before it, standing for as long
+    -- as it takes (the way's own count of it), and on the far side then. Returns whether a climb was begun.
+    local function vault(way, speed)
+        if not ground or not way or way.n < 1 then return false end
+        local x, y = w.me.x, w.me.y
+        local k, off = Route.near(way, x, y)
+        local px, py, pat
+        if off < 0.35 then
+            if k >= way.n then return false end
+            px, py, pat, k = way.x[k], way.y[k], way.at[k], k + 1
+        elseif k == 1 and Sim.dist(x, y, math.floor(x) + 0.5, math.floor(y) + 0.5) < 0.35 then
+            px, py, pat = x, y, 0
+        else
+            return false
+        end
+        local extra = way.at[k] - pat - Sim.dist(px, py, way.x[k], way.y[k])
+        if extra <= 0.3 then return false end
+        Sim.vault(w, way.x[k], way.y[k], extra / speed)
+        if sc.trace then print(string.format("TRACE %6.2f climbs over to %.1f,%.1f in %.1fs", w.t, way.x[k], way.y[k], extra / speed)) end
+        return true
+    end
     local tactic, routeGoal, planT, lastRoute, choice, pursued = nil, nil, -1e9, nil, nil, false
     local tThink, lastThink = 0, -1e9
     local stats = { decisions = 0, ms = 0, msMax = 0, all = {} }
@@ -394,6 +419,14 @@ function Arena.run(sc)
                 -- Its look not closing on its facing shows its body carrying on an earlier turn.
                 carry = math.max(0, w.me.carryUntil - w.t),
                 walk = me0.walk, run = me0.run, sprint = me0.sprint, routeGoal = routeGoal, rules = planRules,
+                -- (On ground close combat steps only where a step is free: Fight's canMove in the game.)
+                canMove = ground and function(ax, ay, bx, by)
+                    if not ground:walkable(bx, by) then return false end
+                    local cx, cy, dx, dy = math.floor(ax), math.floor(ay), math.floor(bx), math.floor(by)
+                    if cx == dx and cy == dy then return true end
+                    if math.abs(cx - dx) + math.abs(cy - dy) > 1 then return ground:step(cx, cy, dx, cy) == 0 and ground:step(dx, cy, dx, dy) == 0 end
+                    return ground:step(cx, cy, dx, dy) == 0
+                end or nil,
                 explain = trace == "explain",
             }
             local function explain(out)
@@ -424,6 +457,7 @@ function Arena.run(sc)
                 choice = nil
             end
             view.plan = choice
+            local canRunGait = "run"
             -- The way out: the choice's own, or the best there is while a fight is on.
             local route = choice and (choice.kind == "go" and choice or choice.route) or nil
             if route then
@@ -453,7 +487,9 @@ function Arena.run(sc)
                 tactic = "evade"
                 local a, why, _, eout = Brain.escapeStep(view)
                 explain(eout)
-                if a then
+                if not a and Sim.isFree(w) and vault(route.way, model:playerSpeed(canRunGait)) then
+                    lastRoute = nil
+                elseif a then
                     apply(a, why)
                     lastRoute = nil
                 elseif Sim.isFree(w) and (not lastRoute or lastRoute.x ~= routeGoal.x or lastRoute.y ~= routeGoal.y or lastRoute.speed ~= routeGoal.speed or not w.me.moving) then

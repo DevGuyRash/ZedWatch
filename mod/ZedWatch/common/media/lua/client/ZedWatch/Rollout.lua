@@ -19,7 +19,8 @@
 --   Without `fight` the survivor goes along the path and the play ends where the path does (after `act`, something done
 --   standing there: a climb, a window); a bar is a fence, a wall or a door put between it and what follows: once it is
 --   across (at path time t), those behind need `holds` seconds more (math.huge: they do not get across at all).
--- An outcome: { bites, at (s, the first bite), kills, cleared (s until nothing was left to kill), time (s played),
+-- An outcome: { bites, at (s, the first bite), kills, dealt (kills and the shares of kills its blows did), cleared (s
+--   until nothing was left to kill), time (s played),
 --   spent (endurance), endurance, slack (s until anything could touch the survivor where the play left it), caught (s
 --   until, going on as it went, a faster zombie has caught it up), close (tiles: how near anything that could bite
 --   came), left
@@ -168,7 +169,7 @@ function Rollout.play(c, opt)
     local biteLead, crawlLead = R.biteNear + R.biteLand, R.biteNear + R.crawlerReact
     local shoveIn = R.shoveAfter / R.delayRate + c.shoveHitAt + R.timing
     local gaitCost = Model.enduranceCost[opt.gait or "walk"] or 0
-    local out = { bites = 0, kills = 0, spent = 0, swings = 0 }
+    local out = { bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0 }
     local close = huge
     if path then path.x0, path.y0 = c.x, c.y end
 
@@ -364,6 +365,8 @@ function Rollout.play(c, opt)
                         if drop[i] >= 1 then drop[i], zw[i], zf[i], held[i] = 0, R.downFall + R.downLie + R.downGetUp, true, 0 end
                     else
                         local dmg = (kind == "floor" and c.floorBlow or c.perBlow) * Rules.enduranceDamage(e) * zt[i] * Rules.hitWeight(zk[i] + 1, R)
+                        -- (What it does of a kill: for telling apart fights that have not finished one yet.)
+                        out.dealt = out.dealt + math.min(dmg, max(zh[i], 0)) / c.zh[i]
                         zh[i], zk[i] = zh[i] - dmg, zk[i] + 1
                         if zh[i] <= 1e-9 then
                             dead[i] = true

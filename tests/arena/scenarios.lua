@@ -115,6 +115,60 @@ S[#S + 1] = { name = "standoff-and-fast", about = "A shambler standing off at 3 
     seed = 35, duration = 40, weapon = "axe", character = "average", kills = 2,
     zeds = { { x = 3, y = 0.5, kind = "shambler", pause = { at = 9, seconds = 1000, wake = 1.4 } }, { x = -9, y = -1, kind = "fast" } } }
 
+-- Ground and crowds: what the game's catalog lost or only just held, in the fast world.
+do
+    -- The end of a fenced yard seven squares wide, its tall fence on three sides and open to the north, eight fast
+    -- shamblers coming down it (the lab's yard-fast): the one way out is over the fence.
+    local rows = {}
+    rows[#rows + 1] = "...ggggggg..."
+    for _ = 1, 15 do rows[#rows + 1] = "...yyyyyyy..." end
+    rows[#rows + 1] = "...yyy@yyy..."
+    rows[#rows + 1] = "............."
+    local zeds = {}
+    for k = 1, 8 do zeds[k] = { x = (k % 4 - 1.5) * 1.2, y = -8 - math.floor((k - 1) / 4) * 3 - (k % 2), kind = "fast" } end
+    S[#S + 1] = { name = "yard-fast", about = "The end of a fenced yard, eight fast shamblers coming down it: out over its tall fence; bare hands",
+        seed = 51, duration = 40, weapon = "hands", character = "average", ground = { rows = rows, edges = { ["y."] = "wall" }, start = "y" }, zeds = zeds }
+end
+do
+    -- A road horde (the lab's road-open): six from up the road and six from down it every five seconds, two from the
+    -- sides, a fast one in every group and a sprinter in every third, for half a minute: fifty by the end.
+    local waves = {}
+    local seed = 4242
+    local function rnd() seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 end
+    for k = 0, 5 do
+        local wave = { t = 5 * k }
+        for j = 1, 3 do
+            wave[#wave + 1] = { x = (rnd() * 2 - 1) * 3, y = -16 - rnd() * 4, kind = j == 1 and "fast" or "shambler" }
+            wave[#wave + 1] = { x = (rnd() * 2 - 1) * 3, y = 16 + rnd() * 4, kind = (j == 1 and k % 3 == 2) and "sprinter" or "shambler" }
+        end
+        wave[#wave + 1] = { x = 15 + rnd() * 3, y = (rnd() * 2 - 1) * 6, kind = "shambler" }
+        wave[#wave + 1] = { x = -15 - rnd() * 3, y = (rnd() * 2 - 1) * 6, kind = k % 2 == 0 and "fast" or "shambler" }
+        waves[#waves + 1] = wave
+    end
+    S[#S + 1] = { name = "road-horde", about = "A horde building up from up the road, down it and both sides, fifty in half a minute; an axe",
+        seed = 52, duration = 60, weapon = "axe", character = "average", zeds = {}, waves = waves }
+end
+do
+    -- A crossroads between four houses (the lab's waves-town): two from every street every eight seconds, a fast one
+    -- among them, for a minute and a half; three to be killed.
+    local rows = {}
+    local block = "#######"
+    for j = 1, 21 do
+        if j <= 7 or j >= 15 then rows[j] = "..." .. block .. "......." .. block .. "..." else rows[j] = "..........................." end
+    end
+    rows[11] = "............." .. "@" .. "............."
+    local waves = {}
+    local streets = { { 0, -14 }, { 14, 0 }, { 0, 14 }, { -14, 0 } }
+    for k = 0, 8 do
+        local st = streets[k % 4 + 1]
+        waves[#waves + 1] = { t = 8 * k, { x = st[1] + (st[1] == 0 and 1 or 0), y = st[2] + (st[2] == 0 and 1 or 0), kind = k % 3 == 1 and "fast" or "shambler" },
+            { x = st[1] - (st[1] == 0 and 1.5 or 0), y = st[2] - (st[2] == 0 and 1.5 or 0), kind = "shambler" } }
+    end
+    S[#S + 1] = { name = "town-wave", about = "Normal luck: zombies from every street of a crossroads between four houses for a minute and a half, and a crowbar: kill three",
+        profile = "normal", jitter = 0.02, seed = 53, duration = 100, weapon = "crowbar", character = "average", kills = 3,
+        ground = { rows = rows }, zeds = { { x = 9, y = 1, kind = "shambler" } }, waves = waves }
+end
+
 -- Fair and kind luck, last.
 S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler and an axe", profile = "normal", jitter = 0.02,
     seed = 31, duration = 25, weapon = "axe", character = "average",

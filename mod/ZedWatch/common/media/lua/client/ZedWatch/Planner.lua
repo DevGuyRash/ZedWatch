@@ -314,32 +314,38 @@ function Planner.decide(ctx)
 
     -- Fights: standing, walking out to meet, and backing off along the leading ways. A fight is safe when the worst
     -- leaves the survivor unbitten in it, or leaves it a way out: one that is still safe taken only when the next
-    -- decision falls (close combat meanwhile plays every move under the worst itself: Brain).
+    -- decision falls, the survivor doing nothing until then (close combat meanwhile plays every move under the worst
+    -- itself: Brain). Fighting on until then and only then leaving was tried as the test: it lets the survivor stay in
+    -- a horde too long (the arena's road horde: bitten in seven rounds of ten against none).
     if level > Combat.NEVER and (not v.prof.unarmed or me.canStomp ~= false) then
-        local exit
-        for k = 1, math.min(Planner.REFINE, #gone) do
-            local o = gone[k]
-            if o.safe then
-                local play = { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast, delay = interval }
-                local out = Rollout.play(doom, play)
-                if out.bites == 0 and out.slack >= interval and out.caught > Rollout.HORIZON then exit = o; break end
-            end
+        local exits = {}
+        for _, o in ipairs(options) do
+            if o.kind == "go" and o.safe then exits[#exits + 1] = o end
         end
-        -- (With a way out open the worst need not be played: the fight is safe by it, and what it usually does ranks it.)
+        table.sort(exits, Planner.better)
+        local exit
+        for k = 1, math.min(Planner.REFINE, #exits) do
+            local o = exits[k]
+            local out = Rollout.play(doom, { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast, delay = interval })
+            breathe()
+            if out.bites == 0 and out.slack >= interval and out.caught > Rollout.HORIZON then exit = o; break end
+        end
         local function fight(name, play)
             play.fight = true
+            local rank = Model.GAIT_RANK.walk
             local o
-            breathe()
             if exit then
+                -- (With a way out open the whole fight need not be played under the worst: what it usually does ranks it.)
                 local usually = Rollout.play(normal, play)
-                o = add({ kind = "fight", name = name, rank = Model.GAIT_RANK.walk, play = play, doom = usually, normal = usually, safe = true, exit = exit,
+                o = add({ kind = "fight", name = name, rank = rank, play = play, doom = usually, normal = usually, safe = true, exit = exit,
                     kills = usually.kills, cleared = usually.cleared, spent = usually.spent, harm = usually.bites })
                 o.at, o.slack, o.close = huge, Rollout.HORIZON, 0
             else
                 local out = Rollout.play(doom, play)
-                o = add({ kind = "fight", name = name, rank = Model.GAIT_RANK.walk, play = play, doom = out, safe = out.bites == 0 })
+                o = add({ kind = "fight", name = name, rank = rank, play = play, doom = out, safe = out.bites == 0 })
                 usual(o)
             end
+            breathe()
             return o
         end
         pause()
@@ -382,6 +388,17 @@ function Planner.decide(ctx)
             if o.kind == "go" and o.safe and dist(o.c.x, o.c.y, cur.x, cur.y) <= Planner.SAME and (not kept or Planner.better(o, kept)) then kept = o end
         end
         if kept then best = kept end
+    end
+
+    -- So is a way of fighting: standing, meeting and backing off come out close to one another from plan to plan, and a
+    -- survivor that changes between them every time goes forward and back and strikes nothing. The one under way stands
+    -- while it is safe and removes as many as the best, as unbitten. (Keeping the fight itself under way against a play
+    -- that foretells no kill was tried, twice: it finishes the fights that otherwise end a kill short, and holds the
+    -- survivor in a horde that builds up until it is bitten. Whether to fight is judged anew at every plan.)
+    if cur and cur.kind == "fight" and best.kind == "fight" and best.safe and best.name ~= cur.name then
+        for _, o in ipairs(options) do
+            if o.kind == "fight" and o.name == cur.name and o.safe and o.kills >= best.kills and o.harm <= best.harm then best = o; break end
+        end
     end
 
     local choice = { safe = best.safe, doom = best.doom, normal = best.normal, trapped = not anySafe }

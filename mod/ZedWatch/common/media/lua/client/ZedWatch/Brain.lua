@@ -66,6 +66,16 @@ Brain.REFLEX_SHOVE = 0.6        -- armed, the reflex shoves rather than swings (
 Brain.REFLEX_CRAWLERS = true    -- the reflex strikes a crawler in reach of a floor blow too (judged in the arena)
 Brain.MEASURED_LUNGE = 0.3      -- a lunging zombie measured closing faster than this is timed by that speed
 
+-- What the search found of the weights and distances above (`zw-lab tune --write`: Tuned.lua, generated) is set over them.
+for path, value in pairs(require "ZedWatch/Tuned") do
+    local at, parts = Brain, {}
+    for part in path:gmatch("[^%.]+") do parts[#parts + 1] = part end
+    if parts[1] == "Brain" then
+        for k = 2, #parts - 1 do at = at and at[parts[k]] end
+        if type(at) == "table" and at[parts[#parts]] ~= nil then at[parts[#parts]] = value end
+    end
+end
+
 local dist = Sim.dist
 
 -- Is zombie z coming for us right now (Combat.coming)?
@@ -443,6 +453,12 @@ local function floorAction(w, planned)
     if Sim.floorBlow(w, n, nd) < n.health then return nil, "plan" end
     -- (The one it would be aimed at: the engine's order may put another first.)
     if not Sim.strikeLands(w, n, kind, true) or Sim.floorAim(w, w.t, kind) ~= n then return nil, "plan" end
+    -- A blow is aimed at the floor as it is pressed, and the engine answers up to latency and jitter later. With the look
+    -- still turning then (a turn carried on takes it farther off first) one at the rim of the cone is in it no longer,
+    -- and the blow is a standing one, which hits nothing on the floor: the look must have it with that much to spare
+    -- (the arena's crawler-stunlock, round 5: pressed 60 degrees off a cone of 61, bitten).
+    local spare = Sim.lookGap(w, n) + math.max(R.turnRate, R.turnIdleRate) * ((R.latency or 0) + (R.jitter or 0)) + (R.turnCarryAngle or 0)
+    if math.cos(math.min(math.pi, spare)) < Sim.cone(R, prof, kind == "stomp" and "stomp" or "swing", true) then return nil, "plan" end
     if not Brain.clearFor(w, n, prof.unarmed and "stomp" or "floor") then return nil, "plan" end
     return { kind = kind, target = n.i }
 end

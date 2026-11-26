@@ -1496,11 +1496,23 @@ function biteStep(w, z, t, t1)
 end
 
 -- Advance the world one step of DT seconds.
+-- The survivor climbs over what is in its way (a fence, a tall fence: the arena's ground), as the game's own climb
+-- does it: standing, able to do nothing else for `seconds`, and on the far side at (x, y) then.
+function Sim.vault(w, x, y, seconds)
+    standAt(w, w.t)
+    w.me.free = math.max(w.me.free, w.t + seconds)
+    w.vault = { x = x, y = y, at = w.t + seconds }
+end
+
 function Sim.step(w)
     local R, me, prof, out = w.R, w.me, w.prof, w.out
     local t = w.t
     local dt = Sim.DT
     local t1 = t + dt
+    if w.vault and t1 >= w.vault.at - 1e-9 then
+        me.x, me.y = w.vault.x, w.vault.y
+        w.vault = nil
+    end
     -- (Bumping, it takes up nothing until that is over.)
     if w.late and w.late.at < me.bumpUntil - 1e-9 then w.late.at = me.bumpUntil end
     if w.late and w.late.at < t1 then
@@ -1694,15 +1706,23 @@ function Sim.step(w)
                     if z.biteT0 then
                         -- biting: it stands still
                     else
+                        -- Where it goes: straight at the survivor, or, in a world with ground (`w.ground`: the arena's), the
+                        -- way round what stands between them; `barred` then, it neither lunges nor bites across it.
+                        local ux, uy, barred = 0, 0, false
+                        if d > 1e-6 then
+                            ux, uy = -dx / d, -dy / d
+                            if w.ground then ux, uy, barred = w.ground(z, mx, my, ux, uy) end
+                        end
                         local v = z.speed
-                        if not z.crawling and d <= lungeRange and v < z.lunge then v = z.lunge end
+                        if not z.crawling and d <= lungeRange and v < z.lunge and not barred then v = z.lunge end
                         -- It closes in at its pace, up to a body's width from us, or to bite: having had us in reach
                         -- as the step began, it goes on no longer than z.near.
                         z.loose = 0
                         local reach = z.crawling and crawlerReach or biteReach
-                        local bites = z.seen >= seenToBite
+                        local bites = z.seen >= seenToBite and not barred
                         local least = bitesFrom(R, z, v)
                         local len, room = v * dt, d - least
+                        if barred then room = len end
                         if bites and (z.d <= reach or d <= reach) then
                             -- (As a plan begins it is not known for how long it has: bites at once.)
                             local goes = (v > 1e-6 and d > least and (t > 0 or w.rng)) and math.max(0, math.min(z.near, (z.d - least) / v)) or 0
@@ -1716,8 +1736,8 @@ function Sim.step(w)
                             end
                         end
                         if d > 1e-6 and len > 0 then
-                            z.x = z.x - dx / d * len
-                            z.y = z.y - dy / d * len
+                            z.x = z.x + ux * len
+                            z.y = z.y + uy * len
                             dx, dy = z.x - mx, z.y - my
                             d = sqrt(dx * dx + dy * dy)
                         end

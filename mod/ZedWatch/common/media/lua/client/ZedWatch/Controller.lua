@@ -12,6 +12,7 @@ local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
 local Options = require "ZedWatch/Options"
 local Tactics = require "ZedWatch/Tactics"
+local Score = require "ZedWatch/Score"
 local Fight = require "ZedWatch/Fight"
 
 local Controller = {}
@@ -182,6 +183,17 @@ local function think(ctl, player, t)
     end
     local s = Threat.assess(snap, ctl.model, ctl.memory)
     ctl.snap, ctl.summary = snap, s
+    -- The tally of this session's encounters, the player's own and ZedWatch's (Score.lua): one line as each ends.
+    local biting = false
+    for _, z in ipairs(s.all) do
+        if z.biting and z.dist < Score.AT_HAND then biting = true; break end
+    end
+    local health, wounds = Sense.body(player)
+    ctl.score = ctl.score or Score.new()
+    if Score.note(ctl.score, t, { engaged = #s.engaged, auto = ctl.mode == "engaged", health = health, wounds = wounds, biting = biting,
+        kills = ctl.fight.kills or 0 }) then
+        log(ctl, "score", Score.line(ctl.score))
+    end
     -- Zombies the steering bends around (standing ones close by).
     local obstacles = {}
     for _, z in ipairs(s.all) do

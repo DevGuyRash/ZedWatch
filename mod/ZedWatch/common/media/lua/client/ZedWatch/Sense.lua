@@ -731,6 +731,13 @@ function Sense.struck(ctl, z, t)
 end
 
 -- Snapshot: player state plus every relevant zombie with velocity from the previous sample.
+-- The survivor's health and how many wounds it has (scratched, bitten and bleeding parts): what a hit shows in, in
+-- multiplayer too, where the damage events are not raised on the client.
+function Sense.body(player)
+    local body = player:getBodyDamage()
+    return body:getOverallBodyHealth(), body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
+end
+
 function Sense.snapshot(player, ctl)
     local t = now()
     local stats = player:getStats()

@@ -19,18 +19,21 @@
 -- kill they need, untouched).
 -- And when the decider itself changes: with the one planner (docs/direction.md) in place of the fight verdict, the
 -- positioning rules and the escape planner's weights, the record was measured again. As many zombies are killed as
--- before (422 of 920 against 423) with no threshold left; five rounds lack a kill they need, and in one arrangement of
--- a crawler at the feet (crawler-stunlock, round 5) close combat strikes at the very edge of its reach and is bitten:
--- open targets, to be put down to the model or the search and mended there.
+-- before (424 of 920 in the thirty scenarios of that record, against 423) with no threshold left. Open targets, to
+-- be put down to the model or the search and mended there: six rounds lack a kill they need (the plan is judged anew
+-- every time, and what it foretells of a fight's kills wavers); one round of the sprinter pair takes a bite; and the
+-- road horde, new with the arena's crowds, is bitten in four rounds of ten (the game's own road hordes were lost
+-- before it too).
 return {
     rounds = 10,
     survived = {
         ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
-        ["crawler-stunlock"] = 9, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
-        ["sprinter-pair"] = 10, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
+        ["crawler-stunlock"] = 10, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
+        ["sprinter-pair"] = 9, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
-        ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 8,
+        ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
         ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 7, ["normal-fast-pair"] = 10,
-        ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
+        ["normal-mixed"] = 8, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
+        ["yard-fast"] = 10, ["road-horde"] = 6, ["town-wave"] = 9,
     },
 }
