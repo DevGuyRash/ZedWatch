@@ -1519,6 +1519,91 @@ fn evidence(root: &Path, given: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
+/// What a Measured.lua text holds of each quantity: its readings' count, least, median and greatest.
+fn ranges(text: &str) -> BTreeMap<String, (u32, f64, f64, f64)> {
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.trim().split_once(" = { n = ") else { continue };
+        let value = |key: &str| -> Option<f64> {
+            let at = rest.find(&format!("{key} = "))? + key.len() + 3;
+            rest[at..].split([',', ' ', '}']).next()?.parse().ok()
+        };
+        let n = rest.split([',', ' ']).next().and_then(|v| v.parse::<u32>().ok());
+        if let (Some(n), Some(min), Some(median), Some(max)) = (n, value("min"), value("median"), value("max")) {
+            out.insert(name.to_string(), (n, min, median, max));
+        }
+    }
+    out
+}
+
+/// Conformance: does the model foretell a run it was not made from? Each run named (the newest under `.lab/`, or with
+/// `all` every one in turn) is held out: the model's ranges are measured from all the others, the run's own readings
+/// by themselves, and for every kind of quantity the run measured it is said whether its readings stayed inside what
+/// the model expected (between the best and the worst case its profiles would hold), and by how much not. Where a
+/// kind falls outside, the model is wrong about the game there: that is where fidelity work goes, and nowhere else.
+pub fn conform(given: &[PathBuf], all: bool) -> Result<()> {
+    let root = crate::package::repo_root();
+    let facts = std::fs::read_to_string(root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/GameFacts.lua")).context("read GameFacts.lua")?;
+    let weapons = std::fs::read_to_string(root.join("tests/arena/weapons.lua")).context("read weapons.lua")?;
+    let every = evidence(&root, &[])?;
+    let held: Vec<PathBuf> = if !given.is_empty() {
+        given.to_vec()
+    } else if all {
+        every.clone()
+    } else {
+        // (The newest by its log's date, not by its name.)
+        let newest = every.iter().max_by_key(|d| std::fs::metadata(d.join("client.log")).and_then(|m| m.modified()).ok());
+        newest.cloned().into_iter().collect()
+    };
+    if held.is_empty() {
+        bail!("no runs with a client log under .lab/");
+    }
+    let (mut inside_all, mut kinds_all) = (0, 0);
+    for run in &held {
+        let name = run.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let others: Vec<PathBuf> = every.iter().filter(|d| d.canonicalize().ok() != run.canonicalize().ok()).cloned().collect();
+        if others.is_empty() {
+            bail!("conformance needs another run to make the model from");
+        }
+        let model = ranges(&measured(&others, &facts, &weapons)?);
+        let own = ranges(&measured(std::slice::from_ref(run), &facts, &weapons)?);
+        if own.is_empty() {
+            println!("CONFORM {name}: nothing measured (no stretch at speed, or no combat)");
+            continue;
+        }
+        let (mut inside, mut kinds) = (0, 0);
+        println!("CONFORM {name}: held out of {} other runs", others.len());
+        println!("  {:<18} {:>5} {:>19} {:>19}  verdict", "kind", "n", "this run", "the model");
+        for (kind, (n, least, _, most)) in &own {
+            let Some((_, lo, _, hi)) = model.get(kind) else {
+                println!("  {kind:<18} {n:>5} {:>19} {:>19}  new: the model has no reading of it", format!("{least:.3}..{most:.3}"), "-");
+                continue;
+            };
+            kinds += 1;
+            // (A hundredth of the range's width, or a thousandth of a unit, is the readings' own grain.)
+            let grain = ((hi - lo) * 0.01).max(0.001);
+            let verdict = if *least < lo - grain && *most > hi + grain {
+                format!("OUTSIDE both ways: {:.3} under, {:.3} over", lo - least, most - hi)
+            } else if *least < lo - grain {
+                format!("OUTSIDE: {:.3} under the least", lo - least)
+            } else if *most > hi + grain {
+                format!("OUTSIDE: {:.3} over the greatest", most - hi)
+            } else {
+                inside += 1;
+                "inside".to_string()
+            };
+            println!("  {kind:<18} {n:>5} {:>19} {:>19}  {verdict}", format!("{least:.3}..{most:.3}"), format!("{lo:.3}..{hi:.3}"));
+        }
+        println!("CONFORM {name}: {inside} of {kinds} kinds inside what the model expected");
+        inside_all += inside;
+        kinds_all += kinds;
+    }
+    if held.len() > 1 {
+        println!("CONFORM all: {inside_all} of {kinds_all} kinds inside over {} runs", held.len());
+    }
+    Ok(())
+}
+
 pub fn run(given: &[PathBuf], check: bool) -> Result<()> {
     let root = crate::package::repo_root();
     let path = root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/Measured.lua");
@@ -1543,6 +1628,15 @@ pub fn run(given: &[PathBuf], check: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_measured_text_gives_each_kind_its_count_and_range() {
+        let text = "return {\n    hitReaction = { n = 12, aside = 1, min = 1.628, median = 1.826, max = 2.9 }, -- about\n    hitPush = { n = 3, aside = 0, min = -0.05, median = 0.02, max = 0.13 }, -- about\n    build = \"42\",\n}\n";
+        let r = ranges(text);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r["hitReaction"], (12, 1.628, 1.826, 2.9));
+        assert_eq!(r["hitPush"], (3, -0.05, 0.02, 0.13));
+    }
 
     #[test]
     fn reactions_that_end_in_recovery_are_measured_and_cut_ones_are_not() {

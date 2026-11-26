@@ -840,3 +840,22 @@ The lab's client could not get a graphics context on the machine's card while th
 
 No think step raised an error, and plans ran in slices as designed (coroutines work in the game's Lua). The whole catalog on the graphics card is still to be played on this code.
 
+### Ground, crowds and the rest of the measures
+
+The arena got ground (walls, tall and low fences, gates, trees) and crowds, and three of the game catalog's hard cases as scenarios; the lab got `conform`, `arena --fast`, `tune --fast --write` and `refresh`; the mod tallies each encounter for the player's own play and ZedWatch's (`Score`).
+
+The arena in the game's interpreter, on the final code:
+
+| | Rounds survived | Rounds with a bite | Zombies killed |
+|---|---|---|---|
+| The thirty scenarios of the record | 293 of 300 | 1 (one bite, `sprinter-pair` round 9) | 424 of 920 |
+| `yard-fast` (new) | 10 of 10 | 0 | none (bare hands: out over the fence) |
+| `town-wave` (new) | 9 of 10 | 0 | 56 of 190 |
+| `road-horde` (new) | 6 of 10 | 4 (41 bites) | 4 of 480 |
+
+The crawler at the feet that bit in round 5 of `crawler-stunlock` is mended where it was wrong: the frame reflex pressed a floor blow with the look 60 degrees off a cone of 61, the engine answered a moment later with the look carried farther, and the blow was a standing one. It now needs the look on the crawler with the engine's answering time to spare.
+
+Three ways of steadying a fight against the wavering of what a play foretells were measured and two of them dropped: fighting on until the next decision as the safety test (`road-horde` bitten in seven rounds of ten against none), keeping a fight under way while it is safe (five of ten), keeping it while it is safe and usually unbitten (two of ten, and ten of twenty on rounds the record never played). What stands is the least of them: only the way of fighting is kept from plan to plan. On twenty unseen rounds a scenario (LuaJIT), 617 of 660 are survived and 15 take a bite, eight of those in the road horde and five in the sprinter pair: the horde is the open problem, as it was in the game's catalog.
+
+`zw-lab conform` on three held-out game runs (m34, m33, r1): 47 of 79 kinds of measured quantity stayed inside what the model had from the other 54 runs. Each new run still widens some range (a turn 3.7 radians a second faster than any before, a recoil a third of a second shorter): the worst the game does is not yet fully seen, which is the case for planning with margins from measurement and not from typed constants.
+

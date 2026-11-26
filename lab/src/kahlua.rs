@@ -83,24 +83,39 @@ fn record_hunted(found: &[(String, u32)]) -> Result<()> {
     Ok(())
 }
 
-pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, first: u32, weapon: &str, hunt: u32) -> Result<()> {
-    let classpath = runner(game_dir)?;
+/// The arena under LuaJIT, where it is installed: the same Lua, some ten times as fast, for working turns. The game's
+/// interpreter stays the judge: the two order a sort's equals differently, and a few rounds turn on that.
+pub fn arena_fast(args: &[String]) -> Result<std::process::Output> {
     let root = package::repo_root();
     let modules = package::mod_source().join("common/media/lua/client");
-    let output = game::tool_java(game_dir)
-        .arg("-cp")
-        .arg(&classpath)
-        .arg("KahluaRunner")
-        .arg(&modules)
-        .arg(root.join("tests/arena"))
-        .arg("run.lua")
-        .arg(filter.unwrap_or(""))
-        .arg(trace)
-        .arg(rounds.to_string())
-        .arg(first.to_string())
-        .arg(weapon)
-        .arg(hunt.to_string())
-        .output()?;
+    let quoted: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+    let chunk = format!(
+        "package.path = {:?} .. package.path; clock = os.clock; ARGS = {{ {} }}; dofile({:?})",
+        format!("{}/?.lua;{}/?.lua;", modules.display(), root.join("tests/arena").display()),
+        quoted.join(", "),
+        root.join("tests/arena/run.lua").display().to_string(),
+    );
+    game::tool(Path::new("luajit")).arg("-e").arg(chunk).output().context("luajit is required for the fast arena")
+}
+
+pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, first: u32, weapon: &str, hunt: u32, fast: bool) -> Result<()> {
+    let args = [filter.unwrap_or("").to_string(), trace.to_string(), rounds.to_string(), first.to_string(), weapon.to_string(), hunt.to_string()];
+    let output = if fast {
+        arena_fast(&args)?
+    } else {
+        let classpath = runner(game_dir)?;
+        let root = package::repo_root();
+        let modules = package::mod_source().join("common/media/lua/client");
+        game::tool_java(game_dir)
+            .arg("-cp")
+            .arg(&classpath)
+            .arg("KahluaRunner")
+            .arg(&modules)
+            .arg(root.join("tests/arena"))
+            .arg("run.lua")
+            .args(&args)
+            .output()?
+    };
     let text = String::from_utf8_lossy(&output.stdout);
     let mut found = Vec::new();
     for line in text.lines().filter(|l| {
@@ -117,7 +132,7 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
     if hunt > 0 && output.status.success() {
         record_hunted(&found)?;
     }
-    if !output.status.success() || !text.contains("KAHLUA PASS run.lua") {
+    if !output.status.success() || !(fast || text.contains("KAHLUA PASS run.lua")) {
         let err = String::from_utf8_lossy(&output.stderr);
         let reason = err
             .lines()

@@ -63,12 +63,19 @@ Replaced by the planner's options and deleted: the fight verdict's queue test an
 
 ## Where it stands
 
-Built: the coarse world every option is played in (`Rollout`), the one planner over it (`Planner.decide`), and both the game (`Tactics`) and the arena driven by it. Fighting, walking out to meet, backing off, leaving along a way at a gait, ropes, ladders, windows and shut doors are options of the one planner. Deleted with it: the fight verdict and its shares, `Combat.position`, the verdict's hysteresis, the shelter limit, the climb's margins, the hunt's radii, the escape planner's typed weights, the gait's horizons. The arena prints the objective as numbers (bites, zombies removed of those that came). `zw-lab refresh` brings everything the mod knows of the game up to date and proves it again in one command.
+Built, in the order of the plan:
 
-Not built yet, in the order they are worth: the arena's ground and crowds (the planner's ways round walls and over fences are tested on a grid in the unit tests and in the game, not yet in whole arena fights); the conformance replay of lab traces through the model; the scoreboard's column for a player's own play; the remaining close-combat weights (`Brain.WEIGHTS`) from offline search.
+- **Decide.** The coarse world every option is played in (`Rollout`), the one planner over it (`Planner.decide`), and both the game (`Tactics`) and the arena driven by it. Fighting, walking out to meet, backing off, leaving along a way at a gait, ropes, ladders, windows and shut doors are options of the one planner. Deleted with it: the fight verdict and its shares, `Combat.position`, the verdict's hysteresis, the shelter limit, the climb's margins, the hunt's radii, the escape planner's typed weights, the gait's horizons.
+- **Measure.** The arena has ground (`tests/arena/Ground.lua`: walls, tall and low fences, gates, trees, drawn as text; zombies walk round what they cannot cross, the survivor climbs as the game does) and crowds, with the game catalog's hard cases as scenarios (the fenced yard, the road horde, the crossroads in town). It prints the objective as numbers, and runs under LuaJIT in a minute for working turns (`arena --fast`). `zw-lab conform` holds a run out, makes the model's ranges from all the others and says, kind by kind, whether the run stayed inside them. The mod tallies every encounter of a session, the player's own and ZedWatch's, by the same objective (`Score`: hits, kills, minutes), one line in the log as each ends: the column "better than any player" is checked against.
+- **Generate.** `zw-lab tune --fast --write` searches close combat's weights over arena rounds and writes what holds on rounds it never played into `Tuned.lua`, a generated file like the facts and the measurements.
+- `zw-lab refresh` brings everything the mod knows of the game up to date and proves it again in one command.
+
+Not built: floors in the arena (the rope upstairs is played only in the game); conformance of whole plays (what `conform` checks is the measured kinds, one by one, not yet a fight replayed move by move through the model).
 
 Known gaps in the model, to be mended there and nowhere else:
 
+- A horde that builds up from every side (the arena's `road-horde`, the game's road scenarios): the plan leaves too late in about half the rounds. What the play does not see is how the ways out close as more arrive than the 24 it plays.
+- What a play foretells of a fight's kills wavers from plan to plan, and fights that are won end a kill short of what the round asks.
 - How long a door holds against how many zombies is not read from the game. Behind shut doors the survivor counts as out of reach until one is inside.
 - Zombies cut off by a tall fence count as gone for the play; the way round is not looked for.
 - A zombie that has not noticed the survivor comes after the notice delay at the worst and stays as a rule. What it hears and sees is not modelled.

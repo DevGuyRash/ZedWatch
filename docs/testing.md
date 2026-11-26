@@ -38,6 +38,15 @@ cargo run -p zedwatch-lab --bin zw-lab -- tune --evidence .lab/tune-1
 # After a game update or with new traces: facts read anew, measured anew, then the unit tests and the arena
 cargo run -p zedwatch-lab --bin zw-lab -- refresh
 
+# Is the model right about a run it was not made from? (the newest under .lab/, or --all, or --evidence DIR)
+cargo run -p zedwatch-lab --bin zw-lab -- conform
+
+# The arena under LuaJIT: a minute instead of ten, for working turns (the game's interpreter stays the judge)
+cargo run -p zedwatch-lab --bin zw-lab -- arena --fast
+
+# Search close combat's weights and write what holds on unseen rounds into Tuned.lua (generated)
+cargo run -p zedwatch-lab --bin zw-lab -- tune --evidence .lab/tune-2 --fast --write
+
 # The doomsday arena: whole fights in the hermetic Sim world, no game needed beyond its interpreter
 cargo run -p zedwatch-lab --bin zw-lab -- arena
 cargo run -p zedwatch-lab --bin zw-lab -- arena fast-ring --round 3 --rounds 1 --explain

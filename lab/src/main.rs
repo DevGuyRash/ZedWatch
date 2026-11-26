@@ -65,6 +65,10 @@ enum Cmd {
         /// picks weapon types; --rounds sets rounds per check, default 2).
         #[arg(long)]
         weapons: bool,
+        /// Run under LuaJIT instead of the game's interpreter: some ten times as fast, for working turns (the game's
+        /// interpreter stays the judge).
+        #[arg(long)]
+        fast: bool,
         /// Hunt for losing arrangements: play this many rounds past the recorded ones for
         /// every doomsday scenario and keep each one lost in tests/arena/hunted.lua.
         #[arg(long, default_value_t = 0)]
@@ -80,6 +84,17 @@ enum Cmd {
         /// that code has been re-read and Rules brought up to date.
         #[arg(long)]
         accept_engine: bool,
+    },
+    /// Conformance: is the model right about a run it was not made from? Holds a run out (the newest under .lab/ by
+    /// default), measures the model's ranges from all the others and says, kind by kind, whether the run's own
+    /// readings stayed inside them.
+    Conform {
+        /// The runs to hold out (default: the newest under .lab/).
+        #[arg(long)]
+        evidence: Vec<PathBuf>,
+        /// Hold out every run in turn.
+        #[arg(long)]
+        all: bool,
     },
     /// After a game update, or with new traces: everything the mod knows of the game brought up to date and proved
     /// again, in one go. Reads the game's facts anew (as `facts`), measures anew from the lab's traces (as
@@ -124,6 +139,12 @@ enum Cmd {
         /// Continue an interrupted search in its evidence directory, reusing its saved scores.
         #[arg(long)]
         resume: bool,
+        /// Play the rounds under LuaJIT: some ten times as many in the same time.
+        #[arg(long)]
+        fast: bool,
+        /// Write what was found into Tuned.lua (generated), if it holds on the rounds the search never played.
+        #[arg(long)]
+        write: bool,
     },
     /// Start a disposable server + headless client session and keep it running.
     Session {
@@ -203,14 +224,15 @@ fn main() -> Result<()> {
             println!("built {}", root.display());
         }
         Cmd::Unit { filter } => kahlua::run(&game::game_dir(cli.game.as_deref())?, filter.as_deref())?,
-        Cmd::Arena { filter, trace, steps, explain, rounds, round, weapon, weapons, hunt } => {
+        Cmd::Arena { filter, trace, steps, explain, rounds, round, weapon, weapons, hunt, fast } => {
             let mode = if explain { "explain" } else if steps { "steps" } else if trace { "trace" } else { "" };
             let weapon = if weapons { "classes".to_string() } else { weapon.unwrap_or_default() };
             let rounds = if weapons && rounds == 10 { 2 } else { rounds.max(1) };
-            kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds, round, &weapon, hunt)?
+            kahlua::arena(&game::game_dir(cli.game.as_deref())?, filter.as_deref(), mode, rounds, round, &weapon, hunt, fast)?
         }
         Cmd::Facts { check, accept_engine } => facts::run(&game::game_dir(cli.game.as_deref())?, check, accept_engine)?,
         Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
+        Cmd::Conform { evidence, all } => calibrate::conform(&evidence, all)?,
         Cmd::Refresh => {
             let game = game::game_dir(cli.game.as_deref())?;
             println!("REFRESH 1/4 the game's facts");
@@ -220,13 +242,13 @@ fn main() -> Result<()> {
             println!("REFRESH 3/4 the unit tests");
             kahlua::run(&game, None)?;
             println!("REFRESH 4/4 the arena");
-            kahlua::arena(&game, None, "", 10, 0, "", 0)?;
+            kahlua::arena(&game, None, "", 10, 0, "", 0, false)?;
             println!("REFRESH done: review the diff of GameFacts.lua, Measured.lua and tests/arena/weapons.lua");
         }
-        Cmd::Tune { evidence, train_rounds, train_first, valid_rounds, valid_first, passes, workers, margin, resume } => tune::run(
+        Cmd::Tune { evidence, train_rounds, train_first, valid_rounds, valid_first, passes, workers, margin, resume, fast, write } => tune::run(
             &game::game_dir(cli.game.as_deref())?,
             &evidence,
-            &tune::Options { train_first, train_rounds, valid_first, valid_rounds, passes, workers, margin, resume },
+            &tune::Options { train_first, train_rounds, valid_first, valid_rounds, passes, workers, margin, resume, fast, write },
         )?,
         Cmd::Session { evidence } => {
             let mut session = session::Session::start(&game::game_dir(cli.game.as_deref())?, &evidence, &fixtures())?;
