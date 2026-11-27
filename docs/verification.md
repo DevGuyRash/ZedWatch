@@ -907,3 +907,27 @@ In the game, on the graphics card:
 
 No think step raised an error in any of them. The road horde, lost in the game since the fourth round of this work, is survived untouched in both runs that played it on the mended code. Still open: bare-handed kills are foretold unevenly (the lone shambler was killed in p4 and walked away from in p5), and the whole catalog of 58 is still to be played on this code.
 
+### The whole catalog (run p6) and its losses again (run p7)
+
+The catalog of 58 on the code of the thirteenth round, one round each: **45 passed**, every pass untouched, against 50 on the rules before the planner. No think step raised an error; a plan was made in six frames on average.
+
+What the planner does that the old rules did not: `road-open` is survived untouched (lost since the fourth round), both fast shamblers coming over a fence are killed where they were run from, all four kinds are killed, the wave in town gets its kills.
+
+What it lost, and what a second look showed. The twelve losses were played again, twice each, after two faults they had shown were mended (p7):
+
+| Scenario | p6 | p7, two rounds | Put down to |
+|---|---|---|---|
+| `field-shamblers`, `mix-all-field`, `horde-with-sprinters` | one hit each | untouched, both rounds each | a single round's luck, or the faults below |
+| `fight-shambler-trio` | no kill | all three killed, both rounds | the plan's wavering between fighting and leaving (open) |
+| `road-cornfield` | one hit | untouched, both rounds | the same |
+| `rope-up-escape` | one hit | untouched, both rounds | a rope's chance of a fall made it "unsafe" outright; it is now a cost among safe ways |
+| `ladder-escape` | untouched, the ladder not used | untouched; used in one round of two | it climbed up and then down again: the rule that keeps it in a refuge had been loosened, and is restored |
+| `road-forest` | died | one hit in one round, untouched in the other | open: the horde in the woods |
+| `waves-house` | died | died in one round, untouched with five kills in the other | open |
+| `rope-down-escape` | three hits, the rope not used | two hits in one round, untouched in the other, the rope never used | open: the model does not make the rope down worth taking |
+| `tie-rope-escape` | untouched, no rope tied | the same, both rounds | the scenario asks for the climb; the survivor stays where nothing reaches it |
+| `fight-unarmed-shambler` | untouched, no kill | the same, both rounds | open: bare-handed, a fight is foretold to kill nothing and is not begun |
+| `horde-all-four-xl` | could not be staged (130 of 250 zombies reached the client) | not played | the lab |
+
+So on what the game itself shows, the planner is not yet ahead of the rules it replaced: it wins some they lost and loses others, and the ones that repeat (the house under waves, the horde in the woods, the rope down, a bare-handed kill) are open.
+

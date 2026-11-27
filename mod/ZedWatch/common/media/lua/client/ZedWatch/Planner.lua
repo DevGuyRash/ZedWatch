@@ -156,6 +156,8 @@ function Planner.better(a, b)
         -- (A fight that removes nothing is standing still: with nothing gained by it, whatever leaves comes first. In
         -- the game a bare-handed survivor stood and was bitten by the sprinters it had been outrunning: run p3.)
         if (a.kind == "fight") ~= (b.kind == "fight") then return b.kind == "fight" end
+        -- (A fall is no bite, but it is a cost: of two safe ways the one that cannot end in one.)
+        if (a.fall or 0) ~= (b.fall or 0) then return (a.fall or 0) < (b.fall or 0) end
         if a.away ~= b.away then return a.away end
         if a.rank ~= b.rank then return a.rank < b.rank end
         if a.close ~= b.close then return a.close > b.close end
@@ -329,11 +331,12 @@ function Planner.decide(ctx)
         if way ~= false then
             x.way = way or nil
             local play, out, safe, at = leave(x, jog, x.act)
-            local falls = (x.fall or 0) > 0
-            -- (Standing at what it does there, nothing outpaces it: only what could reach it counts.)
-            safe = out.bites == 0 and not falls and out.slack >= interval
-            add({ kind = "extra", extra = x, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, fall = x.fall,
-                away = x.act and x.act.away or false, safe = safe, at = falls and 0 or out.at })
+            -- (Standing at what it does there, nothing outpaces it: only what could reach it counts. A rope that may drop
+            -- the survivor is safe as far as bites go; its chance to do so counts against it among safe ways.)
+            safe = out.bites == 0 and out.slack >= interval
+            local fall = 1 - (1 - (x.fall or 0)) * (1 - (play.path.risk or 0))
+            add({ kind = "extra", extra = x, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, fall = fall,
+                away = x.act and x.act.away or false, safe = safe, at = out.at })
         end
     end
 

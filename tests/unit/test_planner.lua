@@ -116,11 +116,16 @@ T.case("what ends out of reach beats a way that only keeps ahead", function()
     local c = decide(T.world(), zeds, { extras = { ladder } }, leaving)
     T.eq(c.kind, "extra", "kind")
     T.eq(c.extra, ladder, "the ladder")
-    -- A rope that may drop it is not safe: it walks away instead.
+    -- A rope that may drop it loses to a way that cannot: it walks away instead. With no way out (sprinters, and no
+    -- sprinting) the rope is taken: a fall is no bite.
     local rope = { name = "rope up", kind = "climb", x = -1.5, y = 0.5, z = 0, fall = 0.3, act = { seconds = 1, away = true } }
     zeds = { pursuer(1, 10.5, 0.5, Model.FAST), pursuer(2, 10.5, 2.5, Model.FAST), pursuer(3, 10.5, -1.5, Model.FAST) }
     c = decide(T.world(), zeds, { extras = { rope } }, leaving)
     T.eq(c.kind, "go", "kind")
+    zeds = { pursuer(1, 12.5, 0.5, Model.SPRINTER), pursuer(2, 12.5, 2.5, Model.SPRINTER) }
+    c = decide(T.world(), zeds, { extras = { rope }, sprint = false }, leaving)
+    T.eq(c.kind, "extra", "the rope, with no way out")
+    T.truthy(c.safe, "safe: unbitten")
 end)
 
 -- A walled yard nine squares by nine (`world:step`, Route) with a gate one square wide in the middle of its south side;

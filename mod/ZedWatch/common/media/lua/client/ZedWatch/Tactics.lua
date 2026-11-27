@@ -326,8 +326,13 @@ local function climbOffers(ctl, player, snap, s, t, out)
     local climber = Sense.climber(player)
     for _, opt in ipairs(Tactics.climbs(ctl, player, t)) do
         local key = opt.x .. "," .. opt.y .. "," .. opt.z
-        -- Never climb back down out of a refuge while nothing is up here with us.
-        local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and #s.engaged == 0
+        -- Never climb back down out of a refuge while nothing is up here with us: those below are still after the
+        -- survivor, but they cannot follow, and going down is going back to them (run p6: up the ladder and down again).
+        local here = 0
+        for _, z in ipairs(s.engaged) do
+            if not z.otherFloor then here = here + 1 end
+        end
+        local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and here == 0
         if (ctl.badClimbs[key] or -1) < t and not leavesRefuge then
             local up = not opt.down
             local seconds = Climb.seconds(climber, opt.floors or 1, up)
