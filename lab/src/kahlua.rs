@@ -143,7 +143,52 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
     Ok(())
 }
 
+/// Every global the mod's Lua files read must be one the game, Lua or the mod defines (tests/unit/globals.txt): a
+/// local function called above where it is defined, or a misspelt name, reads a global that is not there, and in
+/// the game that is an error no test in the interpreter alone shows. Read from LuaJIT's bytecode listing; skipped
+/// with a note where LuaJIT is not installed.
+fn globals() -> Result<()> {
+    let root = package::repo_root();
+    let allowed: std::collections::BTreeSet<String> = std::fs::read_to_string(root.join("tests/unit/globals.txt"))
+        .context("read tests/unit/globals.txt")?
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| l.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    let dir = package::mod_source().join("common/media/lua/client");
+    let mut files: Vec<std::path::PathBuf> = vec![dir.join("ZedWatch_Main.lua")];
+    files.extend(std::fs::read_dir(dir.join("ZedWatch"))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "lua")));
+    files.sort();
+    let mut bad = Vec::new();
+    for file in &files {
+        let Ok(output) = std::process::Command::new("luajit").arg("-bl").arg(file).output() else {
+            println!("SKIP globals (luajit is not installed)");
+            return Ok(());
+        };
+        if !output.status.success() {
+            bail!("{} does not compile: {}", file.display(), String::from_utf8_lossy(&output.stderr).trim());
+        }
+        for line in String::from_utf8_lossy(&output.stdout).lines().filter(|l| l.contains("GGET")) {
+            if let Some(name) = line.rsplit('"').nth(1) {
+                if !allowed.contains(name) {
+                    bad.push(format!("{} reads the global `{name}`", file.file_name().unwrap_or_default().to_string_lossy()));
+                }
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    if !bad.is_empty() {
+        bail!("globals no one defines (tests/unit/globals.txt lists those that are): {}", bad.join("; "));
+    }
+    println!("PASS globals ({} files)", files.len());
+    Ok(())
+}
+
 pub fn run(game_dir: &Path, filter: Option<&str>) -> Result<()> {
+    if filter.is_none() {
+        globals()?;
+    }
     let root = package::repo_root();
     let classpath = runner(game_dir)?;
     let modules = package::mod_source().join("common/media/lua/client");

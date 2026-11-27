@@ -53,6 +53,17 @@ local function avoidList(ctl, t)
     return keep
 end
 
+-- What became of what the game offered, for the log (debugging): a rope or a window that is never taken says here why.
+local function logOffers(ctl, options)
+    if not ctl.opts.debug then return end
+    for _, o in ipairs(options) do
+        if o.kind == "extra" then
+            log(string.format("offer: %s: %s, bitten at %s at the worst, slack %.1fs, falls %.2f", o.extra.name or "?", o.safe and "safe" or "not safe",
+                o.doom.at and string.format("%.1fs", o.doom.at) or "never", math.min(o.doom.slack, 99), o.fall or 0))
+        end
+    end
+end
+
 -- The plan (Planner.decide): the moment as close combat sees it (Fight.view), the ground, and what the game offers
 -- here (Tactics.offers), every option played forward. A whole plan in one frame is a hitch the player sees, so with a plan
 -- in hand the next is made in slices, one a frame (the planner pauses between its stages; Tactics.planStep takes it
@@ -82,6 +93,7 @@ function Tactics.choose(ctl, player, snap, s, t, now)
         local t0 = getTimestampMs()
         local choice, options = Planner.decide(ctx)
         choice.why = string.format("%s, %d options, %d ms", choice.why, #options, getTimestampMs() - t0)
+        logOffers(ctl, options)
         return choice
     end
     ctl.planning = { co = coroutine.create(function() return Planner.decide(ctx) end), ms = 0, most = 0, slices = 0, t0 = 0, budget = 0 }
@@ -110,6 +122,7 @@ function Tactics.planStep(ctl)
     if coroutine.status(p.co) ~= "dead" then return nil end
     ctl.planning = nil
     choice.why = string.format("%s, %d options, %d ms in %d slices (most %d)", choice.why, #options, p.ms, p.slices, p.most)
+    logOffers(ctl, options)
     return choice
 end
 

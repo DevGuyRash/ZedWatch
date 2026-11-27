@@ -1,0 +1,11 @@
+# The globals the mod's Lua may read: Lua's own, the game's, and the mod's one. `zw-lab unit` fails on a read of any
+# other: a local function used above where it is defined, or a misspelt name, is a global read of nothing, and in the
+# game that is an error in every think step that no test in the game's interpreter alone would show (the arena
+# does not load the files that call the game).
+require ipairs pairs math string table tostring tonumber type select print pcall error setmetatable getmetatable unpack next coroutine assert rawget rawset os
+BehaviorResult BodyPartType CharacterStat CharacterTrait CombatConfigKey Events getCell getCombatConfig getCore getGameSpeed getKeyName
+getPlayerScreenHeight getPlayerScreenLeft getPlayerScreenTop getPlayerScreenWidth getSandboxOptions getSpecificPlayer getTextManager getTimestampMs
+instanceItem instanceof ISAddSheetRope ISApplyBandage isClient ISClimbLadderAction ISClimbSheetRopeAction ISClimbThroughWindow ISEquipWeaponAction
+ISInventoryTransferAction ISLockDoor IsoDirections IsoFlagType IsoObjectType ISOpenCloseWindow IsoWindow IsoZombie ISRemoveBrokenGlass ISSitOnGround
+ISSmashWindow ISTimedActionQueue ISUIElement ISWalkToTimedAction ItemBodyLocation ItemTag Keyboard LosUtil MoodleType Perks PZAPI SafeHouse SandboxVars
+setGameSpeed UIFont Vector2 WeaponCategory WeaponType ZedWatch

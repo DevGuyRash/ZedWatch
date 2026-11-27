@@ -203,6 +203,9 @@ S[#S + 1] = { name = "normal-stragglers", about = "Normal luck: six of three kin
     seed = 45, duration = 110, weapon = "axe", character = "average", kills = 4,
     zeds = { { x = 7, y = 1, kind = "crawler" }, { x = -9, y = -3, kind = "shambler" }, { x = 3, y = 12, kind = "fast" }, { x = 9, y = -9, kind = "shambler" },
         { x = -13, y = 5, kind = "shambler" }, { x = -6, y = -13, kind = "shambler" } } }
+S[#S + 1] = { name = "normal-unarmed-shambler", about = "Normal luck: one shambler and bare hands (the lab's fight-unarmed-shambler): shove it down and stomp it dead", profile = "normal", jitter = 0.02,
+    seed = 46, duration = 60, weapon = "hands", character = "average", kills = 1,
+    zeds = { { x = 12, y = 1, kind = "shambler" } } }
 S[#S + 1] = { name = "happy-veteran-pair", about = "Good luck: a veteran with an axe and two shamblers", profile = "happy", jitter = 0,
     seed = 32, duration = 30, weapon = "axe", character = "veteran",
     zeds = { { x = 5, y = 1, kind = "shambler" }, { x = -6, y = 2, kind = "shambler" } } }

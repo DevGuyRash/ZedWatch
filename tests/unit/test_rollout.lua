@@ -132,3 +132,30 @@ T.case("two sprinters a moment apart cannot be struck and then left: the second 
     local out = Rollout.play(cast(zeds), { fight = true, leave = 3, path = path(0, -20, 4.6, 5), gait = "sprint", speed = 4.6 })
     T.eq(out.bites, 1, "bites")
 end)
+
+T.case("a fight's horizon runs from its first blow, not from now", function()
+    -- A shambler 28 tiles off at 0.7 tiles/s is in reach after 38 s: past the half minute a play runs, but the fight is
+    -- played all the same, and it is killed.
+    local out = Rollout.play(cast({ zed(1, 28, 0, 0.7) }), { fight = true })
+    T.eq(out.kills, 1, "kills")
+    T.truthy(out.cleared > 38, "after it has come: " .. tostring(out.cleared))
+    -- One that never comes within that wait is not waited for beyond it: 80 tiles off, 113 s away.
+    out = Rollout.play(cast({ zed(1, 80, 0, 0.7) }), { fight = true })
+    T.eq(out.kills, 0, "kills")
+    T.truthy(out.time <= Rollout.HORIZON + Rollout.APPROACH + 1, "ends: " .. out.time)
+end)
+
+
+T.case("bare hands: shoves put a lone shambler down and stomps at its head finish it, in the usual case", function()
+    -- Usual luck: a shove knocks it over 0.45 of the time, so the third does (the coarse world counts the chances up);
+    -- it lies for its fall, its lying and its getting up (some 6 s), and a stomp at the head does three times a body's.
+    -- Repeated blows count more from the fourth on. It dies, and the survivor stops stamping in time for it rising.
+    local N = Rules.normal
+    local hands = { unarmed = true, range = 1.1, minRange = 0, angle = 0.5, hits = 1, damage = 0, endurance = 0.006, stomp = Rules.stomp({ strength = 5 }, N) }
+    local c = Rollout.cast({ me = { x = 0, y = 0, fx = 1, fy = 0, endurance = 1, strength = 5 }, summary = { all = { zed(1, 4, 0, 0.62, { health = 1.95 }) } },
+        prof = hands, character = { strength = 5, fitness = 5 } }, N)
+    T.near(c.floorBlow, Rules.stomp({ strength = 5 }, N) * N.partDamage.head, 1e-9, "a stomp at the head")
+    local out = Rollout.play(c, { fight = true, meet = true })
+    T.eq(out.bites, 0, "bites")
+    T.eq(out.kills, 1, "kills")
+end)

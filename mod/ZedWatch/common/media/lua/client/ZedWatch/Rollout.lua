@@ -39,6 +39,7 @@ Rollout.DT = 0.25        -- s a step of the coarse world while anything is near 
 Rollout.FAR_DT = 0.5     -- ... and while nothing is
 Rollout.HORIZON = 30     -- s an option is played at most
 Rollout.ZEDS = 24        -- the zombies played: those that could be at the survivor soonest
+Rollout.APPROACH = 60    -- s at most that a fight's horizon waits for its first blow: it runs from when the fight begins
 
 local sqrt, acos, huge, max, min = math.sqrt, math.acos, math.huge, math.max, math.min
 
@@ -74,8 +75,11 @@ function Rollout.cast(v, R)
         floorReach = prof.unarmed and R.stompReach or Rules.floorReach(prof, R),
         cost = prof.endurance or 0,
         perBlow = prof.unarmed and 0 or (prof.damage or 0) * (v.learned or 1) * R.damage,
-        floorBlow = prof.unarmed and (prof.stomp or Rules.stomp(v.character, R))
-            or (prof.damage or 0) * (v.learned or 1) * R.damage * max(R.floorBonus, R.crits > 0 and prof.critMultiplier or 0),
+        -- A blow at the floor lands on the part of the body its line meets (Rules.floorPart): close combat aims it at
+        -- the head where it can (Brain's close-in "head"), which takes three times as much; at the worst on the body.
+        floorBlow = (prof.unarmed and (prof.stomp or Rules.stomp(v.character, R))
+            or (prof.damage or 0) * (v.learned or 1) * R.damage * max(R.floorBonus, R.crits > 0 and prof.critMultiplier or 0))
+            * (doom and R.partDamage.body or R.partDamage.head),
         -- How often a strike knocks its zombie over: a shove by the game's roll, a weapon's blow when it is critical
         -- (each by the share of that the profile lets come true: none at the worst).
         knock = prof.unarmed and Rules.shoveKnock(v.character or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance),
@@ -146,6 +150,7 @@ end
 function Rollout.play(c, opt)
     local R = c.R
     local H = opt.horizon or Rollout.HORIZON
+    local H0 = H
     local n = c.n
     local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
     local held, bite, dead, drop, lands, fair = {}, {}, {}, {}, {}, {}
@@ -214,7 +219,11 @@ function Rollout.play(c, opt)
                         if d < close then close = d end
                         if bite[i] and (not urgentAt or bite[i] < urgentAt) then urgent, urgentAt = i, bite[i] end
                         if d <= reach and (not nearD or d < nearD) then near, nearD = i, d end
-                    elseif d <= reach and (not lyingD or d < lyingD) and (c.canStomp or not zf[i]) then
+                    elseif d <= reach and (not lyingD or d < lyingD) and (c.canStomp or not zf[i])
+                        and away > late + max(zf[i] and c.floorHitAt or c.hitAt, (zf[i] and c.floorSwing or c.swing) + c.shoveHitAt + R.timing - biteLead) then
+                        -- (Struck as it reels or lies only where the blow lands before it is up, and the strike is over in time
+                        -- to answer its first bite with a shove: a stomp begun as it rises leaves the survivor stamping as it
+                        -- bites.)
                         lying, lyingD = i, d
                     end
                     local pace = max(zv[i], d <= lungeRange and zl[i] or 0)
@@ -226,6 +235,10 @@ function Rollout.play(c, opt)
             end
         end
         if fight and coming == 0 and not (meet and stayer) then out.cleared = t; break end
+        -- A fight's horizon runs from its first blow: with what comes still far off, a horizon counted from now ends
+        -- before the fight does, the fight seems to remove nothing, and the survivor walks away from one it would win
+        -- (in the game a lone shambler eleven tiles off was walked away from for a whole round: run p7).
+        if fight and out.swings == 0 and H < t + H0 then H = math.min(t + H0, H0 + Rollout.APPROACH) end
 
         local dt = (nearest < lungeRange + 2 or blowAt or urgent) and Rollout.DT or Rollout.FAR_DT
         if path and not fight and pt < pathEnd and pathEnd - pt < dt then dt = max(0.05, pathEnd - pt) end

@@ -328,7 +328,9 @@ function Planner.decide(ctx)
     for _, x in ipairs(ctx.extras or {}) do
         local way
         if ground then way = Route.to(ground, x) end
-        if way ~= false then
+        -- (Where the flood finds no way to it, it is still offered, straight: the game's path finder may know one the
+        -- flood's squares do not show, and a rope upstairs that is never offered is never taken: run p9.)
+        do
             x.way = way or nil
             local play, out, safe, at = leave(x, jog, x.act)
             -- (Standing at what it does there, nothing outpaces it: only what could reach it counts. A rope that may drop
