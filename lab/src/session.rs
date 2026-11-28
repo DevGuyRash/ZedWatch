@@ -83,6 +83,13 @@ fn install_mods(mods: &Path, package_mod: &Path, fixtures: &[PathBuf]) -> Result
 }
 
 /// The client's window: small, as it is drawn in software and the machine is its user's.
+/// The lab's client draws as little as the game lets it, so that it costs the machine (and the owner's own game
+/// beside it) the least: every option here only changes how the world looks, each at the cheap end of the range the
+/// game's own code gives it (zombie.core.Core's options; the labels of MainOptions.lua). Nothing that bears on what the
+/// game does is touched: the frame rate, the lighting's updates, physics, ragdolls and zombie updates stay the game's.
+const LOW_GRAPHICS: &str = "bloodDecals=0\nmaxTextureSize=1\nmaxVehicleTextureSize=1\n3DGroundItem=false\ncorpseShadows=false\n\
+    perfSkybox=2\nperfPuddles=3\nbPerfReflections=false\nfogQuality=1\npuddles=2\nwater=2\nuiRenderFPS=10\n\
+    doVideoEffects=false\ndoWindSpriteEffects=false\ndoDoorSpriteEffects=false\nsimpleWeaponTextures=true\nhighResPlacedItems=false\n";
 const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 
@@ -258,7 +265,8 @@ impl Session {
             client_cache.join("options.ini"),
             format!(
                 "version=8\nwidth={WIDTH}\nheight={HEIGHT}\nfullScreen=false\nborderless=false\ntutorialDone=true\n\
-                 doneNewSaveFolder=true\nshowFirstTimeSneakTutorial=false\nshowFirstTimeSearchTutorial=false\nshowSurvivalGuide=false\n{}",
+                 doneNewSaveFolder=true\nshowFirstTimeSneakTutorial=false\nshowFirstTimeSearchTutorial=false\nshowSurvivalGuide=false\n{}{}",
+                LOW_GRAPHICS,
                 accepted_terms()?
             ),
         )?;
