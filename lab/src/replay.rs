@@ -9,6 +9,7 @@
 //! in waves) makes the arena's windows easier than the game's in the wave scenarios.
 
 use crate::kahlua;
+use crate::package;
 use anyhow::{Context, Result, bail};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -187,7 +188,19 @@ pub fn run(dir: &Path, rounds: u32) -> Result<()> {
         }
     }
     // Side by side.
-    let mut report = format!("# Replays of {}\n\nEach snapshot played {rounds} rounds under the usual case, {WINDOW} s each, against the same {WINDOW} s in the game.\n\n| Snapshot | Scenario | Zombies | Game: hits, kills | Arena: rounds bitten, kills a round |\n|---|---|---|---|---|\n", dir.display());
+    // Whether the arena plays the decisions the game made: where the run was played on other code, what the two do
+    // differently may be the decisions that changed since, not the model's fidelity.
+    let played: Option<String> = std::fs::read_to_string(dir.join("session.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(str::to_string));
+    let now = package::code_print()?;
+    let same = match &played {
+        Some(c) if *c == now => format!("The run was played on the code this replay plays (mod code {now}): where the two part, the model is to be looked at."),
+        Some(c) => format!("**The run was played on other code** (mod code {c}, this replay's {now}): where the two part, the decisions that changed since may be the cause, not the model's fidelity."),
+        None => format!("**The run did not record what code it was played on** (this replay's: mod code {now}): where the two part, the decisions that changed since may be the cause, not the model's fidelity."),
+    };
+    let mut report = format!("# Replays of {}\n\n{same}\n\nEach snapshot played {rounds} rounds under the usual case, {WINDOW} s each, against the same {WINDOW} s in the game.\n\n| Snapshot | Scenario | Zombies | Game: hits, kills | Arena: rounds bitten, kills a round |\n|---|---|---|---|---|\n", dir.display());
     let (mut agree, mut kinder, mut harsher, mut judged) = (0, 0, 0, 0);
     let (mut gk, mut ak) = (0.0, 0.0);
     for (n, s) in snaps.iter().enumerate() {

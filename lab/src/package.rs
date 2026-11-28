@@ -36,6 +36,24 @@ pub fn files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// A fingerprint of the mod's code as it is now (FNV-1a over every file's path within the mod and its bytes, in order):
+/// what a run records it was played on, so that a replay of it can say whether it plays the same decisions.
+pub fn code_print() -> Result<String> {
+    let root = mod_source();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for path in files(&root)? {
+        eat(path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().as_bytes());
+        eat(&std::fs::read(&path).with_context(|| format!("read {}", path.display()))?);
+    }
+    Ok(format!("{h:016x}"))
+}
+
 /// Reject anything a client-only Lua mod should not ship, then syntax-check its Lua.
 fn validate(source: &Path, files: &[PathBuf]) -> Result<()> {
     let mut lua = Vec::new();
@@ -95,4 +113,17 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         std::fs::copy(&path, &target).with_context(|| format!("copy {}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_code_print_is_one_fingerprint_of_the_mod_as_it_is() {
+        let (a, b) = (code_print().unwrap(), code_print().unwrap());
+        assert_eq!(a, b, "the same code prints the same");
+        assert_eq!(a.len(), 16);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
 }

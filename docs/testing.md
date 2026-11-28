@@ -78,7 +78,7 @@ A scenario run writes `report.md` and `report.json` into the evidence directory 
 
 While ZedWatch has control, the lab's client writes a snapshot of the moment (`ZWLAB SNAP`): when it takes control and every ten seconds after, the survivor's place, look, character, weapon and endurance, every zombie on its floor within twelve tiles (where, its walk, its health, whether it is after the survivor), and the ground about it as the planner reads it (each square open, a tree's or not to be walked on, and what lies between it and its neighbours east and south: a wall, a tall fence, or a step that takes time). `zw-lab replay` makes each snapshot an arena scenario on that ground (`tests/arena/Ground.lua` draws it), plays it six rounds under the usual case for twenty seconds, and writes `replays.md` beside the run: for each snapshot, the hits and kills the game had over those twenty seconds against the rounds bitten and the kills in the arena. Where the game took a hit the arena did not foresee, the model is kinder than the game, and that is where it is to be mended.
 
-What a snapshot leaves out: zombies on other floors, doors open or shut beyond what the ground's steps show, zombies down or reeling at that moment (they are played as standing), and those that arrive later in waves.
+A run records the mod's code it was played on (`session.json`: `code`), and `replays.md` says at its head whether the replay plays that same code: on other code, what the arena does differently may be the decisions changed since, not the model. What a snapshot leaves out: zombies on other floors, doors open or shut beyond what the ground's steps show, zombies down or reeling at that moment (they are played as standing), and those that arrive later in waves.
 
 ## The arena
 

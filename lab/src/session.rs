@@ -32,6 +32,9 @@ struct State {
     display: String,
     port: u16,
     evidence: PathBuf,
+    /// The mod's code the session plays (package::code_print): a replay says whether it plays the same.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 pub struct Session {
@@ -298,6 +301,7 @@ impl Session {
             display: display_name,
             port,
             evidence: dir.clone(),
+            code: package::code_print().ok(),
         };
         session.client = Some(client);
         std::fs::write(dir.join("session.json"), serde_json::to_string_pretty(&state)? + "\n")?;
