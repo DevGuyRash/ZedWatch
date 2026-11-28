@@ -992,6 +992,27 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
         let wall = seconds(&node("climbwall/start.xml")?, &index)? + over("climbwall/success.xml")?;
         let struggle = wall + seconds(&node("climbwall/struggle.xml")?, &index)?;
         writeln!(out, "    vaults = {{ walk = {}, run = {}, wall = {}, struggle = {} }},", num(walk), num(run), num(wall), num(struggle))?;
+        // How often a zombie at a door thumps it: each kind of thump (ThumpState picks one as it starts), its clip's
+        // length at its speed and how many times in it its ThumpFrame event lands a blow on the door (IsoDoor.Thump).
+        let mut thumps = Vec::new();
+        let dir = sets.join("zombie/thump");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .with_context(|| format!("read {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "xml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let clip = load_node(&path)?;
+            let hits = clip.by_id.values().filter(|e| e.event && e.name.as_deref() == Some("ThumpFrame")).count();
+            if hits > 0 {
+                thumps.push(format!("{} = {{ seconds = {}, hits = {} }}", clip.name, num(seconds(&clip, &index)?), hits));
+            }
+        }
+        if thumps.is_empty() {
+            bail!("no thump in {} lands a blow (ThumpFrame)", dir.display());
+        }
+        writeln!(out, "    thumps = {{ {} }},", thumps.join(", "))?;
         // ... and how much slower it walks and jogs among trees than on open ground: its in-trees clips' pace (their
         // speed the engine's WalkSpeedTrees, 1 for most, and a jog's 1.1 of it) over its plain ones'.
         let free = |file: &str| -> Result<f64> {

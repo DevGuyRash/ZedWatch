@@ -125,6 +125,17 @@ local stepCheck = Facts.formulas["ZombieOnGroundState.DoCollisionBoneCheck"]
 local reanimate = Facts.formulas["ZombieOnGroundState.startReanimateTimer"]
 local THIRTY = 30 -- the thirty-FPS clock's ticks a second (getThirtyFPSMultiplier)
 
+-- A door under zombies' thumps (ThumpState, IsoDoor.Thump): a zombie at it thumps with one of the game's thumps, picked
+-- at an even chance as it starts (GameFacts.thumps: its clip and how many blows it lands in it); a blow takes the
+-- zombie's strength off the door's health, but only with two or more zombies within 1.5 tiles of the thumper, itself
+-- among them, and under superhuman strength twice their number more. A zombie's strength is its lore's (DoZombieStats:
+-- superhuman 5, normal 3, weak 1, random 1 to 4). Smart zombies (lore cognition 1) open a door that is not locked.
+local thumpRates = {}
+for _, k in pairs(Facts.thumps) do thumpRates[#thumpRates + 1] = k.hits / k.seconds end
+table.sort(thumpRates)
+local thumpMean = 0
+for _, r in ipairs(thumpRates) do thumpMean = thumpMean + r / #thumpRates end
+
 -- A zombie's health as it is made, by the sandbox's toughness (IsoZombie.resetForReuse): tough,
 -- normal, fragile, or random, each the least and most.
 local newborn = Facts.formulas["IsoZombie.resetForReuse"]
@@ -265,6 +276,10 @@ Rules.engine = {
     -- how far ahead the step reaches and in how many points, and the least and most a reanimate timer starts at (s).
     pinReach = { standOn[4], standOn[1], standOn[2], standOn[3] }, pinAhead = stepCheck[1], pinSamples = stepCheck[2],
     lieLeast = reanimate[2] / THIRTY, lieMost = (reanimate[2] + reanimate[1] - 1) / THIRTY, thirty = THIRTY,
+    -- A door's thumps (above): the blows a second of one zombie's thumps, the least, the mean and the most; how many
+    -- zombies must be by the thumper for a blow to count; each lore's strength (by the sandbox's number, 1 to 4).
+    thumpLeast = thumpRates[1], thumpMean = thumpMean, thumpMost = thumpRates[#thumpRates], thumpersLeast = 2,
+    zombieStrength = { 5, 3, 1, { 1, 4 } }, superhuman = 1, smartCognition = 1,
     scratchShare = defense[1], -- of a zombie's clothes' scratch defence that counts against a blow
     -- A blow's damage (Rules.damage): the weapon's damage roll times the base multiplier, plus
     -- the increment per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier,
@@ -507,6 +522,8 @@ for name, p in pairs(Rules.profiles) do
     -- quarter of the least and most together.
     local e = Rules.engine
     p.offRise = name == "doom" and 0 or name == "happy" and e.lieMost or (e.lieLeast + e.lieMost) / 4
+    -- How fast zombies thump a door: at the worst all with the quickest thump, at the best the slowest, as a rule the mean.
+    p.thumpRate = name == "doom" and e.thumpMost or name == "happy" and e.thumpLeast or e.thumpMean
     p.fallStands = onFloor.fall[1] + (onFloor.fall[2] - onFloor.fall[1]) * worst
     p.riseStands = math.max(0, p.downGetUp - (onFloor.rise[2] + (onFloor.rise[1] - onFloor.rise[2]) * worst))
     p.lungeSpeed = Facts.speeds.lunge.default * p.lungeShare
@@ -538,6 +555,23 @@ function Rules.downLeft(state, held, R, lie)
     elseif state:find("HitReaction", 1, true) then left = math.min(R.climbStruck, R.downFall) - held + R.downLie + R.downGetUp
     else left = R.downFall - held + R.downLie + R.downGetUp end
     return math.max(0.1, left)
+end
+
+-- How long (s) a shut door holds, with `health` left (the door's and its barricades': Sense.doorHealth), against `k`
+-- zombies thumping it together, under the sandbox's lore (`lore`: Sense.lore, its strength and cognition) and profile
+-- R: for good with fewer than two of them; not at all against smart zombies unless it is locked; else its health over
+-- their blows a second. A random lore's strength is its most at the worst, its least at the best.
+function Rules.doorHolds(health, k, lore, R, locked)
+    R, lore = R or Rules.doom, lore or {}
+    local e = Rules.engine
+    if lore.cognition == e.smartCognition and not locked then return 0 end
+    if k < e.thumpersLeast then return math.huge end
+    local strength = e.zombieStrength[lore.strength or 2] or e.zombieStrength[2]
+    if type(strength) == "table" then
+        strength = R.name == "doom" and strength[2] or R.name == "happy" and strength[1] or (strength[1] + strength[2]) / 2
+    end
+    local blow = strength + (lore.strength == e.superhuman and 2 * k or 0)
+    return math.max(0, health) / (k * R.thumpRate * blow)
 end
 
 -- A zombie's climb over a fence or in through a window (GameFacts.climbs, checked against the traces).

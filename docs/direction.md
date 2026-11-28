@@ -76,9 +76,9 @@ Known gaps in the model, to be mended there and nowhere else:
 
 - In the game's whole catalog the planner has passed 45 and 49 of 58 where the rules before it passed 50 ([verification](verification.md)); one round of a scenario says little, and what repeated has been mended. Fights backed off from too long, until a round is over, still end a kill short now and then (`fight-fence-fast`, `normal-trio`).
 - Two sprinters at once are not fought: with one in play the survivor leaves while it can, and where it cannot it is bitten (one arena round of the road horde in ten). What the coarse play makes of blows struck against them is not trusted, and making it trustworthy is the way to fights it now declines.
-- A tall fence the pursuers cannot climb counts as cutting them off for good; the sandbox's easy-climbing option is not read (with it no climb fails).
+- A tall fence the pursuers cannot climb counts as cutting them off for good.
 - What a play foretells of a fight's kills wavers from plan to plan, and fights that are won end a kill short of what the round asks.
-- How long a door holds against how many zombies is not read from the game. Behind shut doors the survivor counts as out of reach until one is inside.
+- How long a building's windows hold is not in the model (a door's is: `Rules.doorHolds`), and the pursuers are all taken to gather at the weakest door at once.
 - Zombies cut off by a tall fence count as gone for the play; the way round is not looked for.
 - A zombie that has not noticed the survivor comes after the notice delay at the worst and stays as a rule. What it hears and sees is not modelled.
 - The coarse world takes a one-on-one exchange as won (close combat plays it move by move under the worst, and the arena's worst world has not shown it lost but in one arrangement of a crawler at the feet, recorded as an open target).

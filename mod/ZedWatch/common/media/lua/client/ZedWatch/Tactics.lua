@@ -87,7 +87,7 @@ function Tactics.choose(ctl, player, snap, s, t, now)
     local sliced = not now and ctl.plan ~= nil and coroutine ~= nil
     -- What crossing fences may cost this survivor as it is now: a tall fence's climb fails and struggles by its strength,
     -- fitness and moodles, a vault at a jog or a sprint trips by its endurance and load (the engine's own rolls).
-    local wallFail, wallStruggle = Climb.wall(Sense.climber(player))
+    local wallFail, wallStruggle = Climb.wall(Sense.climber(player), Sense.lore().easyClimbing)
     local ctx = {
         risks = { wallFail = wallFail, wallStruggle = wallStruggle,
             vault = { walk = 0, run = Gait.vaultRisk(snap.me, "run") / 100, sprint = Gait.vaultRisk(snap.me, "sprint") / 100 } },
@@ -622,20 +622,39 @@ local function doorWork(ctl, player, snap, s, t)
     return work
 end
 
+-- How long the building's doors hold, all shut, against the zombies after the survivor (Rules.doorHolds, under the
+-- worst): the least of them, as it is the first to give. All of the pursuers are taken to gather at it. (Windows are
+-- not in it: a window is broken and climbed through as the game does it, and is no option here.)
+local function doorsHold(ctl, player, snap, s, t)
+    local lore, k = Sense.lore(), 0
+    for _, z in ipairs(s.all) do
+        if z.engaged or z.hunting or z.targetsMe then k = k + 1 end
+    end
+    local least = math.huge
+    for _, e in ipairs(Tactics.entries(ctl, player, t)) do
+        if e.kind == "door" and e.building == snap.me.building then
+            local door = e.obj
+            local locked = door:isLocked() or door:isLockedByKey()
+            least = math.min(least, Rules.doorHolds(Sense.doorHealth(door), k, lore, Rules.doom, locked))
+        end
+    end
+    return least
+end
+
 -- Our own building, nobody in it yet, as an option for the planner: the door that pursuers reach first is gone to
--- and shut (with every door shut, staying is the option), and behind shut doors the survivor is out of their reach.
--- How long a door holds against how many is not in the model yet (docs/direction.md): once one is in, this is no
--- option any more.
+-- and shut (with every door shut, staying is the option), and behind shut doors the survivor is out of their reach for
+-- as long as the doors hold (doorsHold); once one is in, this is no option any more.
 local function shelterOffers(ctl, player, snap, s, t, out)
     local me = snap.me
     if not me.building or breached(s) then return end
     local work = doorWork(ctl, player, snap, s, t)
     local door = work[1]
+    local holds = doorsHold(ctl, player, snap, s, t)
     if not door then
-        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z, act = { seconds = 0, away = true } }
+        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z, act = { seconds = 0, away = true, holds = holds } }
     else
         out[#out + 1] = { name = "shut the door", kind = "shelter", x = door.entry.x, y = door.entry.y, z = me.z,
-            act = { seconds = Tactics.STEP_GAP, away = #work == 1 } }
+            act = { seconds = Tactics.STEP_GAP, away = #work == 1, holds = holds } }
     end
 end
 

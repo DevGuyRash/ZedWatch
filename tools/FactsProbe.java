@@ -115,9 +115,13 @@ public final class FactsProbe {
     // class), what depends on it.
     private static final String[][] FINGERPRINTS = {
         { "zombie.characters.IsoZombie", "getShouldAttack", "bite reach 0.72, a crawler's 1.3 (Rules.engine)" },
-        { "zombie.ai.states.ClimbOverWallState", "setParams", "a tall fence's climb: it fails one time in the fail chance and struggles one in half of it (Climb.wall)" },
+        { "zombie.ai.states.ClimbOverWallState", "setParams", "a tall fence's climb: it fails one time in the fail chance and struggles one in half of it, and never under the sandbox's easy climbing (Climb.wall)" },
         { "zombie.characters.IsoZombie", "getZombieLungeSpeed", "lunge speed (profiles' lungeSpeed)" },
         { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
+        { "zombie.ai.states.ThumpState", "*", "a thump lands a blow on the door at its clip's ThumpFrame event, one kind of thump picked as it starts (GameFacts.thumps, Rules.doorHolds)" },
+        { "zombie.iso.objects.IsoDoor", "Thump", "a blow does the zombie's strength off the door's health only with two or more zombies within 1.5 tiles of the thumper, and twice their number more under superhuman strength; a smart zombie opens a door that is not locked (Rules.doorHolds)" },
+        { "zombie.characters.IsoZombie", "DoZombieStats", "a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength)" },
+        { "zombie.iso.IsoMovingObject", "getSurroundingThumpers", "the zombies within 1.5 tiles of the thumper, itself among them (Rules.doorHolds)" },
         { "zombie.ai.states.ZombieOnGroundState", "*", "a downed zombie lies until its reanimate timer runs out, and one stood on has it started again whenever it is all but out (Rules.pin, Sim, Sense.lieLeft)" },
         { "zombie.characters.IsoGameCharacter", "isBeingSteppedOn", "anyone on their feet in the nine squares about it whose step meets its spine, a calf or its head (Rules.pin, Sense)" },
         { "zombie.ai.states.AttackState", "*", "the bite's outcome and landing, the swing's and the shove's guards, the reach a bite lands within (Rules.engine, GameFacts.bites, GameFacts.formulas)" },

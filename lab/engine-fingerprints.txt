@@ -4,9 +4,13 @@
 # numbers. When a game update changes one, `zw-lab facts` stops and names it: re-read that
 # code, update what the note names, then accept with `zw-lab facts --accept-engine`.
 IsoZombie.getShouldAttack a5887294dcb3  bite reach 0.72, a crawler's 1.3 (Rules.engine)
-ClimbOverWallState.setParams 38f48185b200  a tall fence's climb: it fails one time in the fail chance and struggles one in half of it (Climb.wall)
+ClimbOverWallState.setParams 38f48185b200  a tall fence's climb: it fails one time in the fail chance and struggles one in half of it, and never under the sandbox's easy climbing (Climb.wall)
 IsoZombie.getZombieLungeSpeed f49ac036e2ce  lunge speed (profiles' lungeSpeed)
 LungeState.* d2e16905b0b5  lunge range 3.5 and speed (Rules.engine, profiles)
+ThumpState.* 2f74de5696cb  a thump lands a blow on the door at its clip's ThumpFrame event, one kind of thump picked as it starts (GameFacts.thumps, Rules.doorHolds)
+IsoDoor.Thump 6018bde9b2ce  a blow does the zombie's strength off the door's health only with two or more zombies within 1.5 tiles of the thumper, and twice their number more under superhuman strength; a smart zombie opens a door that is not locked (Rules.doorHolds)
+IsoZombie.DoZombieStats bb9fa83b06cd  a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength)
+IsoMovingObject.getSurroundingThumpers d253bea27fae  the zombies within 1.5 tiles of the thumper, itself among them (Rules.doorHolds)
 ZombieOnGroundState.* 82a3ba4c8f07  a downed zombie lies until its reanimate timer runs out, and one stood on has it started again whenever it is all but out (Rules.pin, Sim, Sense.lieLeft)
 IsoGameCharacter.isBeingSteppedOn 51e2682633b0  anyone on their feet in the nine squares about it whose step meets its spine, a calf or its head (Rules.pin, Sense)
 AttackState.* 6785e223fac4  the bite's outcome and landing, the swing's and the shove's guards, the reach a bite lands within (Rules.engine, GameFacts.bites, GameFacts.formulas)

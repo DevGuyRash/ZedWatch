@@ -341,7 +341,7 @@ function Planner.decide(ctx)
             safe = out.bites == 0 and out.slack >= interval
             local fall = 1 - (1 - (x.fall or 0)) * (1 - (play.path.risk or 0))
             add({ kind = "extra", extra = x, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, fall = fall,
-                away = x.act and x.act.away or false, safe = safe, at = out.at })
+                away = out.away or false, safe = safe, at = out.at })
         end
     end
 

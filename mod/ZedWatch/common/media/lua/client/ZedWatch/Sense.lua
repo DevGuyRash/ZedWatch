@@ -651,7 +651,21 @@ end
 function Sense.lore()
     local lore = SandboxVars and SandboxVars.ZombieLore or {}
     return { toughness = tonumber(lore.Toughness) or Rules.TOUGHNESS_NORMAL, armour = tonumber(lore.ZombiesArmorFactor) or 1,
-        armourMost = tonumber(lore.ZombiesMaxDefense) or 100, multiHit = SandboxVars ~= nil and SandboxVars.MultiHitZombies == true }
+        armourMost = tonumber(lore.ZombiesMaxDefense) or 100, multiHit = SandboxVars ~= nil and SandboxVars.MultiHitZombies == true,
+        -- (With it, no climb over a tall fence fails or is a struggle: Climb.wall.)
+        easyClimbing = SandboxVars ~= nil and SandboxVars.EasyClimbing == true,
+        -- (A zombie's strength and its cognition, by the sandbox's numbers: Rules.doorHolds.)
+        strength = tonumber(lore.Strength), cognition = tonumber(lore.Cognition) }
+end
+
+-- What a shut door has left to take before it gives: its own health and, ahead of it, its barricades' on either side
+-- (the thumps go to a barricade first: IsoDoor.getThumpableFor).
+function Sense.doorHealth(door)
+    local health = math.max(0, door:getHealth())
+    for _, b in ipairs({ door:getBarricadeOnSameSquare(), door:getBarricadeOnOppositeSquare() }) do
+        if b then health = health + math.max(0, b:getHealth()) end
+    end
+    return health
 end
 
 -- The share of a blow that zombie z's clothes let through to its body (the parts a standing blow

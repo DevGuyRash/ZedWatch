@@ -524,8 +524,11 @@ function Rollout.play(c, opt)
     end
     out.time, out.endurance, out.left, out.x, out.y, out.caught, out.close = t, e, left, x, y, caught, close
     if act and out.bites == 0 then
-        out.away = act.away or false
-        if act.away then slack = huge end
+        -- Out of every zombie's reach for as long as what it is behind holds (`holds`: a door's, from now), for the
+        -- whole play when that is beyond its horizon.
+        local holds = act.holds or huge
+        out.away = (act.away and holds - t >= H0) or false
+        if act.away then slack = max(0, holds - t) end
         if act.landing then slack = act.landing - t end
     end
     out.slack = slack

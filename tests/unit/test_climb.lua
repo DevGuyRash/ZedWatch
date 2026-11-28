@@ -50,3 +50,11 @@ T.case("a tall fence's climb fails and struggles by the engine's rolls", functio
     T.near(fail, 1, 1e-9, "doomed: fails")
 end)
 
+T.case("under the sandbox's easy climbing no climb over a tall fence fails or is a struggle", function()
+    -- ClimbOverWallState.setParams: with SandboxOptions.easyClimbing the climb is set to succeed and not to struggle,
+    -- before the fail chance is looked at, whoever climbs.
+    local fail, struggle = Climb.wall({ strength = 2, fitness = 2, nimble = 0, endurance = 1, heavy = 1 }, true)
+    T.eq(fail, 0, "no fail")
+    T.eq(struggle, 0, "no struggle")
+end)
+

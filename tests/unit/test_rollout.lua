@@ -168,3 +168,26 @@ T.case("bare hands: shoves put a lone shambler down and stomps at its head finis
     T.eq(out.bites, 0, "bites")
     T.eq(out.kills, 1, "kills")
 end)
+
+T.case("a shut door holds by the zombies' blows on it, the engine's rule", function()
+    -- GameFacts.thumps: the quickest thump lands 1 blow in its 1.25 s clip, 0.8 a second; a blow takes the zombie's
+    -- strength (normal lore: 3) off the door's health with two or more at it. 1000 health against three: 1000 / (3 x 0.8
+    -- x 3) = 138.9 s at the worst. Superhuman (5, and twice their number more a blow): 1000 / (3 x 0.8 x 11) = 37.9 s.
+    T.near(Rules.doorHolds(1000, 3, { strength = 2 }, D), 1000 / 7.2, 1e-6, "three normal zombies")
+    T.near(Rules.doorHolds(1000, 3, { strength = 1 }, D), 1000 / 26.4, 1e-6, "three superhuman ones")
+    T.eq(Rules.doorHolds(1000, 1, { strength = 2 }, D), math.huge, "one alone does it no harm")
+    T.eq(Rules.doorHolds(1000, 3, { strength = 2, cognition = 1 }, D), 0, "smart zombies open it")
+    T.near(Rules.doorHolds(1000, 3, { strength = 2, cognition = 1 }, D, true), 1000 / 7.2, 1e-6, "unless it is locked")
+end)
+
+T.case("behind shut doors the survivor is out of reach for as long as they hold", function()
+    -- Nothing near (ten tiles off): staying, the play ends at once; the doors' time is its slack, and only when it is
+    -- beyond the play's horizon (30 s) is it out of every zombie's reach for the play.
+    local short = Rollout.play(cast({ zed(1, 10, 0, 0.7) }), { act = { seconds = 0, away = true, holds = 10 } })
+    T.truthy(not short.away, "ten seconds: not out of reach")
+    T.near(short.slack, 10 - short.time, 1e-6, "its slack what is left of the doors' ten seconds as the play ends")
+    local long = Rollout.play(cast({ zed(1, 10, 0, 0.7) }), { act = { seconds = 0, away = true, holds = 100 } })
+    T.truthy(long.away, "a hundred: out of reach")
+    local always = Rollout.play(cast({ zed(1, 10, 0, 0.7) }), { act = { seconds = 0, away = true } })
+    T.truthy(always.away and always.slack == math.huge, "with nothing said of the doors, as before")
+end)

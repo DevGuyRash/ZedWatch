@@ -78,6 +78,7 @@ return {
     },
     windows = { climb = 1.3542, open = 1.75, smash = 1.875 },
     vaults = { walk = 1.4808, run = 0.4167, wall = 2.4722, struggle = 3.25 },
+    thumps = { DoorBang = { seconds = 2.5, hits = 1 }, DoorClaw = { seconds = 5.3333, hits = 2 }, door = { seconds = 1.25, hits = 1 } },
     trees = { walk = 0.3205, run = 0.2386 },
     combat = {
         BASE_WEAPON_DAMAGE_MULTIPLIER = 0.3,
