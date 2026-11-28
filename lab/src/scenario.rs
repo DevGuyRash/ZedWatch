@@ -128,6 +128,10 @@ pub fn catalog() -> Vec<Scenario> {
             FIELD, vec![s(20.0, 0.0, 1, "sprinter", 0.0)]),
         base("field-sprinter-pack", "Three sprinters from one side",
             FIELD, vec![s(18.0, 2.0, 3, "sprinter", 2.0)]),
+        base("field-sprinter-ring", "Eight sprinters in a ring at 17 tiles, on open ground",
+            FIELD, ring(17.0, 8, "sprinter")),
+        base("field-sprinter-horde", "Ten sprinters from one side and six from another, on open ground",
+            FIELD, vec![s(24.0, 0.0, 10, "sprinter", 3.0), s(-6.0, 22.0, 6, "sprinter", 3.0)]),
         base("horde-surround", "A loose ring of 30 shamblers and fast shamblers, 8-14 tiles out",
             FIELD, [ring(9.0, 10, "shambler"), ring(13.0, 12, "shambler"), ring(11.0, 8, "fast"),
                 vec![s(5.0, 3.0, 1, "crawler", 0.0), s(-4.0, -5.0, 1, "crawler", 0.0)]].concat()),
@@ -446,6 +450,8 @@ struct Outcome {
     end_endurance: f32,
     samples: u32,
     terrain: String,
+    /// The round ended before its time, its outcome settled.
+    ended_early: bool,
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -608,6 +614,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let mut waves = sc.waves.clone();
     let mut final_mode = String::new();
     let mut hunted = Instant::now();
+    let mut calm = 0u32;
     while Instant::now() < deadline {
         while let Some(&(at, key, hold)) = keys.first() {
             if started.elapsed().as_secs_f32() < at { break; }
@@ -661,8 +668,22 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         for t in field(&line, "used").unwrap_or("-").split(',').filter(|t| *t != "-" && !t.is_empty()) {
             if !out.tactics.iter().any(|x| x == t) { out.tactics.push(t.to_string()); }
         }
+        let near: u32 = field(&line, "near10").and_then(|v| v.parse().ok()).unwrap_or(1);
         last_status = line;
         if dead { out.died = true; break; }
+        // Once the outcome is settled the rest of the round is dead time: a survival run that took a hit has failed,
+        // and one with no waves to come, nothing alive near the survivor for SETTLED samples and its kills made has
+        // passed. (Handovers and climbs are judged by how they end, and play on.)
+        let judged_by_end = sc.expect_hands_off || sc.expect_final_mode.is_some() || sc.expect_tactic.is_some();
+        if !judged_by_end && out.hits > 0 {
+            out.ended_early = true;
+            break;
+        }
+        calm = if near == 0 && closest > SETTLED_FAR && waves.is_empty() { calm + 1 } else { 0 };
+        if !judged_by_end && calm >= SETTLED && out.kills >= sc.expect_kills && out.engaged {
+            out.ended_early = true;
+            break;
+        }
     }
     session.client("aim off").ok();
     session.client("fight off").ok();
@@ -712,6 +733,10 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
 
 /// How often zombies that hunt the survivor are told of it again.
 const HUNT_EVERY: Duration = Duration::from_secs(8);
+/// A round ends early, its outcome settled, after this many samples in a row (about 1.7 s apart) with no zombie within
+/// ten tiles of the survivor nor nearer than SETTLED_FAR, no waves to come and its kills made.
+const SETTLED: u32 = 6;
+const SETTLED_FAR: f32 = 20.0;
 /// How often a scenario's zombies are created when they did not all reach the client within SPAWN_PATIENCE, and
 /// SPAWN_PATIENCE_EACH more for each of them.
 const SPAWN_ATTEMPTS: u32 = 4;

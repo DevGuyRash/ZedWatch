@@ -17,9 +17,10 @@
 --     name, an alias in Arena.ALIASES, or "hands"),
 --     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } },
 --     kills (a round counts as survived only with at least this many killed, as the lab's
---     fight scenarios require), ground (a map: Ground.lua; the scene is then not turned from round to round) }
+--     fight scenarios require), ground (a map: Ground.lua; the scene is then not turned from round to round), at and
+--     facing (where in its starting square the survivor stands, and which way it looks: a replay's) }
 -- A zombie spec: { x, y (relative to the survivor), kind = "shambler"|"fast"|"sprinter"|
---   "crawler", noticeIn, health, over = { kind = "fence"|"window", at } (it comes at the survivor over a fence,
+--   "crawler", walk (its walk type, where known: a replay's), noticeIn, health, over = { kind = "fence"|"window", at } (it comes at the survivor over a fence,
 --   or through a window, across its way: `at` tiles east of where the survivor started, as x and y are), pause = { at, seconds, around, wake } (the first time
 --   it comes within `at` tiles it stops coming for that long, as one finding its way round
 --   something does, meanwhile going `around` degrees round the survivor, or until the survivor is
@@ -204,7 +205,7 @@ local function zombieOf(spec, x0, y0, model, R, toughness, luck, gait)
     local k = Arena.KINDS[spec.kind or "shambler"]
     local range = Rules.toughness[toughness]
     local walks = (R.name ~= "doom" and not k.crawling) and WALKS[k.class] or nil
-    local walk = walks and walks[math.min(#walks, math.floor(gait * #walks) + 1)] or nil
+    local walk = (spec.walk and Rules.facts.speeds.walk[spec.walk] and spec.walk) or (walks and walks[math.min(#walks, math.floor(gait * #walks) + 1)]) or nil
     local lean, leanMost = Rules.lean(walk or Model.walkOf(k.class), R)
     local over = spec.over
     return {
@@ -280,7 +281,8 @@ function Arena.run(sc)
     local level = sc.level or Combat.WINNABLE
     -- (On ground the survivor starts in the middle of its square.)
     local ground = sc.ground and Ground.new(sc.ground) or nil
-    local me0 = { x = ground and 0.5 or 0, y = ground and 0.5 or 0, fx = 1, fy = 0, busy = 0, moving = false,
+    local me0 = { x = sc.at and sc.at[1] or (ground and 0.5 or 0), y = sc.at and sc.at[2] or (ground and 0.5 or 0),
+        fx = sc.facing and sc.facing[1] or 1, fy = sc.facing and sc.facing[2] or 0, busy = 0, moving = false,
         walk = model:playerSpeed("walk"), run = model:playerSpeed("run"), sprint = model:playerSpeed("sprint") }
     local w = Sim.world({ me = me0, zeds = {}, prof = weapon, shoveKnock = Rules.shoveKnock(char), bumpBase = Rules.bumpBase(char) }, R,
         { rng = rng, jitter = sc.jitter or R.jitter or 0, latency = R.latency or 0, horizon = 1e9 })
@@ -465,7 +467,8 @@ function Arena.run(sc)
             if #s.all > 0 and (not choice or view.free and (w.t - planT >= Arena.PLAN - 1e-9 or (#s.engaged > 0) ~= pursued)) then
                 view.busy = math.max(0, w.me.free - w.t)
                 local options
-                choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think, sprint = true, risks = risks })
+                choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think,
+                    sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks })
                 planT, pursued = w.t, #s.engaged > 0
                 if trace then say("plan", choice.kind, choice.why) end
                 if trace == "explain" then

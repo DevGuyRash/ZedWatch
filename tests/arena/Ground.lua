@@ -42,11 +42,27 @@ function Ground.new(spec)
     end
     g.at = at
     -- What lies between two squares side by side: nil nothing, false a wall, "wall" a tall fence, a number a low one.
-    local function between(a, b)
+    local function byName(a, b)
         if a == b or a == "g" or b == "g" then return nil end
         local rule = edges[a .. b]
         if rule == nil then rule = edges[b .. a] end
         return rule
+    end
+    -- ... or, where the map draws its edges itself (`east` and `south`: a row of characters a row of squares, for the edge
+    -- to the square east of each and south of it: '.' nothing, 'x' a wall, 'w' a tall fence, a digit a step that takes
+    -- that many fifths of a second; a snapshot's, `zw-lab replay`), as it draws them.
+    local function drawn(rowsOf, cx, cy)
+        local row = rowsOf[cy + oy]
+        local ch = row and row:sub(cx + ox, cx + ox) or ""
+        if ch == "" or ch == "." then return nil end
+        if ch == "x" then return false end
+        if ch == "w" then return "wall" end
+        return tonumber(ch) / 5
+    end
+    local function edge(x0, y0, x1, y1)
+        if spec.east and y0 == y1 and math.abs(x1 - x0) == 1 then return drawn(spec.east, math.min(x0, x1), y0) end
+        if spec.south and x0 == x1 and math.abs(y1 - y0) == 1 then return drawn(spec.south, x0, math.min(y0, y1)) end
+        return byName(at(x0, y0), at(x1, y1))
     end
     function g:walkable(x, y) return at(floor(x), floor(y)) ~= "#" end
     function g:cover(x, y) return at(floor(x), floor(y)) == "T" and 1 or 0 end
@@ -60,7 +76,7 @@ function Ground.new(spec)
         return true
     end
     function g:step(x0, y0, x1, y1)
-        local rule = between(at(x0, y0), at(x1, y1))
+        local rule = edge(x0, y0, x1, y1)
         if rule == nil then return 0 end
         if rule == false then return nil end
         if rule == "wall" then return Rules.facts.vaults.wall, "wall" end
@@ -71,7 +87,7 @@ function Ground.new(spec)
     local function passes(ax, ay, bx, by)
         local a, b = at(ax, ay), at(bx, by)
         if a == "#" or b == "#" then return false end
-        local rule = between(a, b)
+        local rule = edge(ax, ay, bx, by)
         if rule == nil then return true, false end
         if type(rule) == "number" then return true, true end
         return false

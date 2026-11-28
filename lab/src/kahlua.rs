@@ -86,12 +86,17 @@ fn record_hunted(found: &[(String, u32)]) -> Result<()> {
 /// The arena under LuaJIT, where it is installed: the same Lua, some ten times as fast, for working turns. The game's
 /// interpreter stays the judge: the two order a sort's equals differently, and a few rounds turn on that.
 pub fn arena_fast(args: &[String]) -> Result<std::process::Output> {
+    arena_fast_in(&package::repo_root().join("tests/arena"), args)
+}
+
+/// ... with modules also looked for in `extra` (a replay's generated scenarios).
+pub fn arena_fast_in(extra: &std::path::PathBuf, args: &[String]) -> Result<std::process::Output> {
     let root = package::repo_root();
     let modules = package::mod_source().join("common/media/lua/client");
     let quoted: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
     let chunk = format!(
         "package.path = {:?} .. package.path; clock = os.clock; ARGS = {{ {} }}; dofile({:?})",
-        format!("{}/?.lua;{}/?.lua;", modules.display(), root.join("tests/arena").display()),
+        format!("{}/?.lua;{}/?.lua;{}/?.lua;", modules.display(), root.join("tests/arena").display(), extra.display()),
         quoted.join(", "),
         root.join("tests/arena/run.lua").display().to_string(),
     );

@@ -5,6 +5,7 @@ mod facts;
 mod game;
 mod kahlua;
 mod package;
+mod replay;
 mod scenario;
 mod session;
 mod tune;
@@ -84,6 +85,17 @@ enum Cmd {
         /// that code has been re-read and Rules brought up to date.
         #[arg(long)]
         accept_engine: bool,
+    },
+    /// Replay a game run's own moments in the arena (the snapshots the lab's client writes while ZedWatch has
+    /// control) and set what came of each in the game beside what came of it in the arena: where the game took a
+    /// hit the arena did not foresee, the model is kinder than the game.
+    Replay {
+        /// The run's evidence directory (with its client log, and the run's own output as run.txt).
+        #[arg(long)]
+        evidence: PathBuf,
+        /// Rounds each snapshot is played under the usual case.
+        #[arg(long, default_value_t = 6)]
+        rounds: u32,
     },
     /// Conformance: is the model right about a run it was not made from? Holds a run out (the newest under .lab/ by
     /// default), measures the model's ranges from all the others and says, kind by kind, whether the run's own
@@ -233,6 +245,7 @@ fn main() -> Result<()> {
         Cmd::Facts { check, accept_engine } => facts::run(&game::game_dir(cli.game.as_deref())?, check, accept_engine)?,
         Cmd::Calibrate { evidence, check } => calibrate::run(&evidence, check)?,
         Cmd::Conform { evidence, all } => calibrate::conform(&evidence, all)?,
+        Cmd::Replay { evidence, rounds } => replay::run(&evidence, rounds)?,
         Cmd::Refresh => {
             let game = game::game_dir(cli.game.as_deref())?;
             println!("REFRESH 1/4 the game's facts");

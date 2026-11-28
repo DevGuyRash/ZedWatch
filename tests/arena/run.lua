@@ -7,7 +7,8 @@
 -- ARGS[6] is the hunt's round count; ARGS[7] sets candidate constants (tunable.lua), and
 -- ARGS[2] = "tunables" lists the tunable constants with their values and ranges.
 local Arena = require "Arena"
-local scenarios = require "scenarios"
+-- ARGS[8] names another module of scenarios to play (`zw-lab replay`: the game's own moments).
+local scenarios = require((ARGS and ARGS[8] and ARGS[8] ~= "") and ARGS[8] or "scenarios")
 local baseline = require "baseline"
 -- Arrangements the hunt found (`zw-lab arena --hunt N`), played on every ratchet run.
 local okHunted, hunted = pcall(require, "hunted")

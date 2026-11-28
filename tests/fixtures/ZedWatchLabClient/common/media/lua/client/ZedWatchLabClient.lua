@@ -215,6 +215,8 @@ Lab.deaths = Lab.deaths or 0
 function commands.aggro(args)
     local p = Lab.player()
     local n = 0
+    -- (Snapshots say so: in a scenario that sets zombies hunting, every one about is hunting, whatever it does now.)
+    Lab.aggroUntil = getTimestampMs() + 20000
     for _, z in ipairs(Lab.zombiesNear(tonumber(args[1] or 40))) do
         z:spotted(p, true)
         if z:getTarget() ~= p then
@@ -628,6 +630,74 @@ Events.OnWeaponSwing.Add(function(character, weapon)
     end
     say("SWING", getTimestampMs(), weapon and weapon:getType() or "hands", tostring(character:isDoShove()),
         string.format("cs=%.4f", character:getCombatSpeed()), "near=" .. (#near > 0 and table.concat(near, ",") or "-"))
+end)
+
+-- Snapshots for replay (`zw-lab replay`): the moment as the survivor's controller saw it, when ZedWatch takes control and
+-- every SNAP_EVERY ms after while it keeps it: where the survivor is and looks, its character and weapon, every zombie on
+-- its floor within SNAP_RADIUS tiles (where, its walk, its health, whether it is after the survivor and what it is doing),
+-- and the ground about it as the planner reads it (Sense.world): each square open ('.'), a tree's ('T') or not to be
+-- walked on ('#'), and what lies between it and the squares east and south of it: nothing ('.'), a wall ('x'), a tall
+-- fence ('w'), or a step that takes time on top (a digit: fifths of a second).
+Lab.SNAP_EVERY, Lab.SNAP_RADIUS = 10000, 12
+local function snapEdge(v, kind)
+    if kind == "wall" then return "w" end
+    if v == nil then return "x" end
+    if v <= 0 then return "." end
+    return tostring(math.max(1, math.min(9, math.floor(v * 5 + 0.5))))
+end
+function Lab.snapshot(p, ctl)
+    local started = getTimestampMs()
+    local okS, Sense = pcall(require, "ZedWatch/Sense")
+    if not okS or not ctl or not ctl.snap then return end
+    local snap = ctl.snap
+    local me = snap.me
+    local cx, cy, cz = math.floor(me.x), math.floor(me.y), math.floor(me.z or 0)
+    local r = Lab.SNAP_RADIUS
+    local world = Sense.world(p, true)
+    local grid, east, south = {}, {}, {}
+    for dy = -r, r do
+        local g, e, so = {}, {}, {}
+        for dx = -r, r do
+            local x, y = cx + dx, cy + dy
+            local open = world:walkable(x + 0.5, y + 0.5, cz)
+            g[#g + 1] = not open and "#" or (world:cover(x + 0.5, y + 0.5, cz) >= 1 and "T" or ".")
+            if open and world:walkable(x + 1.5, y + 0.5, cz) then e[#e + 1] = snapEdge(world:step(x, y, x + 1, y, cz)) else e[#e + 1] = "x" end
+            if open and world:walkable(x + 0.5, y + 1.5, cz) then so[#so + 1] = snapEdge(world:step(x, y, x, y + 1, cz)) else so[#so + 1] = "x" end
+        end
+        grid[#grid + 1], east[#east + 1], south[#south + 1] = table.concat(g), table.concat(e), table.concat(so)
+    end
+    local zeds = {}
+    for _, z in ipairs(snap.allZeds or snap.zeds or {}) do
+        if (z.z == nil or math.floor(z.z) == cz) and z.dist and z.dist <= r and not z.dead then
+            local flags = (z.targetsMe and "t" or "") .. (z.down and "d" or "") .. (z.crawling and "c" or "") .. (z.staggered and "s" or "")
+                .. (z.climbing and "f" or "") .. (z.biting and "b" or "")
+            zeds[#zeds + 1] = string.format("%.2f,%.2f,%d,%s,%.3f,%s", z.x - me.x, z.y - me.y, z.class or 2, tostring(z.walk or "-"), z.health or -1, flags ~= "" and flags or "-")
+        end
+    end
+    local item = p:getPrimaryHandItem()
+    local weapon = (item and instanceof(item, "HandWeapon") and not item:isRanged()) and item:getType() or "hands"
+    local c = Sense.character(p, item) or {}
+    say("SNAP", getTimestampMs(), string.format("me=%.2f,%.2f,%d,%.3f,%.3f", me.x, me.y, cz, me.fx or 1, me.fy or 0),
+        string.format("end=%.3f", me.endurance or 1), "w=" .. weapon,
+        string.format("ch=%d,%d,%d,%d,%d,%d", c.strength or 5, c.fitness or 5, c.nimble or 0, c.weaponLevel or 0, c.endurance or 0, c.heavy or 0),
+        "level=" .. tostring(ctl.opts and ctl.opts.combatLevel or 2), "r=" .. r, "hunt=" .. ((Lab.aggroUntil or 0) > getTimestampMs() and "1" or "0"),
+        "grid=" .. table.concat(grid, "/"), "east=" .. table.concat(east, "/"), "south=" .. table.concat(south, "/"),
+        "zeds=" .. (#zeds > 0 and table.concat(zeds, ";") or "-"), "ms=" .. tostring(getTimestampMs() - started))
+end
+Events.OnTick.Add(function()
+    if not ready or not ZedWatch or not ZedWatch.controllers then return end
+    local p = Lab.player()
+    if not p or p:isDead() then return end
+    local ctl
+    for _, c in pairs(ZedWatch.controllers) do ctl = c end
+    local engaged = ctl and ctl.mode == "engaged"
+    local now = getTimestampMs()
+    if engaged and (not Lab.snapWas or now >= (Lab.nextSnap or 0)) then
+        local ok, err = pcall(Lab.snapshot, p, ctl)
+        if not ok then say("SNAPERROR", tostring(err)) end
+        Lab.nextSnap = now + Lab.SNAP_EVERY
+    end
+    Lab.snapWas = engaged
 end)
 
 -- Damage is measured from body health: in multiplayer the damage events are not raised on

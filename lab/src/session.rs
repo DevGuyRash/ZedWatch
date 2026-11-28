@@ -269,11 +269,15 @@ impl Session {
         die_with_parent(&mut client_command);
         let client = client_command
             .args(["-Xms1024m", "-Xmx4096m", "-Dzomboid.steam=0", "-Djava.awt.headless=true"])
+            // Every pause the collector makes, to tell the client's stalls apart: its own, or the game's.
+            .arg(format!("-Xlog:gc:file={}:uptime,time", dir.join("client-gc.log").display()))
             .args(["-cp", ".:projectzomboid.jar", "zombie.gameStates.MainScreenState"])
             .arg(format!("-cachedir={}", client_cache.display()))
             .args(["-nosteam", "-nosound", "-novoip", "-modfolders", "mods"])
             .env("DISPLAY", &display_name)
             .env("LP_NUM_THREADS", game::TOOL_THREADS)
+            // (Nothing to read: a client left holding the lab's own input could be stopped waiting for it.)
+            .stdin(Stdio::null())
             .stdout(File::create(dir.join("client.log"))?)
             .stderr(Stdio::from(File::options().append(true).open(dir.join("client.log"))?))
             .spawn()

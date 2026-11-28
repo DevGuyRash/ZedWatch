@@ -41,6 +41,10 @@ cargo run -p zedwatch-lab --bin zw-lab -- refresh
 # Is the model right about a run it was not made from? (the newest under .lab/, or --all, or --evidence DIR)
 cargo run -p zedwatch-lab --bin zw-lab -- conform
 
+# The game's own moments again in the arena: every snapshot of a run (ZedWatch's start of control, then every ten s)
+# played for twenty seconds, and what came of it in the game set beside what came of it in the arena
+cargo run -p zedwatch-lab --bin zw-lab -- replay --evidence .lab/p14
+
 # The arena under LuaJIT: a minute instead of ten, for working turns (the game's interpreter stays the judge)
 cargo run -p zedwatch-lab --bin zw-lab -- arena --fast
 
@@ -69,6 +73,12 @@ cargo run -p zedwatch-lab --bin zw-lab -- stop --evidence .lab/explore
 ```
 
 A scenario run writes `report.md` and `report.json` into the evidence directory after every scenario, so partial runs still leave results. After a game update, three steps bring every value ZedWatch takes from the game up to date without editing any: `zw-lab facts` re-reads the animation sets, the item scripts and, by running the game's own code in its JVM (`tools/FactsProbe.java`), the combat configuration; a scenario run in the updated game records fresh combat traces; and `zw-lab calibrate` turns the traces into `Measured.lua` (the reactions', knock-downs' and recoils' durations, how far blows and shoves move a zombie, how fast lunges go of their animation's pace, how soon the survivor gets under way and turns back, how soon it bumps a zombie at hand, for how long, how fast it goes on and how long the zombie is out, how near a zombie starts its bite, how late after its clips a climbing one lies down and stands up (one within six tiles, seen from the start of its climb: farther off its clips ran up to twice as late), how late a blow lands and how long a swing holds the survivor, how fast the survivor's look closes on a new facing during a strike and standing idle, how long after it starts a bite is seen to hurt, what kills take of the damage the formula expects, and a tally of how the guard held for every bite that got through), leaving out any run whose game ran under 15 frames a second (the machine busy elsewhere), and any ten seconds of a run that did, since their timings are the machine's. Run scenarios on an otherwise quiet machine: ten arena processes beside one stopped the game for 7 to 19 s at a time (the first run m24, thrown away). The rest is read live in game: the weapon from the item, the character, the engine's damage multipliers and its own combat speed, a zombie's health, walk type, clothes, the blows it has taken and how it lies, the sandbox's rules and the player's options that bear on a fight, where the survivor looks and whether a strike's guard is up, whether a blow can pass, the melee delay, and what the survivor's own blows do of what is expected of them as they happen. Engine code that values were read from by hand (the bite reach, the lunge, the guard, the damage functions) is fingerprinted in `lab/engine-fingerprints.txt`: when an update changes one, `zw-lab facts` stops and names it with what depends on it, and `--accept-engine` takes the new fingerprint once that code has been re-read. In game, Fight checks the engine's own combat speed against Rules' formula every ten seconds of fighting at most and logs any drift. ZedWatch's own decision log, enabled by the lab with `zw opt debug true`, goes to `client-cache/console.txt` as `[ZedWatch] debug ...` lines.
+
+## Replays
+
+While ZedWatch has control, the lab's client writes a snapshot of the moment (`ZWLAB SNAP`): when it takes control and every ten seconds after, the survivor's place, look, character, weapon and endurance, every zombie on its floor within twelve tiles (where, its walk, its health, whether it is after the survivor), and the ground about it as the planner reads it (each square open, a tree's or not to be walked on, and what lies between it and its neighbours east and south: a wall, a tall fence, or a step that takes time). `zw-lab replay` makes each snapshot an arena scenario on that ground (`tests/arena/Ground.lua` draws it), plays it six rounds under the usual case for twenty seconds, and writes `replays.md` beside the run: for each snapshot, the hits and kills the game had over those twenty seconds against the rounds bitten and the kills in the arena. Where the game took a hit the arena did not foresee, the model is kinder than the game, and that is where it is to be mended.
+
+What a snapshot leaves out: zombies on other floors, doors open or shut beyond what the ground's steps show, zombies down or reeling at that moment (they are played as standing), and those that arrive later in waves.
 
 ## The arena
 
