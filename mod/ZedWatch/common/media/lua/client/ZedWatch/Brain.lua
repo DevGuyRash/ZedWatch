@@ -221,7 +221,7 @@ function Brain.state(me, entries, prof, opts)
         local coming = Brain.pursuing(z)
         zeds[i] = {
             x = z.x, y = z.y, speed = z.speed or 0.6, crawling = z.crawling,
-            downLeft = (not z.crawling and not z.climbing and (z.down or rising(z))) and Rules.downLeft(z.state, held, R) or 0,
+            downLeft = (not z.crawling and not z.climbing and (z.down or rising(z))) and Rules.downLeft(z.state, held, R, z.lieLeft) or 0,
             prone = z.prone, kneels = (z.prone and not z.down and not z.crawling and not z.climbing and not rising(z)) or nil,
             proneIn = (z.prone == false and z.down and not rising(z)) and math.max(0.05, R.fallStands - held) or nil,
             staggerLeft = math.max(0, stagger), staggerKind = kind,
@@ -549,6 +549,20 @@ function Brain.candidates(state, opts)
                     and (not opts.canMove or opts.canMove(me.x, me.y, z.x, z.y, walk)) then
                     out[#out + 1] = { { kind = "engage", target = i, speed = walk, head = true } }
                 end
+                -- ... or, bare-handed, step onto one knocked down and stomp it there: stood on, it does not get up
+                -- (Sim.standsOn). The step ends half a step's reach short of where it lies, facing it, so that the step
+                -- meets its spine. (Offered with a weapon too, it cost the arena kills: normal-stragglers lost two rounds
+                -- of ten and town-wave a tenth of its kills, under LuaJIT.)
+                if prof.unarmed and not z.crawling and not z.kneels and d <= Brain.CLOSE and allow("stomp", reach) then
+                    local ux, uy = (z.x - me.x) / math.max(d, 1e-6), (z.y - me.y) / math.max(d, 1e-6)
+                    local back = math.min(d, R.pinAhead / 2)
+                    local x, y = z.x - ux * back, z.y - uy * back
+                    local len = d - back
+                    if len > 0.05 and (not opts.canMove or opts.canMove(me.x, me.y, x, y, walk)) then
+                        out[#out + 1] = { { kind = "move", x = x, y = y, speed = walk, dur = len / walk + R.moveStart, pin = i },
+                            { kind = "stomp", target = i } }
+                    end
+                end
             else
                 if not prof.unarmed and d <= Brain.ambushRange(prof, z, R, d) + Brain.SWING_AHEAD and allow("swing", d) then
                     out[#out + 1] = { { kind = "swing", target = i } }
@@ -733,8 +747,14 @@ function Brain.choose(state, opts)
                 if not nd or d < nd then n, nd = i, d end
             end
             if n and allow("shove", nd) then
-                seconds[#seconds + 1] = { kind = "shove", target = n }
                 local z = state.zeds[n]
+                -- (Not a wait, then a strike at one on the floor: the plan counts the strike pressed as it waits, which
+                -- the game never does, as close combat decides anew before the wait is over, and so waits on: it stood
+                -- on a downed zombie for a minute in run p19. Striking one on the floor sooner is never worse; facing it
+                -- and striking once the look has come round, `ambush`, is the plan for that.)
+                local _, rises = Sim.floorTimes(opts.rules or Rules.doom, z)
+                local lying = z.crawling or z.kneels or (z.downLeft or 0) > rises
+                if not (move.kind == "wait" and lying) then seconds[#seconds + 1] = { kind = "shove", target = n } end
                 local dx, dy = state.me.x - z.x, state.me.y - z.y
                 local l = math.sqrt(dx * dx + dy * dy)
                 if l > 1e-6 then
@@ -764,7 +784,7 @@ function Brain.choose(state, opts)
             local parts = {}
             for _, a in ipairs(c.plan) do
                 parts[#parts + 1] = a.kind .. (a.target and ("@" .. a.target) or "")
-                    .. (a.kind == "move" and string.format("(%.1f,%.1f v%.1f%s)", a.x - state.me.x, a.y - state.me.y, a.speed, a.route and " route" or a.charge and " charge" or "") or "")
+                    .. (a.kind == "move" and string.format("(%.1f,%.1f v%.1f%s)", a.x - state.me.x, a.y - state.me.y, a.speed, a.route and " route" or a.charge and " charge" or a.pin and " pin" or "") or "")
             end
             local o = c.out
             lines[#lines + 1] = string.format("%7.0f %-34s bites=%d kills=%d dmg=%.2f stun=%d danger=%.2f eta=%.2f crowd=%d prog=%.1f moved=%.1f",
@@ -870,7 +890,7 @@ function Brain.close(v, mode, goal, allow)
     local act = {}
     for k, val in pairs(a) do act[k] = val end
     if a.target then act.entry = refs[a.target] end
-    local why = string.format("%s (sim %.0f, bites %d, kills %d, next %s%s)", a.charge and "run into" or SIM_WHY[a.kind] or a.kind, score, out.bites,
+    local why = string.format("%s (sim %.0f, bites %d, kills %d, next %s%s)", a.charge and "run into" or a.pin and "stand on it" or SIM_WHY[a.kind] or a.kind, score, out.bites,
         out.kills, tostring(out.runnerUp), (routeScore and not a.route) and string.format(", route %.0f", routeScore) or "")
     return act, why, state, out
 end

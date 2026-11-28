@@ -112,6 +112,19 @@ local boneReach = Facts.formulas["CombatManager.calculateHitData"]
 local boneCheck = Facts.formulas["CombatManager.DoSwingCollisionBoneCheck"]
 local modelScale = Facts.formulas["Model.vectorToWorldCoords"][1]
 
+-- A zombie on the floor stays there while anyone stands on it (ZombieOnGroundState.execute): it lies until its
+-- reanimate timer runs out, started at 30 + Rand.Next(60) ticks of the thirty-FPS clock (the clock's multiplier over
+-- 1.6, so thirty a second: 1.0 to 2.97 s), and whenever the timer is all but out while it is stood on, it is started
+-- again; stepped off, it gets up when the timer it has runs out (run stand1 in the lab's game: 6.7 s down stood on,
+-- up 0.68 s after the survivor stepped off with 0.67 s on its timer). Stood on (isBeingSteppedOn,
+-- isCharacterStandingOnOther): a point of the line from where someone on their feet stands, along where they face,
+-- at tenths of the second constant's first (0.3), is nearer than its constant to the zombie's spine (0.32), a calf
+-- (0.18) or its head (0.28), seen from above (the bones of GameFacts.poses, in their order: head, spine, calves).
+local standOn = Facts.formulas["ZombieOnGroundState.isCharacterStandingOnOther"]
+local stepCheck = Facts.formulas["ZombieOnGroundState.DoCollisionBoneCheck"]
+local reanimate = Facts.formulas["ZombieOnGroundState.startReanimateTimer"]
+local THIRTY = 30 -- the thirty-FPS clock's ticks a second (getThirtyFPSMultiplier)
+
 -- A zombie's health as it is made, by the sandbox's toughness (IsoZombie.resetForReuse): tough,
 -- normal, fragile, or random, each the least and most.
 local newborn = Facts.formulas["IsoZombie.resetForReuse"]
@@ -248,6 +261,10 @@ Rules.engine = {
     partDamage = { head = Facts.combat.HEAD_HIT_DAMAGE_SPLIT_MODIFIER, body = 1, legs = Facts.combat.LEG_HIT_DAMAGE_SPLIT_MODIFIER },
     boneReach = { boneReach[2], boneReach[3], boneReach[4], boneReach[5], boneReach[6], boneReach[7] },
     floorLength = boneCheck[1], stompLength = boneCheck[2], floorSamples = boneCheck[4], modelScale = modelScale,
+    -- Standing on one on the floor (above): each bone's reach, by its place in GameFacts.poses (head, spine, calves),
+    -- how far ahead the step reaches and in how many points, and the least and most a reanimate timer starts at (s).
+    pinReach = { standOn[4], standOn[1], standOn[2], standOn[3] }, pinAhead = stepCheck[1], pinSamples = stepCheck[2],
+    lieLeast = reanimate[2] / THIRTY, lieMost = (reanimate[2] + reanimate[1] - 1) / THIRTY, thirty = THIRTY,
     scratchShare = defense[1], -- of a zombie's clothes' scratch defence that counts against a blow
     -- A blow's damage (Rules.damage): the weapon's damage roll times the base multiplier, plus
     -- the increment per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier,
@@ -484,6 +501,12 @@ local onFloor = Facts.reactions.floor
 for name, p in pairs(Rules.profiles) do
     local worst = name == "doom" and 1 or name == "happy" and 0 or 0.5
     p.down = p.downFall + p.downLie + p.downGetUp
+    -- How soon one that was stood on gets up once stepped off: whatever its timer has left, which, its timer started
+    -- again and again as it lay stood on, is at the soonest none, at the most the longest a timer starts at, and in
+    -- the median (the time left at a moment taken at random from a run of timers each lieLeast to lieMost long) a
+    -- quarter of the least and most together.
+    local e = Rules.engine
+    p.offRise = name == "doom" and 0 or name == "happy" and e.lieMost or (e.lieLeast + e.lieMost) / 4
     p.fallStands = onFloor.fall[1] + (onFloor.fall[2] - onFloor.fall[1]) * worst
     p.riseStands = math.max(0, p.downGetUp - (onFloor.rise[2] + (onFloor.rise[1] - onFloor.rise[2]) * worst))
     p.lungeSpeed = Facts.speeds.lunge.default * p.lungeShare
@@ -505,10 +528,12 @@ end
 
 -- How long a zombie that is knocked down, or getting up, stays so under R: the rest of what it is at (`held` seconds into
 -- the engine's `state`: falling, lying or getting up; reeling, it was struck as it lay or is falling) and what comes after.
-function Rules.downLeft(state, held, R)
+function Rules.downLeft(state, held, R, lie)
     R, state, held = R or Rules.doom, state or "", held or 0
     local left
     if state:find("GetUp", 1, true) then left = R.downGetUp - held
+    -- (Its own reanimate timer, where the game lets it be read: Sense.lieLeft.)
+    elseif state:find("OnGround", 1, true) and lie then left = lie + R.downGetUp
     elseif state:find("OnGround", 1, true) then left = R.downLie - held + R.downGetUp
     elseif state:find("HitReaction", 1, true) then left = math.min(R.climbStruck, R.downFall) - held + R.downLie + R.downGetUp
     else left = R.downFall - held + R.downLie + R.downGetUp end

@@ -1556,3 +1556,67 @@ T.case("a blow too late to stop a bite does not stop it, even one that kills", f
     T.eq(cut.reels, 1, "reeling")
     T.eq(cut.damage, 0, "the strike was cut short")
 end)
+
+-- Standing on a zombie on the floor (ZombieOnGroundState: Rules.pinReach). Its bones are GameFacts.poses' times the
+-- model's scale, 1.5: on its back with its head along +x, its spine 0.0516 x 1.5 = 0.077 tiles ahead of where it lies,
+-- its head 0.466, its calves 0.35 behind and 0.09 to 0.12 to the side. The survivor's step is the line from where it
+-- stands to 0.3 tiles ahead along its facing; it stands on a bone it brings within the bone's reach (spine 0.32, calves
+-- 0.18, head 0.28).
+T.case("the survivor stands on a zombie on the floor where its step meets the spine, a calf or the head", function()
+    local me = { x = 0, y = 0, fx = 1, fy = 0 }
+    T.truthy(Sim.standsOn(D, me, { x = 0.15, y = 0 }), "on its spine: 0.003 tiles off it")
+    T.truthy(not Sim.standsOn(D, me, { x = 1.0, y = 0 }), "a tile short: its calves 0.35 beyond the step")
+    T.truthy(not Sim.standsOn(D, { x = 0, y = 0, fx = -1, fy = 0 }, { x = 0.8, y = 0 }), "facing away from it")
+end)
+
+T.case("stood on, it lies on; stepped off, it is up as soon as its timer allows", function()
+    -- 0.3 s of lying left. Stood on for five seconds, it lies on; one a tile and a half off gets up after its 0.3 s.
+    local function world(x, R)
+        return Sim.world(state({ zed(x, 0, { downLeft = R.downGetUp + 0.3, health = 50 }) }), R, { latency = 0 })
+    end
+    local w = world(0.15, D)
+    while w.t < 5 do Sim.step(w) end
+    T.truthy(w.zs[1].down > D.downGetUp, "still lying after five seconds: " .. w.zs[1].down)
+    local free = world(1.5, D)
+    while free.t < 0.5 do Sim.step(free) end
+    T.truthy(free.zs[1].down < D.downGetUp, "left alone, it gets up")
+    -- Stepped off, at the worst it gets up at once (within a step); in the usual case a quarter of the least and most
+    -- a timer starts at together, (1.0 + 2.967) / 4 = 0.99 s.
+    w.me.x = -2
+    local t0 = w.t
+    while w.t < t0 + 0.15 do Sim.step(w) end
+    T.truthy(w.zs[1].down < D.downGetUp, "at the worst, up at once")
+    T.near(N.offRise, (1.0 + 89 / 30) / 4, 1e-6, "the usual wait")
+    local n = world(0.15, N)
+    while n.t < 5 do Sim.step(n) end
+    n.me.x = -2
+    t0 = n.t
+    while n.t < t0 + 0.85 do Sim.step(n) end
+    T.truthy(n.zs[1].down > N.downGetUp, "usually still lying 0.85 s after")
+    while n.t < t0 + 1.15 do Sim.step(n) end
+    T.truthy(n.zs[1].down < N.downGetUp, "and up by 1.15 s")
+end)
+
+T.case("close combat may step onto one knocked down and strike it there", function()
+    local st = state({ zed(1.5, 0, { downLeft = D.downGetUp + 2, down = true, state = "ZombieOnGroundState", health = 1 }) }, nil,
+        { unarmed = true, range = 0.6, minRange = 0, swing = 0.4, damage = 0.1, hits = 1, angle = 0.72 })
+    local found
+    for _, plan in ipairs(Brain.candidates(st, { rules = D })) do
+        if plan[1].pin == 1 then found = plan end
+    end
+    T.truthy(found, "a step onto it")
+    T.eq(found[2].kind, "stomp", "then a stomp")
+    T.near(found[1].x, 1.5 - D.pinAhead / 2, 1e-6, "half a step's reach short of it")
+end)
+
+T.case("standing on one on the floor, close combat strikes it rather than waiting on it", function()
+    -- Run p19: bare-handed, the survivor on a downed shambler 0.04 tiles behind it, nothing else about. Waiting changes
+    -- nothing but its timer, which standing on it keeps from running out; the plan that waits first and strikes after
+    -- counts the strike pressed as it waits, which the game never does, so a plan that begins with waiting is never
+    -- carried through. Close combat must face it and strike.
+    local st = state({ zed(-0.04, 0.02, { downLeft = D.downGetUp + 0.9, down = true, state = "ZombieOnGroundState", health = 1.81, speed = 0.74, seen = 2.5 }) },
+        { fx = 0.93, fy = -0.37, lx = 0.93, ly = -0.37 },
+        { unarmed = true, range = 1.1, maxRange = 1.1, minRange = 0, swing = 0.86, damage = 0, hits = 1, angle = 0.5 })
+    local plan = Brain.choose(st, { rules = D, mode = "fight" })
+    T.truthy(plan[1].kind ~= "wait", "it does not wait first: " .. plan[1].kind)
+end)

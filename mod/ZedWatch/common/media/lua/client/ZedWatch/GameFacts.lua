@@ -164,6 +164,8 @@ return {
         ["BodyDamage.AddRandomDamageFromZombie"] = { 0, 0, 15, 85, 65, 1, 0, 1, 1, 10, 1, 30, 1, 15, 3, 1, 2, 3, 6, 1.3, 1.3, 0, 0, 0, 1, 1, 2, 2, 1, 2, 10, 1, 1, 10, 5, 2, 100, 70, 90, 80, 100, 0, 1, 1, 0, 2, 10, 0, 1000, 1000, 10, 10, 0, 1, 1, 0, 100, 1, 1, 0, 100, 0, 1, 100, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 1, 0, 0, 100, 0, 1, 1, 1, 2, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 2, 1, 0, 0, 1, 0, 0, 100, 0, 1, 1, 1, 2, 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 100, 0, 1, 0, 0, 1, 1, 2, 2, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1 },
         ["IsoGameCharacter.getSurroundingAttackingZombies"] = { 0.81 },
         ["ZombieOnGroundState.startReanimateTimer"] = { 60, 30 },
+        ["ZombieOnGroundState.isCharacterStandingOnOther"] = { 0.32, 0.18, 0.18, 0.28 },
+        ["ZombieOnGroundState.DoCollisionBoneCheck"] = { 0.3, 10, 0.3, 0.3 },
         ["Model.vectorToWorldCoords"] = { 1.5, 1.5, 0.6124 },
         ["CombatManager.pressedAttack"] = { -1, -0.5, 0.5, 1.25, 1.7, 1.1 },
         ["CombatManager.processWeaponEndurance"] = { 1.5, 10, 0.18, 0.3, 0.04 },

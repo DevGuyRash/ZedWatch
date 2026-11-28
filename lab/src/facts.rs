@@ -1103,6 +1103,8 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("BodyDamage.AddRandomDamageFromZombie", 150),
     ("IsoGameCharacter.getSurroundingAttackingZombies", 1),
     ("ZombieOnGroundState.startReanimateTimer", 2),
+    ("ZombieOnGroundState.isCharacterStandingOnOther", 4),
+    ("ZombieOnGroundState.DoCollisionBoneCheck", 4),
     ("IsoZombie.bLunge", 2),
     ("Model.vectorToWorldCoords", 3),
     ("CombatManager.pressedAttack", 6),

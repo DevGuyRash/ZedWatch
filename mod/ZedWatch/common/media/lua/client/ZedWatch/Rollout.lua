@@ -102,7 +102,7 @@ function Rollout.cast(v, R)
         if z.climbing then
             wait = max(0, Rules.climbing(z.climb or { kind = "window" }, held, R).over)
         elseif not z.crawling and (z.down or rising(z)) then
-            wait, floor = Rules.downLeft(z.state, held, R), z.down and true or false
+            wait, floor = Rules.downLeft(z.state, held, R, z.lieLeft), z.down and true or false
         elseif z.staggered then
             local st = z.state or ""
             local kind = st:find("Stagger", 1, true) and R.shoveStagger or st:find("Bumped", 1, true) and R.bumpStagger

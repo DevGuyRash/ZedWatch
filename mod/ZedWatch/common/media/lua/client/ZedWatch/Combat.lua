@@ -91,7 +91,7 @@ function Combat.reachTime(me, z)
     local delay = 0
     if not z.engaged then delay = delay + Threat.NOTICE end
     if z.climbing then delay = delay + math.max(0, Rules.climbing(z.climb or { kind = "window" }, z.stateFor or 0, R).over)
-    elseif z.down or (z.state or ""):find("GetUp", 1, true) then delay = delay + Rules.downLeft(z.state, z.stateFor, R) end
+    elseif z.down or (z.state or ""):find("GetUp", 1, true) then delay = delay + Rules.downLeft(z.state, z.stateFor, R, z.lieLeft) end
     if z.staggered then
         local hit = z.state and z.state:find("HitReaction", 1, true)
         local bumped = z.state and z.state:find("Bumped", 1, true)

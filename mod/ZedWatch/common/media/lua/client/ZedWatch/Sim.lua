@@ -735,6 +735,29 @@ local function lying(z, ux, uy)
     return "back", ux, uy
 end
 
+-- Does the survivor (`me`: where it stands and faces) stand on zombie z, lying on the floor, by the engine's test
+-- (Rules.pinReach): a point of its step, ahead of it along its facing, near enough one of the bones it looks for?
+local function standsOn(R, me, z)
+    local dx, dy = z.x - me.x, z.y - me.y
+    local d = sqrt(dx * dx + dy * dy)
+    local ux, uy = me.fx or 1, me.fy or 0
+    if d > 1e-6 then ux, uy = dx / d, dy / d end
+    local pose, hx, hy = lying(z, ux, uy)
+    local bones = Rules.facts.poses[pose] or Rules.facts.poses.back
+    local scale, n, ahead = R.modelScale, R.pinSamples, R.pinAhead
+    for b = 1, #R.pinReach do
+        local bone, r = bones[b], R.pinReach[b]
+        local bx = z.x + (hx * bone[2] - hy * bone[3]) * scale
+        local by = z.y + (hy * bone[2] + hx * bone[3]) * scale
+        for k = 1, n do
+            local px, py = me.x + me.fx * ahead * k / n - bx, me.y + me.fy * ahead * k / n - by
+            if px * px + py * py < r * r then return true end
+        end
+    end
+    return false
+end
+Sim.standsOn = standsOn
+
 -- The farthest off a floor blow (bare-handed, a stomp) on zombie z, coming at it along (ux, uy), meets
 -- its head or its body, or its head alone (Rules.floorPart's line, the pose's bones taken on its axis).
 local function meets(prof, R, z, ux, uy, headOnly)
@@ -1678,7 +1701,13 @@ function Sim.step(w)
                 end
                 if z.climb <= 0 then z.climb, z.stateT = 0, t1 end
             elseif z.down > 0 and not z.crawling then
+                -- Stood on as it lies there, it lies on: its timer is started again each time it is all but out, and
+                -- once stepped off it is up when what it has left is (Rules.offRise: at the worst at once).
+                -- (The hold binds only as its lying ends, so it lies, whatever its timer started at.)
+                local lies = z.down > R.downGetUp
+                local hold = R.downGetUp + math.max(R.offRise, dt)
                 z.down = z.down - dt
+                if lies and z.down < hold and standsOn(R, me, z) then z.down = hold end
                 if z.down <= 0 then z.stateT = t1 end
             else
                 if z.down > 0 then z.down = z.down - dt end

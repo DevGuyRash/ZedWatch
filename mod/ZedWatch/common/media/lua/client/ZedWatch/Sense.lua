@@ -838,6 +838,13 @@ function Sense.snapshot(player, ctl)
             entry.stateFor = t - w.since
             entry.targetsMe = z:getTarget() == player
             entry.remote = z:isRemoteZombie()
+            -- One on the floor: whether anyone stands on it, and, where this client runs it, what its reanimate timer
+            -- has left (it gets up when that is out, unless it is stood on then: Rules.pinReach). In the lab's game the
+            -- client ran every zombie near it.
+            if entry.down and state == "ZombieOnGroundState" then
+                entry.pinned = z:isBeingSteppedOn()
+                if z:isLocal() then entry.lieLeft = math.max(0, z:getReanimateTimer()) / Rules.engine.thirty end
+            end
             if entry.targetsMe and zz == me.z and d < 30 then
                 entry.sees = Sense.sightClear(cell, zx, zy, me.x, me.y, me.z)
             end
