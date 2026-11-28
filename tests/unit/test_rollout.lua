@@ -59,6 +59,15 @@ T.case("walking away from a slower zombie is never caught", function()
     T.truthy(out.slack > (5 - Model.REACH) / 0.7, "slack " .. out.slack)
 end)
 
+T.case("a bite that lands as the survivor sets off finds it where it is then", function()
+    -- 0.7 tiles behind and 0.2 s into its bite, which lands 0.51 s after it starts: at 0.31 s. The survivor gets under way
+    -- at 0.21 s and walks 1.9 tiles/s, so it is 0.7 + 0.1 * 1.9 = 0.9 tiles off as the bite lands (within the 1 tile a
+    -- landing bite reaches), and 1.25 off only by the end of the quarter second the bite lands in.
+    local out = Rollout.play(cast({ zed(1, -0.7, 0, 0.7, { biting = true, stateFor = 0.2 }) }), { path = path(10, 0, 1.9, 5), gait = "walk", speed = 1.9 })
+    T.eq(out.bites, 1, "bites")
+    T.truthy(math.abs(out.at - (D.biteLand - 0.2)) < 1e-6, "as it lands: " .. tostring(out.at))
+end)
+
 T.case("running from a faster one only puts being caught off", function()
     -- Eight tiles behind at 4.1 tiles/s against a jog of 3.7: it closes 0.4 tiles a second, and has the 6.95 tiles to
     -- arm's length in 17.4 s; setting off takes the survivor up to 0.42 s, which gives it 1.7 tiles of that.

@@ -141,3 +141,15 @@ T.case("the horde count keeps every zombie the planning list leaves out", functi
     T.eq(s.sectors[1], 80, "east")
     T.eq(s.sectors[5], 0, "north")
 end)
+
+T.case("a pursuer knocked down is no pursuer while it lies, but is still hunting", function()
+    local Model = require "ZedWatch/Model"
+    local memory = Threat.newMemory()
+    local me = { x = 0, y = 0, z = 0 }
+    local z = { id = 1, x = 3, y = 0, z = 0, dist = 3, class = Model.SHAMBLER, targetsMe = true, seen = 1, approach = 0.6 }
+    Threat.assess({ t = 0, me = me, zeds = { z } }, Model.new(), memory)
+    local down = { id = 1, x = 3, y = 0, z = 0, dist = 3, class = Model.SHAMBLER, down = true }
+    local s = Threat.assess({ t = 1, me = me, zeds = { down } }, Model.new(), memory)
+    T.eq(#s.engaged, 0, "not engaged while down")
+    T.truthy(down.hunting, "still hunting")
+end)

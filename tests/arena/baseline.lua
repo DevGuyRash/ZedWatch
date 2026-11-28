@@ -32,6 +32,6 @@ return {
         ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
         ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 9, ["normal-fast-pair"] = 10,
         ["normal-mixed"] = 10, ["normal-all-four"] = 10, ["normal-stragglers"] = 10, ["happy-veteran-pair"] = 10,
-        ["unarmed-sprinters"] = 10, ["unarmed-crowd"] = 10, ["yard-fast"] = 10, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 10, ["town-wave"] = 9,
+        ["unarmed-sprinters"] = 10, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 1, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 5, ["yard-fast"] = 10, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 10, ["town-wave"] = 9,
     },
 }

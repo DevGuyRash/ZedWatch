@@ -111,7 +111,9 @@ function Rollout.cast(v, R)
         end
         -- One that has not noticed the survivor, or stands off: at the worst it comes in the moment noticing takes; as
         -- likely as not it stays where it is until the survivor is on it.
-        if not z.engaged then
+        -- (A pursuer knocked down is still one: it comes again once it is up.)
+        local after = z.engaged or z.hunting
+        if not after then
             if doom then wait = wait + Threat.NOTICE else stays = true end
         elseif not doom and not z.down and not z.staggered and Combat.staying(z) then
             stays = true
@@ -124,7 +126,7 @@ function Rollout.cast(v, R)
         -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
         -- shelter or into its hands), nor one the path finder found no way to.
         local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.unreachable
-        c.zm[i] = not apart and (not stays or z.engaged or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
+        c.zm[i] = not apart and (not stays or after or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
         c.zh[i] = z.health or Rules.zombieHealth(R, v.toughness)
         c.zk[i], c.zt[i], c.zc[i] = z.hits or 0, z.takes or 1, z.crawling and true or false
         -- (A bite under way lands when what is left of its time is over.)
@@ -336,7 +338,8 @@ function Rollout.play(c, opt)
             break
         end
 
-        -- The survivor goes.
+        -- The survivor goes (from sx, sy: where a bite that lands within the step finds it, below).
+        local sx, sy = x, y
         if move == "path" then
             local nx, ny = along(path, pt + dt, pk)
             local ux, uy = nx - x, ny - y
@@ -425,6 +428,13 @@ function Rollout.play(c, opt)
                 elseif bite[i] then
                     if bite[i] <= t1 then
                         local at = bite[i]
+                        -- (Judged from where the survivor is as it lands, not where the step leaves it: in a quarter of a
+                        -- second a survivor getting under way covers the last tenths of a tile of a bite's reach, and a
+                        -- bite that lands on it counted as one it had walked out of: the arena's normal-trio, round 4.)
+                        local from = max(t, min(goFrom, t1))
+                        local f = t1 > from and min(1, max(0, (at - from) / (t1 - from))) or 0
+                        dx, dy = sx + (x - sx) * f - zx[i], sy + (y - sy) * f - zy[i]
+                        d = sqrt(dx * dx + dy * dy)
                         local guarded = guardFrom <= at and guardTill >= at + R.biteLate and (-dx * gx - dy * gy) / max(d, 1e-6) >= R.guardDot
                         if fair[i] and blowAt and blowOn == i then
                             -- (Its answer is on its way: the blow that lands settles it.)

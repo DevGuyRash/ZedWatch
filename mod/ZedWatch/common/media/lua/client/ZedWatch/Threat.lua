@@ -133,7 +133,9 @@ function Threat.assess(snap, model, memory)
             if z.sees and not z.down then s.seen = true end
             z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
             z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
-            z.engaged = (memory.engagedUntil[z.id] or -1) > now and not z.down
+            -- (One knocked down is no pursuer while it lies, but it was one, and is again once up: `hunting`.)
+            z.hunting = (memory.engagedUntil[z.id] or -1) > now
+            z.engaged = z.hunting and not z.down
             if z.dist < s.nearest then s.nearest = z.dist end
             if z.dist <= Model.REACH + 0.5 and not z.down then s.adjacent = s.adjacent + 1 end
             if not z.down then

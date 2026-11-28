@@ -56,6 +56,18 @@ end
 -- What became of what the game offered, for the log (debugging): a rope or a window that is never taken says here why.
 local function logOffers(ctl, options)
     if not ctl.opts.debug then return end
+    -- (And the leading fight and way out, with what the play foretold of each: why one won.)
+    local fight, go
+    for _, o in ipairs(options) do
+        if o.kind == "fight" and not fight then fight = o end
+        if o.kind == "go" and not go then go = o end
+    end
+    for _, o in ipairs({ fight, go }) do
+        log(string.format("option: %s %s: %s%s, kills %d, cleared %s, harm %d, bitten at %s at the worst", o.kind, o.name or o.gait,
+            o.safe and "safe" or "not safe", o.exit and " (a way out stays open)" or "", o.kills or 0,
+            (o.cleared or math.huge) < math.huge and string.format("%.1fs", o.cleared) or "-", o.harm or 0,
+            o.doom and o.doom.at and string.format("%.1fs", o.doom.at) or "never"))
+    end
     for _, o in ipairs(options) do
         if o.kind == "extra" then
             log(string.format("offer: %s: %s, bitten at %s at the worst, slack %.1fs, falls %.2f", o.extra.name or "?", o.safe and "safe" or "not safe",
@@ -82,7 +94,9 @@ function Tactics.choose(ctl, player, snap, s, t, now)
         view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
         current = ctl.plan, avoid = avoidList(ctl, t), extras = Tactics.offers(ctl, player, snap, s, t),
         interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
-        sprint = ctl.opts.allowSprint ~= false, sprintLeast = ctl.opts.minSprintEndurance,
+        -- (Only gaits it will be let take: with a zombie on its feet at hand, a sprint is a jog: Gait.clear. A plan that
+        -- counted on a sprint it could not have was safe on paper and caught on the way.)
+        sprint = ctl.opts.allowSprint ~= false and Gait.clear("sprint", s.all) == "sprint", sprintLeast = ctl.opts.minSprintEndurance,
         -- (It is put down once it has taken its share of a frame: Tactics.planStep.)
         pause = sliced and function()
             if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end

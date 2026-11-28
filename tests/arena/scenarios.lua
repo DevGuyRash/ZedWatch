@@ -123,6 +123,30 @@ S[#S + 1] = { name = "unarmed-crowd", about = "Bare hands and six fast shamblers
     zeds = { { x = 9, y = 0, kind = "fast" }, { x = 10, y = 2, kind = "fast" }, { x = 11, y = -2, kind = "fast" }, { x = 12, y = 1, kind = "fast" },
         { x = 13, y = -1, kind = "fast" }, { x = 14, y = 3, kind = "fast" }, { x = 16, y = 0, kind = "sprinter" } } }
 
+-- Runners: hordes of sprinters, which no jog leaves behind and a sprint only for as long as the survivor's endurance lasts.
+do
+    S[#S + 1] = { name = "sprinter-horde", about = "Eight sprinters in a ring fifteen to twenty tiles off; an axe",
+        seed = 61, duration = 40, weapon = "axe", character = "average",
+        zeds = (function()
+            local out = {}
+            for k = 1, 8 do
+                local a, r = (k - 1) * math.pi / 4 + 0.2, 15 + (k % 3) * 2.5
+                out[k] = { x = r * math.cos(a), y = r * math.sin(a), kind = "sprinter" }
+            end
+            return out
+        end)() }
+    S[#S + 1] = { name = "sprinter-pack-waves", about = "Normal luck: six sprinters from one side at twenty-five tiles and six more ten seconds later from another; an axe",
+        profile = "normal", jitter = 0.02, seed = 62, duration = 45, weapon = "axe", character = "average",
+        zeds = { { x = 25, y = 0, kind = "sprinter" }, { x = 26, y = 2, kind = "sprinter" }, { x = 27, y = -2, kind = "sprinter" },
+            { x = 28, y = 1, kind = "sprinter" }, { x = 29, y = -1, kind = "sprinter" }, { x = 30, y = 3, kind = "sprinter" } },
+        waves = { { t = 10, { x = -3, y = 25, kind = "sprinter" }, { x = 0, y = 26, kind = "sprinter" }, { x = 3, y = 27, kind = "sprinter" },
+            { x = -2, y = 28, kind = "sprinter" }, { x = 2, y = 29, kind = "sprinter" }, { x = 0, y = 30, kind = "sprinter" } } } }
+    S[#S + 1] = { name = "sprinter-horde-tired", about = "Six sprinters at twenty tiles against a survivor at half endurance; a bat",
+        seed = 63, duration = 40, weapon = "bat", character = "average", endurance = 0.5,
+        zeds = { { x = 20, y = 0, kind = "sprinter" }, { x = -20, y = 1, kind = "sprinter" }, { x = 1, y = 20, kind = "sprinter" },
+            { x = -1, y = -20, kind = "sprinter" }, { x = 14, y = 14, kind = "sprinter" }, { x = -14, y = -14, kind = "sprinter" } } }
+end
+
 -- Ground and crowds: what the game's catalog lost or only just held, in the fast world.
 do
     -- The end of a fenced yard seven squares wide, its tall fence on three sides and open to the north, eight fast

@@ -145,7 +145,10 @@ local function step(t) return t == huge and huge or math.floor(t / Rollout.DT + 
 function Planner.better(a, b)
     if a.safe ~= b.safe then return a.safe end
     if a.safe then
-        -- (Of two that are safe only by their way out, the one that usually goes unbitten.)
+        -- (Of two that are safe only by their way out, the one that usually goes unbitten. Putting a usual bite before
+        -- every kill, so that leaving beats any fight foretold to take one, was measured: the coarse world foretells a
+        -- bite in fights with two or three that the arena's finer one wins unbitten, and the arena's kills fell by a fifth
+        -- with no bite saved.)
         if a.kills > 0 and b.kills > 0 and a.harm ~= b.harm then return a.harm < b.harm end
         if a.kills ~= b.kills then return a.kills > b.kills end
         if a.kills > 0 then
@@ -457,9 +460,12 @@ function Planner.decide(ctx)
             break
         end
     end
-    -- (With pursuers coming a fight is a fight, whatever it is foretold to kill: only with none is it holding still.
+    -- (With pursuers coming, or one knocked down that will, a fight is a fight, whatever it is foretold to kill: only with
+    -- none is it holding still.
     -- In the game a bare-handed survivor "held" and stood while a sprinter it could have shoved came on: run p4.)
-    if best.kind == "fight" and (best.kills > 0 or not best.safe or #s.engaged > 0 or best.doom.first and best.doom.first.kind == "strike") then
+    local hunted = #s.engaged > 0
+    for _, z in ipairs(s.all) do hunted = hunted or z.hunting or false end
+    if best.kind == "fight" and (best.kills > 0 or not best.safe or hunted or best.doom.first and best.doom.first.kind == "strike") then
         choice.kind, choice.name, choice.meet, choice.kite = "fight", best.name, best.play.meet, best.play.kite
         choice.first = (best.normal and best.normal.first) or best.doom.first
         if best.play.kite then
