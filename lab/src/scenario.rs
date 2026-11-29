@@ -26,13 +26,20 @@ pub enum Start {
 pub struct Spawn {
     pub dx: f32,
     pub dy: f32,
+    /// Floors from the survivor's (0: on its floor).
+    pub dz: i32,
     pub count: u32,
     pub speed: &'static str,
     pub spread: f32,
 }
 
 const fn s(dx: f32, dy: f32, count: u32, speed: &'static str, spread: f32) -> Spawn {
-    Spawn { dx, dy, count, speed, spread }
+    Spawn { dx, dy, dz: 0, count, speed, spread }
+}
+
+/// As `s`, `dz` floors from the survivor's.
+const fn sz(dx: f32, dy: f32, dz: i32, count: u32, speed: &'static str, spread: f32) -> Spawn {
+    Spawn { dx, dy, dz, count, speed, spread }
 }
 
 pub struct Scenario {
@@ -98,6 +105,14 @@ pub mod place {
     pub const FENCE: (f32, f32) = (10802.5, 9907.5);
     /// Beside a railroad car with a ladder at (10718, 10544): its roof is out of reach.
     pub const LADDER: (f32, f32) = (10716.5, 10546.5);
+    /// Upstairs, a bedroom of the flat over a bar's garage: its one door (10751, 10543) opens on the flat's hall,
+    /// whose door (10751, 10548) opens on the landing of the outside stair down to the street (10747, 10549-10551);
+    /// its windows (10747, 10543) and (10748, 10542) look west and north over open ground a floor below.
+    pub const BAR_BEDROOM: (f32, f32) = (10748.5, 10543.5);
+    /// In the police station's basement, its archive (nine tiles by four): one door (10641, 10399) onto the
+    /// basement's corridor and no window; the stair up to the station's ground floor is at the corridor's far end
+    /// (10645-10647, 10414).
+    pub const POLICE_ARCHIVE: (f32, f32) = (10643.5, 10396.5);
 }
 
 fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<Spawn>) -> Scenario {
@@ -216,7 +231,55 @@ pub fn catalog() -> Vec<Scenario> {
     key_on.expect_final_mode = Some("engaged");
     list.extend([busy, sitting, away, stealth, heavy, hands, tired, breach, fighting, tap, hold, key_on]);
     list.extend(fights());
+    list.extend(trapped());
     list
+}
+
+/// Shut in a room with zombies at its door and more coming all along: the building's own alarm rings (the game's
+/// `doAlarm`), and waves come from where it draws them, up the stair to the door.
+fn trapped() -> Vec<Scenario> {
+    use place::*;
+    // Every 15 s from 12 s on, three at a time, shamblers and fast shamblers by turns, from `from` in turn.
+    let coming = |from: &[(f32, f32)], dz: i32| -> Vec<(f32, Spawn)> {
+        (0..8u32).map(|k| {
+            let (dx, dy) = from[k as usize % from.len()];
+            (12.0 + 15.0 * k as f32, sz(dx, dy, dz, 3, if k % 2 == 0 { "shambler" } else { "fast" }, 2.0))
+        }).collect()
+    };
+    let room = |name, summary, at, floor, spawns, waves, setup: Vec<&'static str>, items: Vec<(&'static str, u32, &'static str)>| {
+        let mut sc = base(name, summary, at, spawns);
+        sc.floor = floor;
+        sc.waves = waves;
+        sc.setup = setup;
+        sc.items = items;
+        sc.seconds = 150;
+        sc.turns = false;
+        // Zombies two tiles off through a wall, being placed and not yet hunting, would have ZedWatch take over at
+        // once and walk off among them: it starts with the round, by the key (run p36).
+        sc.options.push(("autoLevel", "0"));
+        sc
+    };
+    // Upstairs: the flat's hall and the landing outside it, then the street below, where the stair comes down.
+    // (The hall's two west columns: its bathroom and kitchen, behind their own doors, start at x = 10753.)
+    let flat = || vec![s(3.5, 0.0, 4, "fast", 0.4), s(3.5, 2.5, 3, "shambler", 0.4), s(1.0, 5.0, 2, "fast", 0.4)];
+    let street = || coming(&[(-4.0, 12.0), (4.0, 13.0), (-8.0, 3.0), (-2.5, 16.5)], -1);
+    let shut_in = || vec!["server:door 10751 10548 1 open", "server:door 10751 10543 1 lock", "server:window 10747 10543 1",
+        "server:window 10748 10542 1", "server:alarm 10748 10543 1"];
+    let mut rope = room("trapped-upstairs-rope", "Locked in an upstairs bedroom, the flat full of zombies and an alarm drawing more: sheet ropes, a hammer and nails",
+        BAR_BEDROOM, 1, flat(), street(), shut_in(), vec![("Base.SheetRope", 2, "carry"), ("Base.Hammer", 1, "carry"), ("Base.Nails", 4, "carry")]);
+    rope.expect_tactic = Some("climb");
+    vec![
+        room("trapped-upstairs-axe", "Locked in an upstairs bedroom, the flat full of zombies and an alarm drawing more, with an axe",
+            BAR_BEDROOM, 1, flat(), street(), shut_in(), vec![("Base.Axe", 1, "equip")]),
+        rope,
+        room("trapped-upstairs-bare", "Locked in an upstairs bedroom, the flat full of zombies and an alarm drawing more, with nothing",
+            BAR_BEDROOM, 1, flat(), street(), shut_in(), vec![]),
+        // In the basement: the corridor outside the archive's door, then the station's ground floor by the stair down.
+        room("trapped-basement-axe", "Locked in a basement archive, zombies in the corridor and an alarm drawing more down the stair, with an axe",
+            POLICE_ARCHIVE, -1, vec![s(-2.0, 4.0, 4, "fast", 1.0), s(3.0, 4.0, 3, "shambler", 1.0)],
+            coming(&[(-0.5, 15.5), (1.5, 14.5)], 1), vec!["server:door 10641 10399 -1 lock", "server:alarm 10643 10396 -1"],
+            vec![("Base.Axe", 1, "equip")]),
+    ]
 }
 
 /// Reinforcements arriving every `every` seconds from a new side each time (golden-angle
@@ -549,7 +612,9 @@ fn arm(session: &mut Session, sc: &Scenario) -> Result<()> {
     for cmd in &sc.setup {
         // Endurance belongs to the server in multiplayer; set it there and on the client.
         if let Some(server) = cmd.strip_prefix("server:") {
-            session.server(server)?;
+            // A stage the server could not set (no door, no room there) is a lab error, not a result.
+            let ack = session.server(server)?;
+            anyhow::ensure!(!ack.contains(" fail "), "setup `{server}` failed: {ack}");
             continue;
         }
         if cmd.starts_with("endurance ") {
@@ -809,7 +874,8 @@ fn spawn(session: &mut Session, sp: &Spawn, angle: f32) -> Result<()> {
     // One zombie per command: several created in the same server tick do not always reach
     // the client.
     for _ in 0..sp.count {
-        session.server(&format!("spawn {dx:.1} {dy:.1} 1 {speed} {:.1}{}", sp.spread, if crawler { " crawler" } else { "" }))?;
+        let tail = format!("{dx:.1} {dy:.1} 1 {speed} {:.1}{}", sp.spread, if crawler { " crawler" } else { "" });
+        session.server(&if sp.dz == 0 { format!("spawn {tail}") } else { format!("spawnz {} {tail}", sp.dz) })?;
     }
     Ok(())
 }

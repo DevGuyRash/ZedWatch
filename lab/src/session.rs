@@ -23,6 +23,10 @@ const SANDBOX: &str = "SandboxVars = { VERSION = 6, Zombies = 4, StartTime = 2, 
   ZombieConfig = { PopulationMultiplier = 0.0, PopulationStartMultiplier = 0.0,\n\
     PopulationPeakMultiplier = 0.0, RespawnHours = 0.0, RedistributeHours = 0.0 } }\n";
 
+/// The world's generation seed: what world generation draws (trees, where basements are put: `Basements`
+/// seeds its placement from it) is the same in every session, so a place the lab names is there each time.
+const SEED: &str = "zwlab";
+
 #[derive(Serialize)]
 struct State {
     owner_pid: u32,
@@ -227,7 +231,8 @@ impl Session {
                 "DefaultPort={port}\nUDPPort={udp}\nMods={}\nWorkshopItems=\nDoLuaChecksum=false\n\
                  Public=false\nUPnP=false\nOpen=true\nAutoCreateUserInWhiteList=true\nMaxPlayers=4\n\
                  PVP=false\nPauseEmpty=false\nMap=Muldraugh, KY\nPassword=\nRCONPassword=\n\
-                 SleepAllowed=false\nSpawnPoint=0,0,0\nBackupsOnStart=false\nBackupsOnVersionChange=false\n",
+                 SleepAllowed=false\nSpawnPoint=0,0,0\nBackupsOnStart=false\nBackupsOnVersionChange=false\n\
+                 Seed={SEED}\n",
                 ids.join(";")
             ),
         )?;

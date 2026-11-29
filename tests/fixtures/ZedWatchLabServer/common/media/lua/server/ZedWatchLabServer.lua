@@ -40,15 +40,18 @@ function Lab.health()
     return 1.8 + ZombRandFloat(0, 0.3)
 end
 
--- An open square at (x, y) or the nearest to it: a zombie made in a tree's or a wall's square stands
--- in it. (Where trees are changes from session to session.)
+-- An open square at (x, y) or the nearest to it in the same room (outdoors: outdoors), so that a zombie meant for the
+-- far side of a wall is not made on the near one (run p37: two in the bedroom they were to be shut out of). A zombie
+-- made in a tree's or a wall's square stands in it.
 function Lab.openSquare(x, y, z)
+    local target = getCell():getGridSquare(x, y, z)
+    local room = target and target:getRoom()
     for r = 0, 4 do
         for dy = -r, r do
             for dx = -r, r do
                 if math.max(math.abs(dx), math.abs(dy)) == r then
                     local sq = getCell():getGridSquare(x + dx, y + dy, z)
-                    if sq and sq:isFree(false) and not sq:HasTree() then return x + dx, y + dy end
+                    if sq and sq:isFree(false) and not sq:HasTree() and sq:getRoom() == room then return x + dx, y + dy end
                 end
             end
         end
@@ -57,16 +60,18 @@ function Lab.openSquare(x, y, z)
 end
 
 -- spawn <dx> <dy> <count> <speed> [spread] [crawler]
--- Places zombies at an offset from the first online player, on that player's floor.
-function Lab.spawn(dx, dy, count, speed, spread, crawler)
+-- Places zombies at an offset from the first online player, on that player's floor (or `dz` floors from it:
+-- spawnz <dz> <dx> <dy> ...).
+function Lab.spawn(dx, dy, count, speed, spread, crawler, dz)
     local p = Lab.player()
     if not p then return "no player" end
     local placed = 0
+    local z = math.floor(p:getZ()) + (dz or 0)
     for _ = 1, count do
         local x = math.floor(p:getX() + dx + (spread > 0 and ZombRandFloat(-spread, spread) or 0))
         local y = math.floor(p:getY() + dy + (spread > 0 and ZombRandFloat(-spread, spread) or 0))
-        x, y = Lab.openSquare(x, y, math.floor(p:getZ()))
-        local list = addZombiesInOutfit(x, y, p:getZ(), 1, nil, 50, crawler, false, false, false, false, false, Lab.health())
+        x, y = Lab.openSquare(x, y, z)
+        local list = addZombiesInOutfit(x, y, z, 1, nil, 50, crawler, false, false, false, false, false, Lab.health())
         if list then
             for i = 0, list:size() - 1 do
                 local z = list:get(i)
@@ -192,6 +197,80 @@ function commands.unrope(a)
     return "removed=" .. tostring(w:removeSheetRope(Lab.player()))
 end
 
+local function doorAt(x, y, z)
+    local sq = getCell():getGridSquare(x, y, z)
+    if not sq then return nil end
+    for i = 0, sq:getObjects():size() - 1 do
+        local o = sq:getObjects():get(i)
+        if instanceof(o, "IsoDoor") or (instanceof(o, "IsoThumpable") and o:isDoor()) then return o end
+    end
+end
+
+-- What a staged door or window was when the lab first saw it, shut and whole: put back as it was each round, since
+-- zombies that break a door take it off its square, and the survivor opens, breaks or ropes windows.
+Lab.kept = Lab.kept or {}
+
+-- Take `o` off its square and put a new one of the same kind there, as the game places one (ISMoveableSpriteProps):
+-- the clients get it whole, without what was done to the old one.
+local function renew(sq, o, key, make)
+    local kept = Lab.kept[key]
+    if o and not kept then
+        kept = { sprite = o:getSprite():getName(), north = o:getNorth() }
+        Lab.kept[key] = kept
+    end
+    if not kept then return nil end
+    if o then sq:transmitRemoveItemFromSquare(o) end
+    local fresh = make(kept)
+    sq:AddSpecialObject(fresh)
+    fresh:transmitCompleteItemToClients()
+    return fresh
+end
+
+-- door <x> <y> <z> <shut|lock|open>: the door there put back whole, then shut (and locked) or opened, by the door's own
+-- toggle and lock, which send it to the clients.
+function commands.door(a)
+    local x, y, z = tonumber(a[1]), tonumber(a[2]), tonumber(a[3])
+    local key = a[1] .. "," .. a[2] .. "," .. a[3]
+    local sq = getCell():getGridSquare(x, y, z)
+    local d = doorAt(x, y, z)
+    -- Seen first, it is shut before it is kept, so that what is kept is a shut door.
+    if d and d:IsOpen() and not Lab.kept[key] then d:ToggleDoor(Lab.player()) end
+    d = sq and renew(sq, d, key, function(k) return IsoDoor.new(getCell(), sq, k.sprite, k.north) end)
+    if not d then error(sq and "no door, and none seen there before" or "no square") end
+    local want = a[4] or "shut"
+    if (want == "open") ~= d:IsOpen() then d:ToggleDoor(Lab.player()) end
+    d:setLockedByKey(want == "lock")
+    return "open=" .. tostring(d:IsOpen()) .. " locked=" .. tostring(d:isLockedByKey()) .. " health=" .. tostring(d:getHealth())
+end
+
+-- window <x> <y> <z>: the window there put back shut and whole, any sheet rope taken down first.
+function commands.window(a)
+    local x, y, z = tonumber(a[1]), tonumber(a[2]), tonumber(a[3])
+    local key = a[1] .. "," .. a[2] .. "," .. a[3]
+    local sq = getCell():getGridSquare(x, y, z)
+    local w = windowAt(x, y, z)
+    if w and w:haveSheetRope() then w:removeSheetRope(Lab.player()) end
+    if w and not Lab.kept[key] then
+        if w:isSmashed() then error("broken when first seen") end
+        if w:IsOpen() then w:ToggleWindow(Lab.player()) end
+    end
+    w = sq and renew(sq, w, key, function(k) return IsoWindow.new(getCell(), sq, getSprite(k.sprite), k.north) end)
+    if not w then error(sq and "no window, and none seen there before" or "no square") end
+    return "open=" .. tostring(w:IsOpen()) .. " smashed=" .. tostring(w:isSmashed())
+end
+
+-- alarm <x> <y> <z>: the house alarm of the building there goes off, as when an alarmed house is broken into
+-- (AmbientSoundManager.doAlarm: while it rings, a world sound that zombies for hundreds of tiles come to).
+function commands.alarm(a)
+    local sq = getCell():getGridSquare(tonumber(a[1]), tonumber(a[2]), tonumber(a[3]))
+    local room = sq and sq:getRoom()
+    if not room then error("no room") end
+    local def = room:getRoomDef()
+    def:getBuilding():setAlarmed(true)
+    getAmbientStreamManager():doAlarm(def)
+    return "rang in " .. tostring(def:getName())
+end
+
 -- A bleeding cut on the left forearm (body damage is server-authoritative).
 function commands.wound()
     local p = Lab.player()
@@ -260,6 +339,11 @@ function commands.ping() return "pong" end
 function commands.spawn(a)
     return Lab.spawn(tonumber(a[1]), tonumber(a[2]), tonumber(a[3] or 1), a[4] or "shambler",
         tonumber(a[5] or 0), a[6] == "crawler")
+end
+
+function commands.spawnz(a)
+    return Lab.spawn(tonumber(a[2]), tonumber(a[3]), tonumber(a[4] or 1), a[5] or "shambler",
+        tonumber(a[6] or 0), a[7] == "crawler", tonumber(a[1]))
 end
 
 function commands.clear(a) return Lab.clear(tonumber(a[1] or 200)) end

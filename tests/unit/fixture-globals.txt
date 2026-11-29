@@ -2,5 +2,5 @@
 # fixtures' own. `zw-lab unit` fails on a fixture's read of any other.
 ConnectToServer CoopCharacterCreation CoopMapSpawnSelect getFileReader getPlayerInfoPanel ISBaseTimedAction IsoUtils ISPostDeathUI
 ISWearClothing loadstring MainScreen MapSpawnSelect Metabolics triggerEvent WorldSelect addZombiesInOutfit getOnlinePlayers isServer
-sendAddItemToContainer sendRemoveItemFromContainer ZombRand ZombRandFloat
+sendAddItemToContainer sendRemoveItemFromContainer ZombRand ZombRandFloat getAmbientStreamManager IsoDoor getSprite
 ZWLab ZWLabBusyAction ZWLabServer
