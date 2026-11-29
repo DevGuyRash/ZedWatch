@@ -48,6 +48,8 @@ pub struct Session {
     client_seq: u64,
     server_seq: u64,
     client_offset: u64,
+    /// How much of the client's console is kept in client-full.log (`keep`).
+    kept: u64,
     display_name: String,
 }
 
@@ -176,6 +178,17 @@ fn tail(log: &Path, offset: &mut u64) -> Result<Option<(String, bool)>> {
     Ok(Some((String::from_utf8_lossy(&bytes).into_owned(), anew)))
 }
 
+/// Append to `out` what `log` has added since `offset`, read as `tail` reads it (from its start again once it is started
+/// anew).
+fn keep_into(log: &Path, offset: &mut u64, out: &Path) -> Result<()> {
+    if let Some((text, _)) = tail(log, offset)? {
+        if !text.is_empty() {
+            std::fs::OpenOptions::new().create(true).append(true).open(out)?.write_all(text.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
 /// The line with `needle` near the end of `log`, if there is one.
 fn near_end(log: &Path, needle: &str) -> Option<String> {
     const NEAR: u64 = 1 << 20;
@@ -254,6 +267,7 @@ impl Session {
             client_seq: 0,
             server_seq: 0,
             client_offset: 0,
+            kept: 0,
             display_name: display_name.clone(),
         };
         session.wait_log(&session.server_log.clone(), &mut 0, "SERVER STARTED", Duration::from_secs(600))
@@ -335,8 +349,15 @@ impl Session {
         Ok(())
     }
 
+    /// Keep all the client writes to its console in `client-full.log` beside it: the game starts its console anew every
+    /// few megabytes, so the console alone holds only the last scenarios of a long run.
+    fn keep(&mut self) {
+        let _ = keep_into(&self.client_log, &mut self.kept, &self.dir.join("client-full.log"));
+    }
+
     /// Send one command to the client fixture and wait for its acknowledgement.
     pub fn client(&mut self, line: &str) -> Result<String> {
+        self.keep();
         let seq = Self::next_seq(&mut self.client_seq);
         Self::write_command(&self.client_lua().join("zwlab-client-cmd.txt"), seq, line)?;
         let marker = format!("[ZWLAB] ACK {seq} ");
@@ -538,6 +559,22 @@ mod tests {
         assert_eq!(near_end(&log, "ACK 1 "), None);
         assert_eq!(near_end(&log, "ACK 2 ").map(|l| l.ends_with("ACK 2 ok")), Some(true));
         assert_eq!(near_end(&dir.join("none"), "ACK 2 "), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_whole_console_is_kept_though_the_game_starts_it_anew() {
+        let dir = std::env::temp_dir().join(format!("zwlab-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, out) = (dir.join("console.txt"), dir.join("client-full.log"));
+        let _ = std::fs::remove_file(&out);
+        let mut offset = 0;
+        std::fs::write(&log, "first\nsecond\n").unwrap();
+        keep_into(&log, &mut offset, &out).unwrap();
+        // The game starts its console anew: shorter than what was read.
+        std::fs::write(&log, "third\n").unwrap();
+        keep_into(&log, &mut offset, &out).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "first\nsecond\nthird\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
