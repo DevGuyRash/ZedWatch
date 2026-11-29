@@ -278,6 +278,11 @@ impl Session {
         std::fs::write(client_cache.join("mods/default.txt"), format!("VERSION = 1,\nmods\n{{\n{menu_mods}}}\nmaps\n{{\n}}\n"))?;
         let mut client_command = game::java(game_dir);
         die_with_parent(&mut client_command);
+        // ZEDWATCH_GL=software draws the client with Mesa's software renderer on the lab's own cores (llvmpipe), off the
+        // graphics card the owner's own game is using: costlier for those two cores, the card left alone.
+        if std::env::var("ZEDWATCH_GL").is_ok_and(|v| v == "software") {
+            client_command.env("__GLX_VENDOR_LIBRARY_NAME", "mesa").env("LIBGL_ALWAYS_SOFTWARE", "1").env("GALLIUM_DRIVER", "llvmpipe");
+        }
         let client = client_command
             .args(["-Xms1024m", "-Xmx4096m", "-Dzomboid.steam=0", "-Djava.awt.headless=true"])
             // Every pause the collector makes, to tell the client's stalls apart: its own, or the game's.
