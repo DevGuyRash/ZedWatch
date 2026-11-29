@@ -2,7 +2,7 @@
 
 ## Why Lua, and where Rust fits
 
-Project Zomboid runs mod code only inside Kahlua, its Lua 5.1 interpreter on the JVM. A Workshop subscription can deliver Lua but cannot install or activate native libraries. [LuaBuddy](https://github.com/DevGuyRash/LuaBuddy) documents this gate for its own Rust runtime. A Rust decision engine would therefore break "subscribe and it works", so the shipped mod is Lua and Rust owns everything around it: packaging, the headless multiplayer lab, and the scenario suite (`lab/`). The decision code is cheap enough for Lua. A full plan scores about 80 candidates against at most 40 zombies, runs a few times per second, and refines line of sight only for the best dozen candidates.
+Project Zomboid runs mod code only inside Kahlua, its Lua 5.1 interpreter on the JVM. A Workshop subscription can deliver Lua but cannot install or activate native libraries. A Rust decision engine would therefore break "subscribe and it works", so the shipped mod is Lua and Rust owns everything around it: packaging, the headless multiplayer lab, and the scenario suite (`lab/`). The decision code is cheap enough for Lua. A full plan scores about 80 candidates against at most 40 zombies, runs a few times per second, and refines line of sight only for the best dozen candidates.
 
 ## Layers
 
