@@ -80,6 +80,7 @@ Known gaps in the model, to be mended there and nowhere else:
 - What a play foretells of a fight's kills wavers from plan to plan, and fights that are won end a kill short of what the round asks.
 - How long a building holds is its weakest door's or window's time against all the pursuers at once (`Rules.doorHolds`, `windowHolds`); when they come, one after another, is not counted, nor the ground floor's entries while the survivor is upstairs.
 - A zombie that has not noticed the survivor comes after the notice delay at the worst and stays as a rule. What it hears and sees is not modelled.
+- Zombies do not open doors, and a room the survivor is shut in holds them as its weakest door does (`Sense.shutIn`, `Rules.shutHolds`); what is done with that time is not yet the planner's: tying a rope is a rule beside it (`Tactics.tieRope`), staying behind a door ranks above a rope that may drop the survivor until there is no time left to tie one, an upper floor's window is played as a way out on the same floor though its far side is the ground below (the engine's `FallDamage` not counted), and how fast zombies come through a broken door is not measured ([verification](verification.md), twentieth round).
 - The coarse world takes a one-on-one exchange as won (close combat plays it move by move under the worst, and the arena's worst world has not shown it lost but in one arrangement of a crawler at the feet, recorded as an open target).
 
 ## What is known and what is not

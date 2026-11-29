@@ -592,6 +592,19 @@ function Rules.windowHolds(health, k, lore, R, locked, open)
     return math.max(0, health) / (k * R.thumpRate * zombieStrength(lore, R)) + climb
 end
 
+-- How long (s) the room the survivor is shut in (Sense.shutIn) holds against `k` zombies outside it, all of them at its
+-- weakest door or window (as Rules.doorHolds and windowHolds have each), and which entry that is (the gate they come
+-- in by); forever, and none, when no entry of it gives to them.
+function Rules.shutHolds(shut, k, R)
+    local least, gate = math.huge, nil
+    for _, e in ipairs(shut.entries) do
+        local h = e.kind == "door" and Rules.doorHolds(e.health, k, shut.lore, R, e.locked)
+            or Rules.windowHolds(e.health, k, shut.lore, R, e.locked, false)
+        if h < least then least, gate = h, e end
+    end
+    return least, gate
+end
+
 -- A zombie's climb over a fence or in through a window (GameFacts.climbs, checked against the traces).
 -- `climb` = { kind ("fence" or "window"), outcome (what the engine has become of it, set as it starts: "success",
 -- "lunge" or "obstacle"; of anything else it is not known when it lies on the floor, and it may lunge), started

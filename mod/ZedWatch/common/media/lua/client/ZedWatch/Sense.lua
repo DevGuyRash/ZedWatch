@@ -734,6 +734,70 @@ function Sense.entryHealth(door)
     return health
 end
 
+-- The room the survivor is shut in, if it is: the squares of its floor a zombie could walk to it from without breaking
+-- anything (no wall, shut door or shut window between; an open door or window, a broken pane or a low fence is no bar
+-- to one), `inside(x, y)` saying whether a point is in it, with the shut doors and windows round it that a zombie can
+-- stand at the far side of (`entries`: { kind, obj, x, y (the square inside), outX, outY, health (Sense.entryHealth),
+-- locked }) and the sandbox's lore. Not shut in (nil) outside a building, or where those squares take in a stair (a way
+-- to another floor) or lie over one, or one is outside the building or Sense.SHUT_REACH
+-- tiles off. Looked at again each Sense.SHUT_EVERY s, or once the survivor is on another square.
+Sense.SHUT_REACH = 12   -- tiles to each side (as far as the survivor's ways are flooded: Route.RADIUS)
+Sense.SHUT_EVERY = 0.5
+local sides4
+function Sense.shutIn(ctl, player, t)
+    local start = player:getCurrentSquare()
+    if not start or not start:getBuilding() then return nil end
+    local memo = ctl.shutMemo
+    if memo and memo.sq == start and t - memo.t < Sense.SHUT_EVERY then return memo.shut end
+    sides4 = sides4 or { IsoDirections.N, IsoDirections.S, IsoDirections.E, IsoDirections.W }
+    local x0, y0 = start:getX(), start:getY()
+    local squares, queue, head, entries, met = { [x0 .. "," .. y0] = true }, { start }, 1, {}, {}
+    local shut = { squares = squares, entries = entries, lore = Sense.lore() }
+    while shut and queue[head] do
+        local sq = queue[head]
+        head = head + 1
+        local x, y = sq:getX(), sq:getY()
+        if sq:HasStairs() or not sq:getBuilding() or math.abs(x - x0) >= Sense.SHUT_REACH or math.abs(y - y0) >= Sense.SHUT_REACH then
+            shut = nil
+            break
+        end
+        for _, side in ipairs(sides4) do
+            local o = sq:getAdjacentSquare(side)
+            local key = o and (o:getX() .. "," .. o:getY())
+            -- (A stair up to this floor comes up through the squares above it: runs p38 and p39, a room upstairs taken
+            -- for shut in with its stair in it.)
+            local under = o and not squares[key] and getCell():getGridSquare(o:getX(), o:getY(), o:getZ() - 1)
+            if under and under:HasStairs() then
+                shut = nil
+                break
+            end
+            if o and not squares[key] then
+                local door = sq:getDoorTo(o)
+                local window = not door and sq:getWindowTo(o) or nil
+                local bar = door or window
+                local barred = window and window:isBarricaded()
+                local open = (door and door:IsOpen()) or (window and not barred and (window:IsOpen() or window:isSmashed()))
+                if bar and not open then
+                    if not met[bar] and Sense.open(o) then
+                        met[bar] = true
+                        entries[#entries + 1] = { kind = door and "door" or "window", obj = bar, x = x + 0.5, y = y + 0.5,
+                            outX = o:getX() + 0.5, outY = o:getY() + 0.5, health = Sense.entryHealth(bar),
+                            locked = (door and (door:isLocked() or door:isLockedByKey())) or (window and window:isLocked()) or false }
+                    end
+                elseif (bar or not sq:isBlockedTo(o) or sq:getHoppableTo(o)) and Sense.open(o) then
+                    squares[key] = true
+                    queue[#queue + 1] = o
+                end
+            end
+        end
+    end
+    if shut then
+        function shut.inside(x, y) return squares[math.floor(x) .. "," .. math.floor(y)] == true end
+    end
+    ctl.shutMemo = { sq = start, t = t, shut = shut }
+    return shut
+end
+
 -- The share of a blow that zombie z's clothes let through to its body (the parts a standing blow
 -- picks from, and a floor blow on the body: hands to neck), its head (head and neck) and its legs
 -- (groin to feet), on average over the parts (IsoGameCharacter.getBodyPartClothingDefense, as the
@@ -846,6 +910,7 @@ function Sense.snapshot(player, ctl)
         lx = lx, ly = ly,
         building = player:getCurrentBuilding(),
     }
+    me.shut = Sense.shutIn(ctl, player, t)
     local prev = ctl.prevZeds or {}
     local nextPrev = {}
     ctl.watched = ctl.watched or {}
@@ -897,6 +962,8 @@ function Sense.snapshot(player, ctl)
                 entry.indoors = building ~= nil
                 if me.building then entry.inside = building == me.building end
             end
+            -- Outside the room the survivor is shut in: on another floor, or on its own beyond the room's doors.
+            if me.shut then entry.shutOut = zz ~= me.z or not me.shut.inside(zx, zy) end
             local p = prev[z]
             local window = { x = zx, y = zy, t = t }
             -- How far it has come nearer by its own moving since gainT, when it last came a

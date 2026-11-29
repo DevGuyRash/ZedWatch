@@ -182,6 +182,8 @@ local function arrival(s, x, y)
         if not z.down then
             local delay = z.engaged and 0 or Threat.NOTICE
             local tz = delay + math.max(0, Planner.dist(z.x, z.y, x, y) - Model.REACH) / math.max(z.speed, 0.05)
+            -- (Into the room the survivor is shut in, no sooner than it gives: Threat's shutFor.)
+            if z.shutOut and s.shut and s.shut.inside(x, y) then tz = math.max(tz, s.shutFor) end
             if tz < best then best = tz end
         end
     end
@@ -239,8 +241,11 @@ local function windowOffers(ctl, player, snap, s, t, out)
         if e.kind == "window" and (ctl.badWindows[e.obj] or -1) < t then
             local nearX, nearY, farX, farY = e.outX, e.outY, e.x, e.y
             if me.indoors then nearX, nearY, farX, farY = e.x, e.y, e.outX, e.outY end
-            local walk = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed
-            local steps, time = windowSteps(player, e.obj, arrival(s, nearX, nearY) - walk, ctl.opts.glassEmergency)
+            -- (Shut in a room, a window beyond its doors is got to only through what is behind them.)
+            if me.shut and not me.shut.inside(nearX, nearY) then nearX = nil end
+            local walk = nearX and Planner.dist(me.x, me.y, nearX, nearY) / mySpeed
+            local steps, time
+            if nearX then steps, time = windowSteps(player, e.obj, arrival(s, nearX, nearY) - walk, ctl.opts.glassEmergency) end
             if steps then
                 out[#out + 1] = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
                     window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
@@ -363,7 +368,9 @@ local function climbOffers(ctl, player, snap, s, t, out)
             if not z.otherFloor then here = here + 1 end
         end
         local leavesRefuge = opt.down and (ctl.refuge or ctl.climbedUpT and t - ctl.climbedUpT < 3) and here == 0
-        if (ctl.badClimbs[key] or -1) < t and not leavesRefuge then
+        -- (Shut in a room, a climb beyond its doors is got to only through what is behind them.)
+        local beyond = snap.me.shut and not snap.me.shut.inside(opt.x, opt.y)
+        if (ctl.badClimbs[key] or -1) < t and not leavesRefuge and not beyond then
             local up = not opt.down
             local seconds = Climb.seconds(climber, opt.floors or 1, up)
             if opt.window then opt.exposed = Rules.facts.windows.climb + Tactics.STEP_GAP end
@@ -656,6 +663,18 @@ end
 -- as long as the doors hold (doorsHold); once one is in, this is no option any more.
 local function shelterOffers(ctl, player, snap, s, t, out)
     local me = snap.me
+    -- Shut in a room (Sense.shutIn) with nothing after the survivor in it: staying is the option, for as long as the room
+    -- holds against all those outside it (Rules.shutHolds).
+    if me.shut then
+        local k = 0
+        for _, z in ipairs(s.engaged) do
+            if not z.shutOut then return end
+            if not z.down then k = k + 1 end
+        end
+        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z,
+            act = { seconds = 0, away = true, holds = Rules.shutHolds(me.shut, k, Rules.doom) } }
+        return
+    end
     if not me.building or breached(s) then return end
     local work = doorWork(ctl, player, snap, s, t)
     local door = work[1]
@@ -691,7 +710,7 @@ function Tactics.hideSpot(ctl, snap, s)
         for dx = -8, 8, 2 do
             local x, y = math.floor(me.x) + dx + 0.5, math.floor(me.y) + dy + 0.5
             local sq = Sense.squareAt(x, y, me.z)
-            if sq and sq:getBuilding() == me.building and world:walkable(x, y, me.z) then
+            if sq and sq:getBuilding() == me.building and (not me.shut or me.shut.inside(x, y)) and world:walkable(x, y, me.z) then
                 local seen, nearest = 0, 1e9
                 for _, z in ipairs(watchers) do
                     local d = Planner.dist(z.x, z.y, x, y)
@@ -709,6 +728,8 @@ end
 function Tactics.shelter(ctl, player, snap, s, t)
     ctl.tactic = "shelter"
     local me = snap.me
+    -- Shut in a room, it stays in it: the doors to see to are the room's own, and those are shut already.
+    if me.shut then ctl.secure = nil end
     local sec = ctl.secure
     if sec and t - sec.started > 10 then sec, ctl.secure = nil, nil end
     if sec then
@@ -740,7 +761,7 @@ function Tactics.shelter(ctl, player, snap, s, t)
         end
         return
     end
-    for _, w in ipairs(doorWork(ctl, player, snap, s, t)) do
+    for _, w in ipairs(me.shut and {} or doorWork(ctl, player, snap, s, t)) do
         if w.reachable then
             ctl.secure = { entry = w.entry, started = t }
             ctl.gait = (w.theirs - w.mine < 3) and "run" or "walk"

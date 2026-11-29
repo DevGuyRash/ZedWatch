@@ -153,3 +153,17 @@ T.case("a pursuer knocked down is no pursuer while it lies, but is still hunting
     T.eq(#s.engaged, 0, "not engaged while down")
     T.truthy(down.hunting, "still hunting")
 end)
+
+T.case("shut in a room, one beyond its door is no nearer than the door's hold, and never at hand", function()
+    -- Two fast shamblers two tiles off, through a door that holds three of their blows a second for ten seconds: the
+    -- door's health over their blows (Rules.doorHolds), two of them at it.
+    local Rules = require "ZedWatch/Rules"
+    local health = 10 * 2 * Rules.doom.thumpRate * Rules.engine.zombieStrength[2]
+    local shut = { inside = function(x) return x < 1 end, lore = {},
+        entries = { { kind = "door", x = 0.5, y = 0.5, outX = 1.5, outY = 0.5, health = health, locked = true } } }
+    local zeds = { T.zed(1, 2, 0, Model.FAST, { targetsMe = true, shutOut = true }), T.zed(2, 2, 0.5, Model.FAST, { targetsMe = true, shutOut = true }) }
+    local s = Threat.assess({ t = 0, me = { x = 0, y = 0, z = 0, shut = shut }, zeds = zeds }, Model.new(), Threat.newMemory())
+    T.eq(s.adjacent, 0, "none at hand through the door")
+    T.truthy(s.minTtc >= 10 - 1e-9, "none sooner than the door gives: " .. s.minTtc)
+    T.truthy(s.level ~= Threat.CRITICAL and s.level ~= Threat.DANGER, "no danger yet: " .. tostring(s.level))
+end)

@@ -111,6 +111,17 @@ function Threat.assess(snap, model, memory)
     for id, untilT in pairs(memory.engagedUntil) do
         if untilT <= now then memory.engagedUntil[id] = nil end
     end
+    -- Shut in a room (Sense.shutIn), one outside it is at the survivor no sooner than the room gives, at the worst to
+    -- every one of them at once (Rules.shutHolds).
+    local shutFor = 0
+    if me.shut then
+        local k = 0
+        for _, z in ipairs(snap.zeds) do
+            if z.shutOut and not z.down then k = k + 1 end
+        end
+        shutFor = Rules.shutHolds(me.shut, k, Rules.doom)
+        s.shut, s.shutFor = me.shut, shutFor
+    end
     for _, z in ipairs(snap.zeds) do
         -- A pursuer one floor up or down is still coming, by way of the stairs.
         if z.z ~= nil and z.z ~= me.z and math.abs(z.z - me.z) == 1 and z.targetsMe and not z.down then
@@ -120,7 +131,7 @@ function Threat.assess(snap, model, memory)
             memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
             local d = z.dist + Threat.STAIRS_DETOUR
             z.dist = d
-            z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05)
+            z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0)
             s.engaged[#s.engaged + 1] = z
             if d < s.nearestEngaged then s.nearestEngaged = d end
             if z.ttc < s.minTtc then s.minTtc = z.ttc end
@@ -137,7 +148,7 @@ function Threat.assess(snap, model, memory)
             z.hunting = (memory.engagedUntil[z.id] or -1) > now
             z.engaged = z.hunting and not z.down
             if z.dist < s.nearest then s.nearest = z.dist end
-            if z.dist <= Model.REACH + 0.5 and not z.down then s.adjacent = s.adjacent + 1 end
+            if z.dist <= Model.REACH + 0.5 and not z.down and not z.shutOut then s.adjacent = s.adjacent + 1 end
             if not z.down then
                 s.horde = s.horde + 1
                 local k = Threat.sector(z.x - me.x, z.y - me.y)
@@ -145,7 +156,7 @@ function Threat.assess(snap, model, memory)
             end
             if z.engaged then
                 s.engaged[#s.engaged + 1] = z
-                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05)
+                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0)
                 if z.dist < s.nearestEngaged then s.nearestEngaged = z.dist end
                 if z.ttc < s.minTtc then s.minTtc = z.ttc end
                 -- Far, slow pursuers do not set the pace; a sprinter at 30 tiles does.
@@ -155,7 +166,7 @@ function Threat.assess(snap, model, memory)
                     s.fastestClass = z.class
                 end
             else
-                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05)
+                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0)
                 s.idle[#s.idle + 1] = z
             end
         end

@@ -220,3 +220,37 @@ T.case("a window holds until it is broken and the first zombie has climbed throu
     T.near(Rules.windowHolds(200, 1, { strength = 2, cognition = 1 }, D, true), 200 / 2.4 + climb, 1e-6, "unless it is locked")
     T.eq(Rules.windowHolds(200, 0, { strength = 2 }, D), math.huge, "nobody after the survivor")
 end)
+
+-- Shut in a room (Sense.shutIn): the room is x from -3 to 1 and y from -2 to 2, its one door on the edge at x = 1
+-- (inside 0.5, outside 1.5). Three fast shamblers wait outside it. The door's health is set so that three of them take
+-- twelve seconds to break it at the worst (Rules.doorHolds: health over their blows a second, the engine's formula).
+local room = { inside = function(x, y) return x >= -3 and x < 1 and y >= -2 and y < 2 end, lore = {},
+    entries = { { kind = "door", x = 0.5, y = 0.5, outX = 1.5, outY = 0.5, locked = true,
+        health = 12 * 3 * D.thumpRate * Rules.engine.zombieStrength[2] } } }
+local outside = function() return { zed(1, 3, 0, 1.9, { shutOut = true }), zed(2, 3, 1, 1.9, { shutOut = true }),
+    zed(3, 4, 0, 1.9, { shutOut = true }) } end
+
+T.case("the weakest of a room's doors and windows is the gate, and holds as that one does", function()
+    local weak = { kind = "door", health = 50, locked = true }
+    local held, gate = Rules.shutHolds({ lore = {}, entries = { { kind = "door", health = 100, locked = true }, weak } }, 3, D)
+    T.truthy(gate == weak, "the gate is the weaker door")
+    T.near(held, Rules.doorHolds(50, 3, {}, D, true), 1e-9, "it holds as that door does")
+    T.eq(Rules.shutHolds({ lore = {}, entries = { weak } }, 1, D), math.huge, "one zombie alone never breaks a door")
+end)
+
+T.case("shut in a room, those outside it come at the survivor no sooner than its door gives", function()
+    local c = cast(outside(), D, { shut = room })
+    for i = 1, c.n do T.truthy(c.zw[i] >= 12 - 1e-9, "none is in before the door gives: " .. c.zw[i]) end
+    T.truthy(c.zw[2] > c.zw[1] and c.zw[3] > c.zw[2], "they come in one after another")
+    local shut = Rollout.play(c, { fight = true, horizon = 11 })
+    T.truthy(shut.bites == 0 or shut.at >= 12, "no bite before the door gives: " .. tostring(shut.at))
+    -- The same three without the door: within a second and a half they are at the survivor.
+    local open = Rollout.play(cast({ zed(1, 3, 0, 1.9), zed(2, 3, 1, 1.9), zed(3, 4, 0, 1.9) }, D), { fight = true, horizon = 11 })
+    T.truthy(open.close < 1.5, "without the door they come on: " .. open.close)
+end)
+
+T.case("going out of the room opens its door to those behind it", function()
+    -- Out through the door and five tiles on, at a run: past the three that were waiting at it.
+    local out = Rollout.play(cast(outside(), D, { shut = room }), { path = path(5, 0, 3.7, 5), gait = "run", speed = 3.7, horizon = 11 })
+    T.truthy(out.bites >= 1 and out.at < 12, "they bite it as it goes out, long before the door would have given: " .. tostring(out.at))
+end)

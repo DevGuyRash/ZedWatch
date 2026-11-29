@@ -85,16 +85,30 @@ function Rollout.cast(v, R)
         knock = prof.unarmed and Rules.shoveKnock(v.character or { strength = me.strength, endurance = Rules.enduranceLevel(me.endurance),
             heavy = me.heavyLoad, panic = me.panic }) * R.knockdown or (prof.crit or 0) * R.crits,
         zx = {}, zy = {}, zv = {}, zl = {}, zw = {}, zh = {}, zk = {}, zt = {}, zc = {}, zf = {}, zs = {}, zm = {}, zb = {}, ref = {},
+        zd = {}, zg = {},
     }
+    -- Shut in a room (Sense.shutIn), those outside it come in only once its weakest door or window gives to all of them
+    -- (Rules.shutHolds), by that one, one body after another, and none before its own walk to it; none at all where the
+    -- room does not give.
+    local shut, opens, gate = me.shut, huge, nil
+    if shut then
+        local k = 0
+        for _, z in ipairs(v.summary.all) do
+            if z.shutOut and not z.dead and not z.down then k = k + 1 end
+        end
+        opens, gate = Rules.shutHolds(shut, k, R)
+        c.inside = shut.inside
+    end
     local list, key = {}, {}
     for i, z in ipairs(v.summary.all) do
-        if not z.otherFloor and not z.dead then
+        if not z.otherFloor and not z.dead and not (z.shutOut and not gate) then
             list[#list + 1] = z
-            key[z] = Combat.reachTime(me, z) + i * 1e-9
+            key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0) + i * 1e-9
         end
     end
     table.sort(list, function(a, b) return key[a] < key[b] end)
     local n = min(#list, Rollout.ZEDS)
+    local queued = -huge   -- (when the last one came in through the gate)
     for i = 1, n do
         local z = list[i]
         local held = z.stateFor or 0
@@ -119,13 +133,21 @@ function Rollout.cast(v, R)
             stays = true
         end
         c.zx[i], c.zy[i], c.zv[i] = z.x, z.y, max(z.speed or 0.6, 0.05)
+        if z.shutOut then
+            -- (At the gate once it has walked there and those before it are through, and in when the gate gives. The
+            -- survivor going out of the room opens the door on it where it is: `zg`, the wait it has of its own.)
+            local through = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.bodyGap / c.zv[i])
+            queued = through
+            c.zx[i], c.zy[i], c.zd[i], c.zg[i] = gate.x, gate.y, true, wait
+            wait = through
+        end
         c.zl[i] = z.crawling and 0 or max(z.speed or 0, (z.lunge or R.lungeSpeed or 0) * R.lungeShare)
         c.zw[i], c.zf[i], c.zs[i] = wait, floor, stays
         -- One that stays is walked up to (an option's `meet`) when it stands off, when it is as good as on the survivor
         -- already, or when the player wants the area cleared.
         -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
         -- shelter or into its hands), nor one the path finder found no way to.
-        local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.unreachable
+        local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.unreachable or z.shutOut
         c.zm[i] = not apart and (not stays or after or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
         c.zh[i] = z.health or Rules.zombieHealth(R, v.toughness)
         c.zk[i], c.zt[i], c.zc[i] = z.hits or 0, z.takes or 1, z.crawling and true or false
@@ -155,12 +177,15 @@ function Rollout.play(c, opt)
     local H0 = H
     local n = c.n
     local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
-    local held, bite, dead, drop, lands, fair = {}, {}, {}, {}, {}, {}
+    local held, bite, dead, drop, lands, fair, door = {}, {}, {}, {}, {}, {}, {}
     for i = 1, n do
         zx[i], zy[i], zw[i], zh[i], zk[i], zs[i], zf[i] = c.zx[i], c.zy[i], c.zw[i], c.zh[i], c.zk[i], c.zs[i], c.zf[i]
         held[i], drop[i] = 0, 0
         bite[i] = c.zb[i]
+        door[i] = c.zd[i]
     end
+    -- (Shut in a room: still in it, the survivor has those outside it behind the door.)
+    local inRoom = c.inside ~= nil
     local zv, zl, zt, zc, zm = c.zv, c.zl, c.zt, c.zc, c.zm
     local x, y, fx, fy, e = c.x, c.y, c.fx, c.fy, c.endurance
     local t, free, strikeFrom = 0, c.busy, c.busy
@@ -192,6 +217,16 @@ function Rollout.play(c, opt)
 
     local leave = opt.leave
     while t < H - 1e-9 do
+        -- Out of the room, its door is open to those behind it: they come on from where they are.
+        if inRoom and not c.inside(x, y) then
+            inRoom = false
+            for i = 1, n do
+                if door[i] then
+                    door[i], zw[i] = false, min(zw[i], max(0, c.zg[i] - t))
+                    zx[i], zy[i] = c.ref[i].x, c.ref[i].y
+                end
+            end
+        end
         -- A fight that is left at `leave`: once free of what it is committed to, the survivor goes, along the path (on
         -- from where backing off has brought it, or from where it stands).
         if fight and leave and t >= leave - 1e-9 and t >= free - 1e-9 and not blowAt then
@@ -221,7 +256,7 @@ function Rollout.play(c, opt)
                         if d < close then close = d end
                         if bite[i] and (not urgentAt or bite[i] < urgentAt) then urgent, urgentAt = i, bite[i] end
                         if d <= reach and (not nearD or d < nearD) then near, nearD = i, d end
-                    elseif d <= reach and (not lyingD or d < lyingD) and (c.canStomp or not zf[i])
+                    elseif d <= reach and not door[i] and (not lyingD or d < lyingD) and (c.canStomp or not zf[i])
                         and away > late + max(zf[i] and c.floorHitAt or c.hitAt, (zf[i] and c.floorSwing or c.swing) + c.shoveHitAt + R.timing - biteLead) then
                         -- (Struck as it reels or lies only where the blow lands before it is up, and the strike is over in time
                         -- to answer its first bite with a shove: a stomp begun as it rises leaves the survivor stamping as it
