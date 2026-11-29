@@ -138,7 +138,6 @@ function Lab.drop(fullType)
     return fullType .. " dropped"
 end
 
-function commands.drop(a) return Lab.drop(a[1]) end
 
 function Lab.strip()
     local p = Lab.player()
@@ -244,6 +243,7 @@ function Lab.injure(partName, kind, value)
 end
 
 function commands.injure(a) return Lab.injure(a[1], a[2], tonumber(a[3])) end
+function commands.drop(a) return Lab.drop(a[1]) end
 
 -- Endurance is server-authoritative in multiplayer: a client-side value is overwritten.
 function commands.endurance(a)

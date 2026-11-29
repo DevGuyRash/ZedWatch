@@ -164,8 +164,22 @@ fn globals() -> Result<()> {
     let mut files: Vec<std::path::PathBuf> = vec![dir.join("ZedWatch_Main.lua")];
     files.extend(std::fs::read_dir(dir.join("ZedWatch"))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "lua")));
     files.sort();
+    // The lab's own fixtures too, which may read more of the game (tests/unit/fixture-globals.txt): one that reads a
+    // table it only makes further down fails as it loads, and every scenario with it.
+    let fixture_allowed: std::collections::BTreeSet<String> = std::fs::read_to_string(root.join("tests/unit/fixture-globals.txt"))
+        .context("read tests/unit/fixture-globals.txt")?
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(|l| l.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    let mut fixtures: Vec<std::path::PathBuf> = package::files(&root.join("tests/fixtures"))?
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "lua"))
+        .collect();
+    fixtures.sort();
     let mut bad = Vec::new();
-    for file in &files {
+    for file in files.iter().chain(fixtures.iter()) {
+        let fixture = fixtures.contains(file);
         let Ok(output) = std::process::Command::new("luajit").arg("-bl").arg(file).output() else {
             println!("SKIP globals (luajit is not installed)");
             return Ok(());
@@ -175,7 +189,7 @@ fn globals() -> Result<()> {
         }
         for line in String::from_utf8_lossy(&output.stdout).lines().filter(|l| l.contains("GGET")) {
             if let Some(name) = line.rsplit('"').nth(1) {
-                if !allowed.contains(name) {
+                if !allowed.contains(name) && !(fixture && fixture_allowed.contains(name)) {
                     bad.push(format!("{} reads the global `{name}`", file.file_name().unwrap_or_default().to_string_lossy()));
                 }
             }
@@ -186,7 +200,7 @@ fn globals() -> Result<()> {
     if !bad.is_empty() {
         bail!("globals no one defines (tests/unit/globals.txt lists those that are): {}", bad.join("; "));
     }
-    println!("PASS globals ({} files)", files.len());
+    println!("PASS globals ({} files, {} fixtures)", files.len(), fixtures.len());
     Ok(())
 }
 

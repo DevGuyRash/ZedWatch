@@ -1,0 +1,6 @@
+# The globals the lab's fixtures may read beyond the mod's (tests/unit/globals.txt): more of the game's, and the
+# fixtures' own. `zw-lab unit` fails on a fixture's read of any other.
+ConnectToServer CoopCharacterCreation CoopMapSpawnSelect getFileReader getPlayerInfoPanel ISBaseTimedAction IsoUtils ISPostDeathUI
+ISWearClothing loadstring MainScreen MapSpawnSelect Metabolics triggerEvent WorldSelect addZombiesInOutfit getOnlinePlayers isServer
+sendAddItemToContainer sendRemoveItemFromContainer ZombRand ZombRandFloat
+ZWLab ZWLabBusyAction ZWLabServer
