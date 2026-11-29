@@ -125,3 +125,17 @@ T.case("how open the ground is: the share of its rim that nothing is in the way 
     local g = Route.flood(me, ground(column(false, -40, 40)), 2)
     T.near(Route.openness(g), (96 - 25 - 2 * 9) / 96, 1e-9, "a wall to the east")
 end)
+
+T.case("zombies go round a tall fence they cannot climb: the ground as they walk it", function()
+    -- A tall fence between x = 0 and x = 1 for y from -2 to 2. Flooded from (1, 0) on its far side, one at (0, 0) walks
+    -- up to y = 3, across and back down: seven straight steps (no diagonal may cut a fence's corner), 7 tiles.
+    local w = {}
+    function w:walkable() return true end
+    function w:step(x0, y0, x1, y1)
+        if y0 == y1 and math.min(x0, x1) == 0 and math.max(x0, x1) == 1 and math.abs(y0) <= 2 then return 1.0, "wall" end
+        return 0
+    end
+    local g = Route.flood({ x = 1.5, y = 0.5, z = 0 }, Route.zombieWorld(w), 1)
+    T.near(Route.walkFrom(g, 0.5, 0.5), 7, 1e-9, "round the fence")
+    T.near(Route.walkFrom(g, 1.5, 3.5), 3, 1e-9, "one on the far side walks straight")
+end)

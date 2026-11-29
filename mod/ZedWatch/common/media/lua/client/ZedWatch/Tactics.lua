@@ -622,9 +622,10 @@ local function doorWork(ctl, player, snap, s, t)
     return work
 end
 
--- How long the building's doors hold, all shut, against the zombies after the survivor (Rules.doorHolds, under the
--- worst): the least of them, as it is the first to give. All of the pursuers are taken to gather at it. (Windows are
--- not in it: a window is broken and climbed through as the game does it, and is no option here.)
+-- How long the building holds, its doors shut, against the zombies after the survivor (under the worst): the least
+-- its doors (Rules.doorHolds) and its windows (Rules.windowHolds: broken and climbed through as the game does it) hold,
+-- as the first to give lets them in. All of the pursuers are taken to gather at it. (Entries on the survivor's floor:
+-- upstairs, the ground floor's are not looked at, and the survivor counts as out of reach there as before.)
 local function doorsHold(ctl, player, snap, s, t)
     local lore, k = Sense.lore(), 0
     for _, z in ipairs(s.all) do
@@ -632,10 +633,16 @@ local function doorsHold(ctl, player, snap, s, t)
     end
     local least = math.huge
     for _, e in ipairs(Tactics.entries(ctl, player, t)) do
-        if e.kind == "door" and e.building == snap.me.building then
-            local door = e.obj
-            local locked = door:isLocked() or door:isLockedByKey()
-            least = math.min(least, Rules.doorHolds(Sense.doorHealth(door), k, lore, Rules.doom, locked))
+        if e.building == snap.me.building and (e.kind == "door" or e.kind == "window") then
+            local o = e.obj
+            local health = Sense.entryHealth(o)
+            if e.kind == "door" then
+                least = math.min(least, Rules.doorHolds(health, k, lore, Rules.doom, o:isLocked() or o:isLockedByKey()))
+            else
+                local barred = o:getBarricadeOnSameSquare() ~= nil or o:getBarricadeOnOppositeSquare() ~= nil
+                local open = not barred and (o:IsOpen() or o:isSmashed() or o:isGlassRemoved())
+                least = math.min(least, Rules.windowHolds(health, k, lore, Rules.doom, o:isLocked(), open))
+            end
         end
     end
     return least

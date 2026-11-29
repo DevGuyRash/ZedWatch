@@ -112,6 +112,28 @@ function Route.flood(me, world, speed)
     return g
 end
 
+-- How far one at (x, y) walks to the flood's start by the ground (`g`): tiles, false where no way within the flood's
+-- reach leads there, nil beyond the flood.
+function Route.walkFrom(g, x, y)
+    local cx, cy = floor(x) - g.x0, floor(y) - g.y0
+    if cx < 0 or cy < 0 or cx >= g.w or cy >= g.w then return nil end
+    local k = g.cost[cy * g.w + cx + 1]
+    if not k then return false end
+    return k / 10
+end
+
+-- The ground as zombies walk it: as `world` has it, but for the tall fences, which they do not climb (a step's time on
+-- top counted as near enough a tile's walk for them).
+function Route.zombieWorld(world)
+    local z = setmetatable({}, { __index = world })
+    function z:step(x0, y0, x1, y1, floor_)
+        local extra, kind = world:step(x0, y0, x1, y1, floor_)
+        if kind == "wall" then return nil end
+        return extra
+    end
+    return z
+end
+
 local function index(g, x, y)
     local cx, cy = floor(x) - g.x0, floor(y) - g.y0
     if cx < 0 or cy < 0 or cx >= g.w or cy >= g.w then return nil end

@@ -359,11 +359,13 @@ function Rollout.play(c, opt)
             end
             e, out.spent = e - gaitCost * dt, out.spent + max(0, gaitCost * dt)
             while bars and bars[bar] and bars[bar].t <= pt do
-                local holds = bars[bar].holds
+                local holds, round = bars[bar].holds, bars[bar].round
                 for i = 1, n do
                     if not dead[i] then
-                        -- (One a tall fence cuts off is out of the play, as a dead one is, but no kill.)
-                        if holds == huge then dead[i] = true else zw[i] = zw[i] + holds end
+                        -- (One a tall fence cuts off is out of the play, as a dead one is, but no kill; one that goes
+                        -- round it, `round` tiles more, is that much later at its own pace.)
+                        if round then zw[i] = zw[i] + round / max(zv[i], 0.05)
+                        elseif holds == huge then dead[i] = true else zw[i] = zw[i] + holds end
                     end
                 end
                 bar = bar + 1

@@ -115,7 +115,24 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
                 n = n + 1
                 px[n], py[n], pt[n] = lx, ly, t
                 bars = bars or {}
-                bars[#bars + 1] = { t = t + far / speed, holds = wall and huge or seconds }
+                -- (A tall fence holds back those behind it for as long as their way round it takes them, the extra
+                -- tiles over going straight across, from the near side to the far one by the ground as they walk it;
+                -- for good only where no way round is within the flood's reach. In the game, and in the arena's world,
+                -- they walk round: counted as gone, a fence was a refuge it was not.)
+                local round
+                if wall and world.step then
+                    -- (Once for each crossing a plan's ways have: the ground does not change within one.)
+                    local rounds = rawget(world, "zwRounds") or {}
+                    rawset(world, "zwRounds", rounds)
+                    local key = string.format("%d,%d,%d,%d", math.floor(lx), math.floor(ly), math.floor(x), math.floor(y))
+                    if rounds[key] == nil then
+                        local g = Route.flood({ x = x, y = y, z = me.z }, Route.zombieWorld(world), 1)
+                        local walk = Route.walkFrom(g, lx, ly)
+                        rounds[key] = walk and math.max(0, walk - dist(lx, ly, x, y)) or false
+                    end
+                    round = rounds[key] or nil
+                end
+                bars[#bars + 1] = { t = t + far / speed, holds = (wall and not round) and huge or seconds, round = round }
             end
             leg(x, y)
             if trips > 0 then

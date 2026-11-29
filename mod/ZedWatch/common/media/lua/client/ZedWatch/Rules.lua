@@ -557,21 +557,39 @@ function Rules.downLeft(state, held, R, lie)
     return math.max(0.1, left)
 end
 
--- How long (s) a shut door holds, with `health` left (the door's and its barricades': Sense.doorHealth), against `k`
+-- A zombie's strength under the sandbox's lore (`lore`: Sense.lore) and profile R: a random lore's at its most at the
+-- worst, its least at the best.
+local function zombieStrength(lore, R)
+    local strength = Rules.engine.zombieStrength[lore.strength or 2] or Rules.engine.zombieStrength[2]
+    if type(strength) == "table" then
+        strength = R.name == "doom" and strength[2] or R.name == "happy" and strength[1] or (strength[1] + strength[2]) / 2
+    end
+    return strength
+end
+
+-- How long (s) a shut door holds, with `health` left (the door's and its barricades': Sense.entryHealth), against `k`
 -- zombies thumping it together, under the sandbox's lore (`lore`: Sense.lore, its strength and cognition) and profile
 -- R: for good with fewer than two of them; not at all against smart zombies unless it is locked; else its health over
--- their blows a second. A random lore's strength is its most at the worst, its least at the best.
+-- their blows a second.
 function Rules.doorHolds(health, k, lore, R, locked)
     R, lore = R or Rules.doom, lore or {}
     local e = Rules.engine
     if lore.cognition == e.smartCognition and not locked then return 0 end
     if k < e.thumpersLeast then return math.huge end
-    local strength = e.zombieStrength[lore.strength or 2] or e.zombieStrength[2]
-    if type(strength) == "table" then
-        strength = R.name == "doom" and strength[2] or R.name == "happy" and strength[1] or (strength[1] + strength[2]) / 2
-    end
-    local blow = strength + (lore.strength == e.superhuman and 2 * k or 0)
+    local blow = zombieStrength(lore, R) + (lore.strength == e.superhuman and 2 * k or 0)
     return math.max(0, health) / (k * R.thumpRate * blow)
+end
+
+-- How long (s) until a zombie is in through a window (IsoWindow.Thump): one already open or broken is climbed through
+-- at once, as is one smart zombies open (not locked); a shut one takes each blow of each of the `k` thumping it, alone
+-- or not, the zombie's strength off its health (`health`: its own and its barricades'), and breaks when that is gone.
+-- Then the climb through, until the first is free inside (Rules.climbing).
+function Rules.windowHolds(health, k, lore, R, locked, open)
+    R, lore = R or Rules.doom, lore or {}
+    local climb = Rules.climbing({ kind = "window" }, 0, R).over
+    if k < 1 then return math.huge end
+    if open or (lore.cognition == Rules.engine.smartCognition and not locked) then return climb end
+    return math.max(0, health) / (k * R.thumpRate * zombieStrength(lore, R)) + climb
 end
 
 -- A zombie's climb over a fence or in through a window (GameFacts.climbs, checked against the traces).

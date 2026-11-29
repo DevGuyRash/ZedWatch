@@ -658,9 +658,9 @@ function Sense.lore()
         strength = tonumber(lore.Strength), cognition = tonumber(lore.Cognition) }
 end
 
--- What a shut door has left to take before it gives: its own health and, ahead of it, its barricades' on either side
--- (the thumps go to a barricade first: IsoDoor.getThumpableFor).
-function Sense.doorHealth(door)
+-- What a shut door or window has left to take before it gives: its own health and, ahead of it, its barricades' on
+-- either side (the thumps go to a barricade first: getThumpableFor).
+function Sense.entryHealth(door)
     local health = math.max(0, door:getHealth())
     for _, b in ipairs({ door:getBarricadeOnSameSquare(), door:getBarricadeOnOppositeSquare() }) do
         if b then health = health + math.max(0, b:getHealth()) end

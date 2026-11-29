@@ -121,6 +121,7 @@ public final class FactsProbe {
         { "zombie.ai.states.ThumpState", "*", "a thump lands a blow on the door at its clip's ThumpFrame event, one kind of thump picked as it starts (GameFacts.thumps, Rules.doorHolds)" },
         { "zombie.iso.objects.IsoDoor", "Thump", "a blow does the zombie's strength off the door's health only with two or more zombies within 1.5 tiles of the thumper, and twice their number more under superhuman strength; a smart zombie opens a door that is not locked (Rules.doorHolds)" },
         { "zombie.characters.IsoZombie", "DoZombieStats", "a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength)" },
+        { "zombie.iso.objects.IsoWindow", "Thump", "each blow takes the zombie's strength off the window's health, one zombie alone or not, and it breaks when that is gone; a smart zombie opens one that is not locked (Rules.windowHolds)" },
         { "zombie.iso.IsoMovingObject", "getSurroundingThumpers", "the zombies within 1.5 tiles of the thumper, itself among them (Rules.doorHolds)" },
         { "zombie.ai.states.ZombieOnGroundState", "*", "a downed zombie lies until its reanimate timer runs out, and one stood on has it started again whenever it is all but out (Rules.pin, Sim, Sense.lieLeft)" },
         { "zombie.characters.IsoGameCharacter", "isBeingSteppedOn", "anyone on their feet in the nine squares about it whose step meets its spine, a calf or its head (Rules.pin, Sense)" },

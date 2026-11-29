@@ -191,3 +191,32 @@ T.case("behind shut doors the survivor is out of reach for as long as they hold"
     local always = Rollout.play(cast({ zed(1, 10, 0, 0.7) }), { act = { seconds = 0, away = true } })
     T.truthy(always.away and always.slack == math.huge, "with nothing said of the doors, as before")
 end)
+
+T.case("a tall fence holds back those behind it for as long as their way round it takes", function()
+    -- The survivor walks ten tiles east at 1.9, a bar at 1 s; a zombie three tiles behind at 1 tile/s. Cut off for good
+    -- (no way round), it is out of the play; with a way round six tiles longer than straight across, it is six seconds
+    -- later, and follows.
+    local function walk(bar)
+        local p = path(10, 0, 1.9, 5)
+        p.bars = { bar }
+        return Rollout.play(cast({ zed(1, -3, 0, 1.0) }), { path = p, gait = "walk", speed = 1.9 })
+    end
+    local cut = walk({ t = 1, holds = math.huge })
+    T.eq(cut.left, 0, "cut off: nobody follows")
+    local round = walk({ t = 1, holds = 3, round = 6 })
+    T.eq(round.left, 1, "round it: it follows")
+    T.truthy(round.slack < math.huge, "and comes on: slack " .. tostring(round.slack))
+end)
+
+T.case("a window holds until it is broken and the first zombie has climbed through", function()
+    -- IsoWindow.Thump: each blow takes the zombie's strength off its health, a lone zombie's too. 200 health against
+    -- one normal zombie (3) with the quickest thump (0.8 a second): 200 / 2.4 = 83.3 s, then the climb through, at
+    -- the worst its soonest (Rules.climbing). An open or broken one is climbed through at once; smart zombies open one
+    -- that is not locked; with nobody after the survivor it holds for good.
+    local climb = Rules.climbing({ kind = "window" }, 0, D).over
+    T.near(Rules.windowHolds(200, 1, { strength = 2 }, D), 200 / 2.4 + climb, 1e-6, "shut")
+    T.near(Rules.windowHolds(200, 1, { strength = 2 }, D, false, true), climb, 1e-6, "open")
+    T.near(Rules.windowHolds(200, 1, { strength = 2, cognition = 1 }, D), climb, 1e-6, "smart zombies open it")
+    T.near(Rules.windowHolds(200, 1, { strength = 2, cognition = 1 }, D, true), 200 / 2.4 + climb, 1e-6, "unless it is locked")
+    T.eq(Rules.windowHolds(200, 0, { strength = 2 }, D), math.huge, "nobody after the survivor")
+end)
