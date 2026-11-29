@@ -103,7 +103,16 @@ function Lab.status()
         p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
         p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, Lab.kills or 0, tostring(p:isDead()),
         tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none", #used > 0 and table.concat(used, ",") or "-",
-        Lab.profileSummary(p, weapon) .. Lab.speedCheckSummary(zw.speedCheck))
+        Lab.profileSummary(p, weapon) .. Lab.speedCheckSummary(zw.speedCheck) .. Lab.limbSummary(p))
+end
+
+-- How the survivor's legs are as the game moves it (to measure a limp's pace against): its WalkInjury and WalkSpeed
+-- animation variables, getMoveSpeed (the legs' rule for walking a path) and getPathSpeed (that, by the endurance moodle).
+function Lab.limbSummary(p)
+    local function read(f) local ok, v = pcall(f); return ok and type(v) == "number" and v or -1 end
+    return string.format(" wi=%.3f ws=%.3f ms=%.3f ps=%.3f", read(function() return p:getVariableFloat("WalkInjury", 0) end),
+        read(function() return p:getVariableFloat("WalkSpeed", 0) end), read(function() return p:getMoveSpeed() end),
+        read(function() return p:getPathSpeed() end))
 end
 
 -- ZedWatch's own last check of the engine's combat speed against Rules' formula.

@@ -697,7 +697,9 @@ function Rules.combatSpeed(c, R, roll)
     s = s - SPEED.endurance * (c.endurance or 0) - SPEED.heavyLoad * (c.heavy or 0)
         + SPEED.skill * (c.weaponLevel or 0) + SPEED.fitness * (c.fitness or 0)
     if c.bagInHand then s = s * SPEED.bag end
-    s = s * (roll or R.combatRoll or SPEED.rollLow) * (c.thermo or 1)
+    -- (For a weapon not in the hands, what the engine keeps private, its clothing's and arm injuries' share, measured on
+    -- the one in them: Sense.privateShare.)
+    s = s * (roll or R.combatRoll or SPEED.rollLow) * (c.thermo or 1) * (c.privateShare or 1)
     s = math.max(SPEED.least, math.min(SPEED.most, s))
     if c.weaponType == "heavy" and c.twoHanded then s = s * SPEED.heavy end
     return s

@@ -373,6 +373,21 @@ function Sense.combatSpeedCheck(player, c)
     return live, Rules.combatSpeed(c, Rules.doom, Rules.speed.rollLow), Rules.combatSpeed(c, Rules.doom, Rules.speed.rollHigh)
 end
 
+-- What the engine's own combat speed with the weapon held makes of what Rules' formula leaves out (the survivor's
+-- clothing and arm injuries, kept private: neither hangs on the weapon), as a share of the formula's: its fastest roll
+-- over the formula's at the same roll. Nil with no weapon held, or until the engine has been asked enough.
+function Sense.privateShare(player)
+    local held = player:getPrimaryHandItem()
+    if not held or not instanceof(held, "HandWeapon") or held:isRanged() then return nil end
+    local c = Sense.character(player, held)
+    local live = c.engineSpeed
+    if not live then return nil end
+    c.engineSpeed = nil
+    local formula = Rules.combatSpeed(c, Rules.doom, Rules.speed.rollHigh)
+    if not formula or formula <= 0 then return nil end
+    return live / formula
+end
+
 -- The engine's own combat speed with the weapon held, at its fastest roll (calculateCombatSpeed: the
 -- survivor's clothing and arm injuries, which the engine keeps private, count in it). Every answer is rolled
 -- anew: the greatest of the last few, asked at most this often, which the fastest can only be over. nil
@@ -574,26 +589,70 @@ function Sense.weaponProfile(player, item)
 end
 
 -- Every usable melee weapon the survivor carries (hands, main inventory, worn bags).
-function Sense.weapons(player)
+-- Where the survivor's melee weapons are, by how near to hand: in its hands, attached (the hotbar's, its belt's and
+-- back's), loose in its main inventory, in a bag it wears or holds, in a bag within one (at any depth), and within reach
+-- about it (what the game's own loot window shows: the floor and the containers by it, and the bags in those). Each
+-- { prof (Sense.weaponProfile: the item, the survivor's skills, traits, moodles and endurance), item, source (a rank:
+-- Sense.SOURCES) }. A ranged or broken weapon is none.
+Sense.SOURCES = { hands = 1, attached = 2, inventory = 3, worn = 4, nested = 5, nearby = 6 }
+function Sense.weaponSources(player)
     local out, seen = {}, {}
-    local function add(item)
-        if item and not seen[item] and instanceof(item, "HandWeapon") then
+    local R = Sense.SOURCES
+    local hotbar = getPlayerHotbar and getPlayerHotbar(player:getPlayerNum()) or nil
+    local function add(item, source)
+        if item and not seen[item] and instanceof(item, "HandWeapon") and not item:isRanged() and not item:isBroken() then
             seen[item] = true
             local prof = Sense.weaponProfile(player, item)
-            if not prof.unarmed then out[#out + 1] = prof end
+            if not prof.unarmed then out[#out + 1] = { prof = prof, item = item, source = source } end
         end
     end
-    add(player:getPrimaryHandItem())
+    -- A container's items, and those of the bags in it, deeper ones as nested.
+    local function within(container, source, depth)
+        local items = container:getItems()
+        for i = 0, items:size() - 1 do
+            local item = items:get(i)
+            add(item, source)
+            if instanceof(item, "InventoryContainer") and depth < 8 then within(item:getInventory(), math.max(source, R.nested), depth + 1) end
+        end
+    end
+    add(player:getPrimaryHandItem(), R.hands)
+    add(player:getSecondaryHandItem(), R.hands)
     local items = player:getInventory():getItems()
     for i = 0, items:size() - 1 do
         local item = items:get(i)
-        add(item)
-        if instanceof(item, "InventoryContainer") and player:isEquippedClothing(item) then
-            local inner = item:getInventory():getItems()
-            for j = 0, inner:size() - 1 do add(inner:get(j)) end
+        if player:isAttachedItem(item) or (hotbar and hotbar:isInHotbar(item)) then add(item, R.attached) end
+    end
+    for i = 0, items:size() - 1 do
+        local item = items:get(i)
+        add(item, R.inventory)
+        if instanceof(item, "InventoryContainer") then
+            local worn = player:isEquippedClothing(item) or player:isEquipped(item)
+            within(item:getInventory(), worn and R.worn or R.nested, 1)
         end
     end
+    local loot = getPlayerLoot and getPlayerLoot(player:getPlayerNum()) or nil
+    for _, button in ipairs(loot and loot.backpacks or {}) do
+        if button.inventory and button.inventory ~= player:getInventory() then within(button.inventory, R.nearby, 1) end
+    end
     return out
+end
+
+-- How the survivor's legs are, as the game drives its movement with it: WalkInjury (getFootInjurySpeedModifier over
+-- the groin and legs: scratches, cuts, burns, deep wounds, glass, fractures, splints, bandages; negative for the left
+-- leg) and WalkSpeed (what calculateWalkSpeed leaves of the gait), the animation variables its walk, jog and sprint
+-- blend by (Model.limpShare). In multiplayer the client has them from the server.
+function Sense.walkInjury(player)
+    local ok, injury = pcall(function() return player:getVariableFloat("WalkInjury", 0) end)
+    local okS, speed = pcall(function() return player:getVariableFloat("WalkSpeed", 1) end)
+    return ok and injury or 0, okS and speed or nil
+end
+
+-- The engine's wear (InventoryItem.damageCheck, from CombatManager.processMaintenanceCheck on each hit): a hit takes a
+-- point of condition one time in the weapon's ConditionLowerChance and half the survivor's maintenance modifier
+-- together, so it has that many hits for each point it has left, as a rule.
+function Sense.hitsLeft(player, item)
+    local per = (item:getConditionLowerChance() or 0) + math.floor((player:getMaintenanceMod() or 0) / 2)
+    return math.max(0, item:getCondition() or 0) * math.max(1, per)
 end
 
 -- What the player is doing, detected generically: any timed action that is not movement is
@@ -655,7 +714,10 @@ function Sense.lore()
         -- (With it, no climb over a tall fence fails or is a struggle: Climb.wall.)
         easyClimbing = SandboxVars ~= nil and SandboxVars.EasyClimbing == true,
         -- (A zombie's strength and its cognition, by the sandbox's numbers: Rules.doorHolds.)
-        strength = tonumber(lore.Strength), cognition = tonumber(lore.Cognition) }
+        strength = tonumber(lore.Strength), cognition = tonumber(lore.Cognition),
+        -- (Zombies' speed by the sandbox: 1 sprinters, 2 fast shamblers, 3 shamblers, the engine's speed types as Model's
+        -- classes are, 4 random.)
+        speed = tonumber(lore.Speed) }
 end
 
 -- What a shut door or window has left to take before it gives: its own health and, ahead of it, its barricades' on
@@ -956,7 +1018,8 @@ function Sense.character(player, item)
         c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
         c.weaponType = Sense.weaponType(item)
         c.weaponLevel = player:getWeaponLevel(item)
-        if item == player:getPrimaryHandItem() then c.engineSpeed = Sense.engineSpeed(player, item) end
+        if item == player:getPrimaryHandItem() then c.engineSpeed = Sense.engineSpeed(player, item)
+        else c.privateShare = Sense.privateShare(player) end
     end
     c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer")
     -- Body temperature slows or speeds every swing (calculateCombatSpeed multiplies by the

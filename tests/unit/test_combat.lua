@@ -53,15 +53,6 @@ local function summary(zeds, enclosure)
     return { engaged = zeds, enclosure = enclosure or 0 }
 end
 
-T.case("any weapon beats bare hands; a nearly broken one counts less", function()
-    T.eq(Combat.score(hands), 0, "hands")
-    local worn = {}
-    for k, v in pairs(axe) do worn[k] = v end
-    worn.condition = 1
-    T.truthy(Combat.score(axe) > Combat.score(worn) and Combat.score(worn) > 0, "worn axe")
-    T.eq((Combat.best({ worn, axe })), axe, "best")
-end)
-
 T.case("what blows do is learned from the zombies they leave alive", function()
     -- Four blows that did half of what was expected of them: from then on a blow counts half. A
     -- fifth that did all of it moves that to 0.5 x 0.85 + 0.15 = 0.575; at 0.42 x 0.575 = 0.2415 a blow

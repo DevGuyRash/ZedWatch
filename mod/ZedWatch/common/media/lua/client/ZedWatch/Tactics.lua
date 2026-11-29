@@ -20,6 +20,7 @@ local Motor = require "ZedWatch/Motor"
 local Fight = require "ZedWatch/Fight"
 local Combat = require "ZedWatch/Combat"
 local Climb = require "ZedWatch/Climb"
+local Brain = require "ZedWatch/Brain"
 
 local Tactics = {}
 
@@ -102,6 +103,8 @@ function Tactics.choose(ctl, player, snap, s, t, now)
             if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end
         end or nil,
     }
+    -- (A way out at arm's length is close combat's to judge: Brain.leaves.)
+    ctx.leaves = function(c, speed) return Brain.leaves(ctx.view, c.x, c.y, speed) end
     ctl.lastPlanT = t
     if not sliced then
         local t0 = getTimestampMs()
@@ -1024,7 +1027,7 @@ function Tactics.decide(ctl, player, snap, s, t)
         local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
         if Fight.treat(ctl, player, s, t) then return end
         if Tactics.organize(ctl, player, t, budget) then return end
-        if Fight.arm(ctl, player, s, t) then return end
+        if Fight.arm(ctl, player, snap, s, t) then return end
     end
     -- One plan for the moment (Planner.decide): fight, leave along a way at a gait, or take what the game offers here.
     -- Anew every PLAN_INTERVAL and whenever the way under way has failed, never in the middle of a strike.

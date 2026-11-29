@@ -620,6 +620,39 @@ fn climb(dir: &Path, index: &BTreeMap<String, PathBuf>, scale: f64) -> Result<St
     Ok(parts.join(", "))
 }
 
+/// A movement node's 2D blend as the engine picks in it (Anim2DBlendPicker): each clip at its point, X the node's first
+/// scalar (WalkInjury: how the legs are hurt, negative the left one) and Y its second (WalkSpeed), with its pace there
+/// (its root's travel over its length, at the point's own speed scale and the sets' MotionScale), and the triangles the
+/// node blends within, by the points' places in the list (1 on), as a Lua table.
+fn limp_grid(path: &Path, index: &BTreeMap<String, PathBuf>, scale: f64) -> Result<String> {
+    let xml = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let mut ids = Vec::new();
+    let mut points = Vec::new();
+    for body in blocks(&xml, "m_2DBlends") {
+        let id = body.split("referenceID=\"").nth(1).and_then(|r| r.split('"').next()).with_context(|| format!("{}: a 2D blend without its id", path.display()))?;
+        let anim = tag(body, "m_AnimName").with_context(|| format!("{}: a 2D blend without its clip", path.display()))?;
+        let field = |name: &str| -> Result<f64> { tag(body, name).and_then(|v| v.parse().ok()).with_context(|| format!("{}: {anim} has no {name}", path.display())) };
+        let clip = index.get(&anim.to_lowercase()).with_context(|| format!("no clip {anim}"))?;
+        let pace = root_travel(clip)? / clip_seconds(clip)? * field("m_SpeedScale")? * scale;
+        ids.push(id.to_string());
+        points.push(format!("{{ {}, {}, {} }}", num(field("m_XPos")?), num(field("m_YPos")?), num(pace)));
+    }
+    let mut tris = Vec::new();
+    for body in blocks(&xml, "m_2DBlendTri") {
+        let mut corner = Vec::new();
+        for n in ["node1", "node2", "node3"] {
+            let id = tag(body, n).with_context(|| format!("{}: a blend triangle without {n}", path.display()))?;
+            let k = ids.iter().position(|i| i == id).with_context(|| format!("{}: a blend triangle names no point {id}", path.display()))?;
+            corner.push((k + 1).to_string());
+        }
+        tris.push(format!("{{ {} }}", corner.join(", ")));
+    }
+    if points.is_empty() || tris.is_empty() {
+        bail!("{} has no 2D blend", path.display());
+    }
+    Ok(format!("{{ points = {{ {} }}, tris = {{ {} }} }}", points.join(", "), tris.join(", ")))
+}
+
 fn find_clip(index: &BTreeMap<String, PathBuf>, anim: &str) -> Result<f64> {
     let path = index.get(&anim.to_lowercase()).with_context(|| format!("no clip {anim}"))?;
     clip_seconds(path)
@@ -1013,6 +1046,17 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
             bail!("no thump in {} lands a blow (ThumpFrame)", dir.display());
         }
         writeln!(out, "    thumps = {{ {} }},", thumps.join(", "))?;
+        // How the survivor's walk, jog and sprint go as its legs are hurt: each node's blend over WalkInjury and WalkSpeed.
+        let motion: f64 = tag(&std::fs::read_to_string(sets.join("Defaults.xml")).context("read AnimSets/Defaults.xml")?, "MotionScale")
+            .and_then(|v| v.parse().ok())
+            .context("AnimSets/Defaults.xml has no MotionScale")?;
+        writeln!(
+            out,
+            "    limps = {{ walk = {}, run = {}, sprint = {} }},",
+            limp_grid(&player.join("movement/defaultWalk.xml"), &index, motion)?,
+            limp_grid(&player.join("run/defaultRun.xml"), &index, motion)?,
+            limp_grid(&player.join("sprint/defaultSprint.xml"), &index, motion)?
+        )?;
         // ... and how much slower it walks and jogs among trees than on open ground: its in-trees clips' pace (their
         // speed the engine's WalkSpeedTrees, 1 for most, and a jog's 1.1 of it) over its plain ones'.
         let free = |file: &str| -> Result<f64> {

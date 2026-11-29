@@ -1,5 +1,6 @@
 local T = require "helper"
 local Model = require "ZedWatch/Model"
+local Facts = require "ZedWatch/GameFacts"
 
 T.case("player observation is bounded and smoothed", function()
     -- 100 t/s is clamped to 1.9*1.6=3.04; new = 0.9*1.9 + 0.1*3.04 = 2.014
@@ -56,4 +57,23 @@ T.case("a timed action takes the ticks it names, as the survivor's moods have th
     T.near(Motor.seconds({ maxTime = 120, adjustMaxTime = function(_, ticks) return ticks * 1.5 end }), 3.75, 1e-9, "unhappy hands")
     T.near(Motor.seconds({ maxTime = 1, adjustMaxTime = function() error("instant") end }), 1 / 48, 1e-9, "at once")
     T.eq(Motor.seconds({ maxTime = -1 }), 0, "one without an end of its own")
+end)
+
+T.case("a limp slows each gait as the game's own limping clips go", function()
+    -- GameFacts.limps.walk at full speed (WalkSpeed 1): the walk 1.8142, a light limp (WalkInjury 0.5) 1.5118, a heavy
+    -- one (1) 0.7559, either leg. Halfway to a light limp the blend is halfway between the walk and it.
+    local P = Facts.limps.walk.points
+    local walk, light, heavy = P[5][3], P[1][3], P[3][3]
+    T.near(Model.limpShare("walk", 0.5, 1), light / walk, 1e-6, "light limp")
+    T.near(Model.limpShare("walk", -0.5, 1), light / walk, 1e-6, "light limp, the left leg")
+    T.near(Model.limpShare("walk", 0.25, 1), (walk + light) / 2 / walk, 1e-6, "a quarter")
+    T.near(Model.limpShare("walk", 1, 1), heavy / walk, 1e-6, "heavy limp")
+    T.eq(Model.limpShare("walk", 0, 1), 1, "unhurt")
+    -- What is seen while limping is learned of the survivor unhurt: the walk it then gives is the limp's share of that.
+    local m = Model.new()
+    m:setLimp(1, 1, "walk")
+    local unhurt = m.player.walk
+    for _ = 1, 200 do m:observePlayer("walk", unhurt * heavy / walk) end
+    T.near(m.player.walk, unhurt, 1e-6, "learned unhurt")
+    T.near(m:playerSpeed("walk"), unhurt * heavy / walk, 1e-6, "walks at the limp's share of it")
 end)

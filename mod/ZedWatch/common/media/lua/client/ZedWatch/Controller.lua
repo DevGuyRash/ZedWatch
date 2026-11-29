@@ -155,7 +155,10 @@ local function watchBlocked(ctl, player, t)
     ctl.watch = { x = x, y = y, t = t }
 end
 
-local function calibrate(ctl, snap, t)
+local function calibrate(ctl, player, snap, t)
+    -- (The legs as the game has them now, before anything is planned or learned of a gait: Model.limpShare.)
+    local injury, walkSpeed = Sense.walkInjury(player)
+    ctl.model:setLimp(injury, walkSpeed, ctl.gait)
     local last = ctl.lastSample
     ctl.lastSample = { x = snap.me.x, y = snap.me.y, t = t, gait = ctl.gait, moving = ctl.moving and ctl.motor.status == "working" }
     if not (last and last.moving and ctl.lastSample.moving and last.gait == ctl.gait) then return end
@@ -200,7 +203,7 @@ local function think(ctl, player, t)
         if not z.down and z.dist < 4 then obstacles[#obstacles + 1] = { x = z.x, y = z.y } end
     end
     ctl.motor.obstacles = obstacles
-    calibrate(ctl, snap, t)
+    calibrate(ctl, player, snap, t)
     ctl.activity = Sense.activity(player, ctl, t)
     if ctl.mode == "armed" then
         local d = Trigger.evaluate({

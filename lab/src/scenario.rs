@@ -428,6 +428,43 @@ fn fights() -> Vec<Scenario> {
     rest.seconds = 50;
     rest.expect_tactic = Some("rest");
     list.push(rest);
+    // Hurt: the survivor's legs and arms injured with the game's own body-part setters (the server's, `injure`), the game
+    // working out from them how it limps and swings and ZedWatch reading that live (WalkInjury, the engine's combat
+    // speed). Judged by survival: hurt, leaving can be the better choice, and what was removed is reported beside it.
+    let hurt = |name, summary, spawns, weapon: Option<&'static str>, setup: Vec<&'static str>| {
+        let mut sc = fight(name, summary, FIELD, spawns, weapon, 0, 75);
+        sc.setup = setup;
+        sc
+    };
+    list.push(hurt("hurt-limp-fracture", "A fresh fracture in the right shin, two fast shamblers and an axe",
+        vec![s(11.0, 1.0, 1, "fast", 0.0), s(-9.0, 4.0, 1, "fast", 0.0)], Some("Base.Axe"), vec!["server:injure LowerLeg_R fracture 25"]));
+    list.push(hurt("hurt-limp-splinted", "A splinted fracture in the left shin, three shamblers and a baseball bat",
+        vec![s(10.0, 0.0, 3, "shambler", 2.5)], Some("Base.BaseballBat"), vec!["server:injure LowerLeg_L splint 3"]));
+    list.push(hurt("hurt-arm-fracture", "A fresh fracture in the right forearm, three shamblers and a baseball bat",
+        vec![s(10.0, 0.0, 3, "shambler", 2.5)], Some("Base.BaseballBat"), vec!["server:injure ForeArm_R fracture 25"]));
+    list.push(hurt("hurt-glass-deep", "Glass in the right hand and a bandaged deep wound in the left thigh, two fast shamblers and an axe",
+        vec![s(11.0, 1.0, 1, "fast", 0.0), s(-9.0, 4.0, 1, "fast", 0.0)], Some("Base.Axe"),
+        vec!["server:injure Hand_R glass", "server:injure UpperLeg_L deep"]));
+    list.push(hurt("hurt-random", "Three injuries drawn at random, six shamblers closing in and an axe",
+        vec![s(9.0, 0.0, 2, "shambler", 1.5), s(-8.0, 3.0, 2, "shambler", 1.5), s(1.0, -10.0, 2, "shambler", 1.5)], Some("Base.Axe"),
+        vec!["server:injure random 3"]));
+    // Arming: the weapon ZedWatch fares best with, from wherever it is (Sense.weaponSources), equipped the game's own way
+    // while there is time.
+    let arm = |name, summary, items: Vec<(&'static str, u32, &'static str)>, setup: Vec<&'static str>| {
+        let mut sc = fight(name, summary, FIELD, vec![s(18.0, 0.0, 1, "shambler", 0.0)], None, 1, 75);
+        sc.items = items;
+        sc.setup = setup;
+        sc.expect_tactic = Some("arm");
+        sc
+    };
+    list.push(arm("arm-from-inventory", "Bare-handed with an axe in the pack, one shambler coming: arm, then kill it",
+        vec![("Base.Axe", 1, "carry")], vec![]));
+    list.push(arm("arm-swap-better", "A plank in the hands and an axe in the pack, one shambler coming: take the axe, then kill it",
+        vec![("Base.Plank", 1, "equip"), ("Base.Axe", 1, "carry")], vec![]));
+    list.push(arm("arm-from-floor", "Bare-handed with an axe on the floor at the feet, one shambler coming: pick it up, then kill it",
+        vec![], vec!["server:drop Base.Axe"]));
+    list.push(hurt("hurt-random-sprinter", "Two injuries drawn at random, one sprinter charging and an axe",
+        vec![s(20.0, 0.0, 1, "sprinter", 0.0)], Some("Base.Axe"), vec!["server:injure random 2"]));
     list
 }
 

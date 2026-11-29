@@ -9,3 +9,6 @@ instanceItem instanceof ISAddSheetRope ISApplyBandage isClient ISClimbLadderActi
 ISInventoryTransferAction ISLockDoor IsoDirections IsoFlagType IsoObjectType ISOpenCloseWindow IsoWindow IsoZombie ISRemoveBrokenGlass ISSitOnGround
 ISSmashWindow ISTimedActionQueue ISUIElement ISWalkToTimedAction ItemBodyLocation ItemTag Keyboard LosUtil MoodleType Perks PZAPI SafeHouse SandboxVars
 setGameSpeed UIFont Vector2 WeaponCategory WeaponType ZedWatch
+ISInventoryPaneContextMenu
+getPlayerHotbar
+getPlayerLoot

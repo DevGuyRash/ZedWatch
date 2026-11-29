@@ -336,16 +336,46 @@ function Motor.face(player, zombie)
     player:faceThisObject(zombie)
 end
 
--- Equip a melee weapon with the vanilla action (both hands for two-handed weapons), after
--- taking it out of a bag first when needed.
-function Motor.equip(m, player, item)
-    local inv = player:getInventory()
-    if item:getContainer() ~= inv then
-        local move = ISInventoryTransferAction:new(player, item, item:getContainer(), inv)
-        move.zedwatch = true
-        ISTimedActionQueue.add(move)
+-- The timed actions one of the game's own routines queues (`fn`), taken instead of queued: what the game would do, as
+-- the game does it, to be timed (Motor.seconds) or queued as ZedWatch's own. Nil where the routine failed.
+function Motor.captured(fn)
+    local add, actions = ISTimedActionQueue.add, {}
+    ISTimedActionQueue.add = function(action) actions[#actions + 1] = action; return action end
+    local ok = pcall(fn)
+    ISTimedActionQueue.add = add
+    return ok and actions or nil
+end
+
+-- What getting a melee weapon into the hands takes, the game's own way: from the hotbar where it is attached
+-- (ISHotbar.equipItem), otherwise as the inventory's menu does it, out of a bag, a bag in a bag, the floor or a
+-- container about first (ISInventoryPaneContextMenu.equipWeapon, both hands for a two-handed weapon).
+local function equipping(player, item, attached)
+    return function()
+        if attached then getPlayerHotbar(player:getPlayerNum()):equipItem(item)
+        else ISInventoryPaneContextMenu.equipWeapon(item, true, item:isTwoHandWeapon(), player:getPlayerNum()) end
     end
-    Motor.queue(m, player, ISEquipWeaponAction:new(player, item, 50, true, item:isTwoHandWeapon()), "equip")
+end
+
+-- How long (s) getting it into the hands takes this survivor now, as the inventory's menu would (the hotbar's own
+-- equip is quicker, but is not played out to time it: it can drop what is in the hands as it is called).
+function Motor.fetchSeconds(player, item)
+    local actions = Motor.captured(equipping(player, item, false))
+    if not actions then return math.huge end
+    local total = 0
+    for _, action in ipairs(actions) do total = total + Motor.seconds(action) end
+    return total
+end
+
+-- Equip a melee weapon the game's own way (above), every action ZedWatch's.
+function Motor.equip(m, player, item, attached)
+    local actions = Motor.captured(equipping(player, item, attached and getPlayerHotbar and getPlayerHotbar(player:getPlayerNum()) ~= nil))
+    if not actions or #actions == 0 then return false end
+    for k = 1, #actions - 1 do
+        actions[k].zedwatch = true
+        ISTimedActionQueue.add(actions[k])
+    end
+    Motor.queue(m, player, actions[#actions], "equip")
+    return true
 end
 
 -- Sit on the ground to recover endurance faster (vanilla action).

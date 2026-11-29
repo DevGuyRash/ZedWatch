@@ -168,30 +168,6 @@ function Combat.killEndurance(prof, learned, endurance, me, z)
     return Combat.blowsToKill(prof, learned, endurance, z) * (prof.endurance or 0.01)
 end
 
--- How good a weapon is for getting out alive: kills per second, with reach (striking
--- before a zombie can grab), multi-hit and endurance economy, discounted when it is about
--- to break. Bare hands score 0: any real weapon beats them.
-function Combat.score(prof)
-    if prof.unarmed or (prof.damage or 0) <= 0 or (prof.swing or 0) <= 0 then return 0 end
-    local perSecond = 1 / Combat.killSeconds(prof)
-    local reach = 1 + math.max(0, (prof.range or 1) - Model.REACH) * 0.8
-    local crowd = 1 + math.max(0, math.min(prof.hits or 1, 3) - 1) * 0.25
-    local stamina = 1 / (1 + (prof.endurance or 0.01) * 30)
-    local wear = 1
-    if prof.condition and prof.condition <= 1 then wear = 0.35 elseif prof.condition and prof.condition <= 3 then wear = 0.8 end
-    return perSecond * reach * crowd * stamina * wear
-end
-
--- Pick the best profile from a list; returns it and its score.
-function Combat.best(profiles)
-    local best, bestScore = nil, 0
-    for _, p in ipairs(profiles) do
-        local sc = Combat.score(p)
-        if sc > bestScore then best, bestScore = p, sc end
-    end
-    return best, bestScore
-end
-
 -- What this session's blows do: a running average of the damage each has done a zombie that
 -- lived, over what was expected of it. One blow rolls widely, so it counts only once several have
 -- been seen; a blow that kills shows only that it did enough, and is left out.

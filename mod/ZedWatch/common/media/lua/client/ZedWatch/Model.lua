@@ -69,12 +69,63 @@ local function clamp(v, lo, hi)
 end
 Model.clamp = clamp
 
--- Fold an observed speed into the running estimate. Observations are bounded to a plausible
--- band around the prior so a teleport, a vault or a stalled frame cannot poison the model.
+-- How the survivor's pace at a gait goes as its legs are hurt (GameFacts.limps: the gait's movement node blends its
+-- clips over WalkInjury, x, how the legs are hurt, and WalkSpeed, y, as Anim2DBlendPicker does): the blended pace at
+-- (x, y) over the healthy one at (0, y). Within one of the node's triangles the blend is by the point's barycentric
+-- weights; outside them, at the nearest point of their edges.
+local function blend(grid, x, y)
+    local P = grid.points
+    local best, bestD
+    for _, t in ipairs(grid.tris) do
+        local a, b, c = P[t[1]], P[t[2]], P[t[3]]
+        local det = (b[2] - c[2]) * (a[1] - c[1]) + (c[1] - b[1]) * (a[2] - c[2])
+        if math.abs(det) > 1e-12 then
+            local wa = ((b[2] - c[2]) * (x - c[1]) + (c[1] - b[1]) * (y - c[2])) / det
+            local wb = ((c[2] - a[2]) * (x - c[1]) + (a[1] - c[1]) * (y - c[2])) / det
+            local wc = 1 - wa - wb
+            if wa >= -1e-9 and wb >= -1e-9 and wc >= -1e-9 then return wa * a[3] + wb * b[3] + wc * c[3] end
+            -- (Outside it: the nearest point of its edges, for the clamp below.)
+            for _, e in ipairs({ { a, b }, { b, c }, { c, a } }) do
+                local p, q = e[1], e[2]
+                local dx, dy = q[1] - p[1], q[2] - p[2]
+                local l2 = dx * dx + dy * dy
+                local u = l2 > 0 and clamp(((x - p[1]) * dx + (y - p[2]) * dy) / l2, 0, 1) or 0
+                local px, py = p[1] + u * dx, p[2] + u * dy
+                local d = (x - px) ^ 2 + (y - py) ^ 2
+                if not bestD or d < bestD then bestD, best = d, p[3] + u * (q[3] - p[3]) end
+            end
+        end
+    end
+    return best
+end
+function Model.limpShare(gait, injury, speed)
+    local grid = Facts.limps and Facts.limps[gait == "sneak" and "walk" or gait]
+    if not grid or not injury or math.abs(injury) < 1e-6 then return 1 end
+    local y = speed or 1
+    local hurt, whole = blend(grid, injury, y), blend(grid, 0, y)
+    if not hurt or not whole or whole <= 0 then return 1 end
+    return clamp(hurt / whole, 0, 1)
+end
+
+-- How the survivor's legs are now, as the game has them (Sense.walkInjury: WalkInjury and WalkSpeed, for `gait`).
+function Model:setLimp(injury, speed, gait)
+    self.limp = { injury = injury or 0, speed = speed, gait = gait }
+end
+
+-- What the limp leaves of a gait's pace: at the gait it goes at now by the game's WalkSpeed, at another at its fullest.
+function Model:limpOf(gait)
+    local l = self.limp
+    if not l or (l.injury or 0) == 0 then return 1 end
+    return Model.limpShare(gait, l.injury, gait == l.gait and l.speed or 1)
+end
+
+-- Fold an observed speed into the running estimate, of the survivor unhurt (what the limp leaves of it divided out).
+-- Observations are bounded to a plausible band around the prior so a teleport, a vault or a stalled frame cannot poison
+-- the model.
 function Model:observePlayer(gait, speed)
     local prior = Model.playerPrior[gait]
     if not prior or speed <= 0.05 then return end
-    local bounded = clamp(speed, prior * 0.4, prior * 1.6)
+    local bounded = clamp(speed / math.max(self:limpOf(gait), 0.05), prior * 0.4, prior * 1.6)
     self.player[gait] = self.player[gait] * 0.9 + bounded * 0.1
 end
 
@@ -100,7 +151,7 @@ end
 
 function Model:playerSpeed(gait)
     if gait == "stop" then return 0 end
-    return self.player[gait] or Model.playerPrior.walk
+    return (self.player[gait] or Model.playerPrior.walk) * self:limpOf(gait)
 end
 
 -- A zombie's pace (tiles/s): its walk type's, scaled by what this session has seen of its class.

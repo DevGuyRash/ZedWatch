@@ -99,7 +99,8 @@ function Arena.weapon(name, char)
         -- (A knife's blow is critical only as its jaw stab, which is not in the model.)
         crit = w.type ~= "knife" and Rules.critChance(w.crit, char) or 0,
         damage = Rules.damage(w.minDamage, w.maxDamage, char and char.weaponLevel or 0, nil, char and
-            { panic = char.panic, stress = char.stress, tired = char.tired, oneHanded = char.oneHandedTwoHander })
+            { panic = char.panic, stress = char.stress, tired = char.tired, oneHanded = char.oneHandedTwoHander,
+                pain = char.armPain and Rules.painDivide(char.armPain) or nil })
             * Rules.rangeDel(at, w.range),
         endurance = Rules.swingEndurance({ weight = w.weight, mod = w.enduranceMod, wrongHands = char and char.oneHandedTwoHander }),
     }
@@ -224,6 +225,21 @@ end
 -- scene by up to 20 degrees, and move each zombie (but those behind a fence or a window, which is where it
 -- is) up to a tenth nearer or farther and 0.3 tiles aside. A brain that
 -- survives one arrangement by luck of timing meets the arrangements around it.
+-- What the engine's injury rules make of a body part (IsoGameCharacter.calculateInjurySpeed, calcFractureInjurySpeed):
+-- a fracture counts 0.4, past 10 of its time 0.7, past 20 1.0, a splint taking 0.2 and a tenth of its factor (at most
+-- 0.8) off; the legs' parts add up to WalkInjury, and the right arm's take their sum off the arms' share of combat
+-- speed. The stages a random round draws from, and the arms' pain (0 to 100 a part, as getPain has it).
+Arena.INJURY_STAGES = {
+    walkInjury = { 0, 0.4, -0.4, 0.5, -0.5, 0.7, -0.7, 1.0, -1.0 },
+    arms = { 1, 0.6, 0.5, 0.3, 0 },
+    armPain = { 0, 30, 60, 90 },
+}
+function Arena.drawInjuries(rnd)
+    local S = Arena.INJURY_STAGES
+    local function pick(list) return list[math.min(#list, math.floor(rnd() * #list) + 1)] end
+    return { walkInjury = pick(S.walkInjury), arms = pick(S.arms), armPain = pick(S.armPain) }
+end
+
 function Arena.variant(sc, r)
     if (r or 0) == 0 then return sc end
     local v = {}
@@ -270,6 +286,13 @@ function Arena.run(sc)
     local char = {}
     for k, v in pairs(type(sc.character) == "table" and sc.character or Arena.CHARACTERS[sc.character or "average"]) do char[k] = v end
     if char.chopSpeed == nil then char.chopSpeed = char.axeman and 1.0 or 0.8 end
+    -- Injuries, as the game measures what they do: WalkInjury (how the legs are hurt, negative the left: Model.limpShare),
+    -- the arm injuries' share of combat speed (getArmsInjurySpeedModifier: Sense.privateShare in game) and the arms'
+    -- pain (getDamage divides a blow by it: Rules.painDivide). A scenario names them, or draws them each round
+    -- (`injuries = "random"`) from the stages the engine's own rules give (Arena.INJURY_STAGES).
+    local hurt = sc.injuries == "random" and Arena.drawInjuries(Arena.rng((sc.seed or 1) * 41 + 3)) or sc.injuries or {}
+    char.privateShare, char.armPain = hurt.arms, hurt.armPain
+    model:setLimp(hurt.walkInjury)
     local weapon = Arena.weapon(sc.weapon or "axe", char)
     char.baseSpeed, char.axe, char.weaponType, char.twoHanded = weapon.baseSpeed, weapon.axe, weapon.weaponType, weapon.twoHanded
     char.unarmed = weapon.unarmed
@@ -468,7 +491,8 @@ function Arena.run(sc)
                 view.busy = math.max(0, w.me.free - w.t)
                 local options
                 choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think,
-                    sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks })
+                    sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks,
+                    leaves = function(c, speed) return Brain.leaves(view, c.x, c.y, speed) end })
                 planT, pursued = w.t, #s.engaged > 0
                 if trace then say("plan", choice.kind, choice.why) end
                 if trace == "explain" then

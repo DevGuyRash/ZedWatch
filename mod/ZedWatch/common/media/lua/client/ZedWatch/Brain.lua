@@ -951,6 +951,15 @@ end
 
 -- One think step while escaping: an action when a strike, shove or step at close quarters
 -- clearly beats running the route, otherwise nil (keep running).
+-- Can close combat set off toward (x, y) at `speed` unbitten, playing its every move under the worst (the planner's
+-- check on a way out at arm's length: Planner.decide's `leaves`)? Out of close quarters it is not asked. Returns
+-- whether it can and, where it cannot, how soon it is bitten.
+function Brain.leaves(v, x, y, speed)
+    if not Brain.closeQuarters(v.summary.all) then return true end
+    local _, _, _, out = Brain.close(v, "escape", { x = x, y = y, speed = speed }, Brain.escapeAllow(v.level or Combat.WINNABLE))
+    return out.bites == 0, out.firstBite
+end
+
 function Brain.escapeStep(v)
     if not v.free or not Brain.closeQuarters(v.summary.all) then return nil end
     local a, why, st, out = Brain.close(v, "escape", v.routeGoal, Brain.escapeAllow(v.level or Combat.WINNABLE))

@@ -362,6 +362,33 @@ function Planner.decide(ctx)
         end
     end
 
+    -- At arm's length the first seconds are close combat's, which plays every move under the worst: a way out it cannot
+    -- set off along unbitten is no way out, however the coarse play has it (`leaves`: Brain.leaves). In the game the plan
+    -- was to run out of a house, safe by 7.5 s, while close combat found every move it had bitten, and shoved until it
+    -- was (run p28, indoor-breach). The leading ways are asked in turn until one holds.
+    if ctx.leaves then
+        local goes = {}
+        for _, o in ipairs(options) do
+            if o.kind == "go" and o.safe then goes[#goes + 1] = o end
+        end
+        table.sort(goes, Planner.better)
+        local held, soonest = false, nil
+        for k = 1, math.min(2 * Planner.REFINE, #goes) do
+            local o = goes[k]
+            local ok, at = ctx.leaves(o.c, speeds[o.gait])
+            pause()
+            if ok then held = true; break end
+            o.safe, o.at = false, at or 0
+            soonest = math.min(soonest or huge, o.at)
+        end
+        -- (Where it can set off along none of the leading ways, the worse ones are no better.)
+        if not held then
+            for _, o in ipairs(goes) do
+                if o.safe then o.safe, o.at = false, soonest or 0 end
+            end
+        end
+    end
+
     -- Fights: standing, walking out to meet, and backing off along the leading ways. A fight is safe when the worst
     -- leaves the survivor unbitten in it, or leaves it a way out: fought on until the next decision has fallen and a
     -- strike begun by then is over, and only then left along a way, the worst still does not bite it (close combat
@@ -538,5 +565,34 @@ function Planner.hide(ctx)
     end
     return nil
 end
+
+-- How the survivor would fare with a weapon (`prof`: Sense.weaponProfile, made of the item and the survivor's skills,
+-- traits, moodles and endurance) from view `v`: the fight played forward in the coarse world (Rollout), meeting what
+-- comes, under the worst (is it safe) and as usual (what it removes, how soon, at what cost); with `hitsLeft` (the
+-- engine's wear: Sense.hitsLeft), one it would break in before it is done removes nothing.
+function Planner.weaponPlay(v, prof, hitsLeft)
+    local w = setmetatable({ prof = prof }, { __index = v })
+    local doom = Rollout.play(Rollout.cast(w, Rules.doom), { fight = true, meet = true })
+    local normal = Rollout.play(Rollout.cast(w, Rules.normal), { fight = true, meet = true })
+    local breaks = hitsLeft ~= nil and (normal.swings or 0) > hitsLeft
+    return { safe = doom.bites == 0, breaks = breaks, kills = breaks and 0 or (normal.kills or 0),
+        cleared = breaks and huge or (normal.cleared or huge), spent = normal.spent or 0 }
+end
+
+-- Of two weapons (each { play: Planner.weaponPlay, seconds: to get it into the hands, source: where it is, Sense.SOURCES
+-- rank }), the better: the one fought with unbitten at the worst, then the one that does not break, removes more, has
+-- the threat removed sooner counting the time to get it, spends less endurance, and is nearer to hand.
+function Planner.betterWeapon(a, b)
+    local pa, pb = a.play, b.play
+    if pa.safe ~= pb.safe then return pa.safe end
+    if pa.breaks ~= pb.breaks then return not pa.breaks end
+    if pa.kills ~= pb.kills then return pa.kills > pb.kills end
+    local ca, cb = pa.cleared + a.seconds, pb.cleared + b.seconds
+    if ca ~= cb then return ca < cb end
+    if pa.spent ~= pb.spent then return pa.spent < pb.spent end
+    if a.seconds ~= b.seconds then return a.seconds < b.seconds end
+    return a.source < b.source
+end
+
 
 return Planner

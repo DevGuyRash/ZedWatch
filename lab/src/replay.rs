@@ -33,7 +33,9 @@ fn read_log(dir: &Path) -> Result<String> {
     if plain.is_file() {
         return Ok(String::from_utf8_lossy(&std::fs::read(&plain)?).into_owned());
     }
-    let gz = dir.join("client.log.gz");
+    // (The whole console where the run kept it: the game's own is started anew every few megabytes.)
+    let full = dir.join("client-full.log.gz");
+    let gz = if full.is_file() { full } else { dir.join("client.log.gz") };
     let out = std::process::Command::new("zcat").arg(&gz).output().with_context(|| format!("read {}", gz.display()))?;
     if !out.status.success() {
         bail!("no client log in {}", dir.display());

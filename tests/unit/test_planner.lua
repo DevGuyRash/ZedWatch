@@ -219,3 +219,33 @@ T.case("a plan made in slices is the plan made at once", function()
     T.eq(sliced.kind, whole.kind, "kind")
     T.eq(sliced.why, whole.why, "why")
 end)
+
+T.case("a way out that close combat cannot set off along unbitten is no way out", function()
+    -- With fighting off, a shambler six tiles off is walked away from, safe at the worst. Where close combat, asked of
+    -- each leading way (`leaves`), finds every move it has bitten, no way is safe; where it can go, the plan is as before.
+    local z = { pursuer(1, 6.5, 0.5, Model.SHAMBLER) }
+    local asked = 0
+    local c = decide(T.world(), z, { leaves = function() asked = asked + 1; return false, 0.4 end }, leaving)
+    T.truthy(asked > 0, "close combat was asked")
+    T.truthy(not (c.kind == "go" and c.safe), "no way out is safe")
+    c = decide(T.world(), z, { leaves = function() return true end }, leaving)
+    T.eq(c.kind, "go", "kind")
+    T.truthy(c.safe, "safe as before")
+end)
+
+T.case("a weapon is judged by the fight played out with it, its wear and how soon it is in the hands", function()
+    -- A lone shambler at the edge of close combat, after the survivor. An axe kills it unbitten (one on one the blow
+    -- lands first: test_rollout); the same axe with no hits left in it breaks in the fight and removes nothing.
+    local v = { me = me, summary = summaryFor({ pursuer(1, 5.5, 0.5, Model.SHAMBLER) }), prof = axe, level = Combat.WINNABLE,
+        walk = 1.9, run = 3.7, sprint = 4.6 }
+    local whole = Planner.weaponPlay(v, axe, 100)
+    T.truthy(whole.safe, "safe at the worst")
+    T.eq(whole.kills, 1, "it kills it")
+    local spent = Planner.weaponPlay(v, axe, 0)
+    T.truthy(spent.breaks and spent.kills == 0, "a weapon with no hits left breaks in the fight")
+    local a, b = { play = whole, seconds = 1, source = 3 }, { play = spent, seconds = 0, source = 1 }
+    T.truthy(Planner.betterWeapon(a, b), "a whole one in the bag beats a spent one in the hands")
+    -- The same weapon in two places: the quicker to get into the hands, then the nearer to hand.
+    T.truthy(Planner.betterWeapon({ play = whole, seconds = 1, source = 4 }, { play = whole, seconds = 2, source = 3 }), "quicker")
+    T.truthy(Planner.betterWeapon({ play = whole, seconds = 1, source = 2 }, { play = whole, seconds = 1, source = 3 }), "nearer")
+end)

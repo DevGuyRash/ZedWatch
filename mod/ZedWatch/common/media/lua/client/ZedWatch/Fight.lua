@@ -9,6 +9,7 @@ local Model = require "ZedWatch/Model"
 local Combat = require "ZedWatch/Combat"
 local Sim = require "ZedWatch/Sim"
 local Brain = require "ZedWatch/Brain"
+local Threat = require "ZedWatch/Threat"
 local Rules = require "ZedWatch/Rules"
 local Planner = require "ZedWatch/Planner"
 local Route = require "ZedWatch/Route"
@@ -791,21 +792,47 @@ function Fight.treat(ctl, player, s, t)
     return true
 end
 
--- Equip the best weapon carried when there is time. Returns true when an equip was queued.
-function Fight.arm(ctl, player, s, t)
+-- With nothing about, a weapon is judged against one zombie coming of the sandbox's own kind (Sense.lore: a random
+-- lore's as Sense.zombieClass takes an unknown one, fast), from the edge of close combat (Brain.CLOSE), after the survivor.
+function Fight.reference(ctl, snap, t)
+    local me, lore = snap.me, Sense.lore()
+    local class = (lore.speed and lore.speed >= Model.SPRINTER and lore.speed <= Model.SHAMBLER) and lore.speed or Model.FAST
+    local d = Brain.CLOSE
+    local memory = Threat.newMemory()
+    memory.engagedUntil.reference = t + 60
+    local z = { id = "reference", x = me.x + d, y = me.y, z = me.z, dist = d, class = class, down = false, targetsMe = true, seen = 1 }
+    return Threat.assess({ t = t, me = me, zeds = { z } }, ctl.model, memory)
+end
+
+-- Equip the weapon the survivor fares best with (Planner.betterWeapon over Planner.weaponPlay: the fight played out with
+-- each, from wherever it is, Sense.weaponSources), when getting it into the hands, the game's own way (Motor.fetchSeconds),
+-- is done before anything could reach the survivor. Bare hands are the one to beat when the hands are empty, the weapon
+-- held otherwise; only a better one is taken. Returns true when an equip was queued.
+function Fight.arm(ctl, player, snap, s, t)
     if not ctl.opts.swapWeapons or t < (ctl.fight.armRetryT or 0) then return false end
-    if #s.engaged > 0 and s.minTtc < 8 then return false end
     ctl.fight.armRetryT = t + Fight.ARM_INTERVAL
-    local current = Sense.weaponProfile(player, player:getPrimaryHandItem())
-    local best, bestScore = Combat.best(Sense.weapons(player))
-    if not best or best.item == current.item then return false end
-    if not current.unarmed and bestScore < Combat.score(current) * 1.3 then return false end
-    -- A two-handed weapon would drop what is in the other hand; only for weapons.
+    local v = Fight.view(ctl, player, snap, s, t)
+    if #v.summary.all == 0 then v = setmetatable({ summary = Fight.reference(ctl, snap, t) }, { __index = v }) end
+    local held = player:getPrimaryHandItem()
+    local hands = { prof = Sense.unarmed(player), source = 0, seconds = 0 }
+    hands.play = Planner.weaponPlay(v, hands.prof)
+    local incumbent, best = hands, hands
+    local time = (s.minTtc or math.huge) - Rules.engine.think
+    for _, c in ipairs(Sense.weaponSources(player)) do
+        c.seconds = (c.item == held) and 0 or Motor.fetchSeconds(player, c.item)
+        if c.seconds < time then
+            c.play = Planner.weaponPlay(v, c.prof, Sense.hitsLeft(player, c.item))
+            if c.item == held then incumbent = c end
+            if Planner.betterWeapon(c, best) then best = c end
+        end
+    end
+    if best == incumbent or not best.item or not Planner.betterWeapon(best, incumbent) then return false end
     Motor.stop(ctl.motor, player)
     ctl.moving = false
-    Motor.equip(ctl.motor, player, best.item)
+    if not Motor.equip(ctl.motor, player, best.item, best.source == Sense.SOURCES.attached) then return false end
     ctl.tactic = "arm"
-    log("equipping", best.name, current.unarmed and "(empty-handed)" or ("over " .. current.name))
+    log(string.format("equipping %s from %s (%.1fs)%s", best.prof.name or "?", best.source, best.seconds,
+        held and (" over " .. tostring(held:getDisplayName())) or " (empty-handed)"))
     return true
 end
 

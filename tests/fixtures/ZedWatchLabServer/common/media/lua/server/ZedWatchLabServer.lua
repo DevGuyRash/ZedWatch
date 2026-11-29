@@ -125,6 +125,21 @@ function Lab.give(fullType, count, condition)
     return string.format("%s x%d weight=%.1f", fullType, count or 1, p:getInventoryWeight())
 end
 
+-- drop <fullType>: the item laid on the floor at the survivor's feet, as the game lays one down (the square's
+-- AddWorldInventoryItem, which tells the clients).
+function Lab.drop(fullType)
+    local p = Lab.player()
+    if not p then return "no player" end
+    local item = instanceItem(fullType)
+    if not item then return "no such item" end
+    local sq = p:getCurrentSquare()
+    if not sq then return "no square" end
+    sq:AddWorldInventoryItem(item, 0.5, 0.5, 0)
+    return fullType .. " dropped"
+end
+
+function commands.drop(a) return Lab.drop(a[1]) end
+
 function Lab.strip()
     local p = Lab.player()
     if not p then return "no player" end
@@ -186,6 +201,49 @@ function commands.wound()
     part:setCut(true)
     return "cut bleeding=" .. tostring(part:bleeding())
 end
+
+-- injure <BodyPartType> <fracture|splint|deep|cut|scratch|glass|bandage> [value], or injure random <count>: the
+-- survivor hurt with the game's own body-part setters (body damage is the server's in multiplayer; the game works out
+-- from it how the survivor limps and swings). A deep wound comes bandaged and a cut stemmed, so that it does not bleed
+-- the survivor to death over a round for reasons that are not the zombies'. Every setter is called guarded, and what
+-- it did is said back.
+Lab.INJURY_PARTS = { "Hand_R", "ForeArm_R", "UpperArm_R", "Hand_L", "ForeArm_L", "UpperArm_L", "Groin",
+    "UpperLeg_R", "LowerLeg_R", "Foot_R", "UpperLeg_L", "LowerLeg_L", "Foot_L" }
+Lab.INJURY_KINDS = { "fracture", "splint", "deep", "cut", "scratch", "glass" }
+function Lab.injure(partName, kind, value)
+    local p = Lab.player()
+    if not p then return "no player" end
+    local body = p:getBodyDamage()
+    local function one(name, k, v)
+        local part = body:getBodyPart(BodyPartType[name])
+        if not part then return name .. ":none" end
+        local ok, err = pcall(function()
+            if k == "fracture" then part:setFractureTime(v or 25)
+            elseif k == "splint" then
+                if part:getFractureTime() <= 0 then part:setFractureTime(25) end
+                part:setSplintFactor(v or 3)
+            elseif k == "deep" then part:setDeepWounded(true); part:setDeepWoundTime(v or 15); part:setBandaged(true, 5)
+            elseif k == "cut" then part:setCut(true); part:setCutTime(v or 15); part:setBleeding(false)
+            elseif k == "scratch" then part:setScratched(true, true); part:setScratchTime(v or 10); part:setBleeding(false)
+            elseif k == "glass" then part:setHaveGlass(true)
+            elseif k == "bandage" then part:setBandaged(true, v or 5)
+            else error("no kind " .. tostring(k)) end
+        end)
+        return name .. ":" .. k .. (ok and "" or ("!" .. tostring(err)))
+    end
+    if partName == "random" then
+        local out = {}
+        for _ = 1, math.max(1, tonumber(kind) or 2) do
+            local name = Lab.INJURY_PARTS[ZombRand(#Lab.INJURY_PARTS) + 1]
+            local k = Lab.INJURY_KINDS[ZombRand(#Lab.INJURY_KINDS) + 1]
+            out[#out + 1] = one(name, k)
+        end
+        return table.concat(out, " ")
+    end
+    return one(partName, kind, value)
+end
+
+function commands.injure(a) return Lab.injure(a[1], a[2], tonumber(a[3])) end
 
 -- Endurance is server-authoritative in multiplayer: a client-side value is overwritten.
 function commands.endurance(a)

@@ -239,4 +239,29 @@ S[#S + 1] = { name = "happy-veteran-pair", about = "Good luck: a veteran with an
 -- window breach (a choke point) and, with normal luck, a lone shambler (can it kill at all).
 S.weaponChecks = { "shambler-file", "crawler-underfoot", "sprinter-pair", "window-breach", "normal-lone-shambler" }
 
+-- Hurt: the same fights with the survivor's legs and arms hurt at the stages the engine's own rules give (Arena.lua:
+-- INJURY_STAGES), and a random draw of them each round. Judged by survival alone: hurt, leaving can be the better choice,
+-- and what is removed is reported beside it.
+do
+    local hurts = {
+        { "limp", "a light limp (a splinted leg fracture: WalkInjury 0.5)", { walkInjury = 0.5 } },
+        { "limp-heavy", "a heavy limp on the left (a fresh leg fracture: WalkInjury -1)", { walkInjury = -1.0 } },
+        { "arm", "a fresh fracture in the right forearm and the arms in pain", { arms = 0, armPain = 60 } },
+        { "hurt", "a heavy limp, a splinted forearm and the arms in pain", { walkInjury = 1.0, arms = 0.5, armPain = 60 } },
+        { "random", "injuries drawn at random each round", "random" },
+    }
+    local bases = {}
+    for _, sc in ipairs(S) do
+        if sc.name == "normal-fast-pair" or sc.name == "normal-trio" or sc.name == "road-horde" then bases[#bases + 1] = sc end
+    end
+    for _, base in ipairs(bases) do
+        for _, h in ipairs(hurts) do
+            local sc = {}
+            for k, v in pairs(base) do sc[k] = v end
+            sc.name, sc.about, sc.injuries, sc.kills = base.name .. "-" .. h[1], base.about .. "; " .. h[2], h[3], nil
+            S[#S + 1] = sc
+        end
+    end
+end
+
 return S
