@@ -530,16 +530,18 @@ function Sense.stompPower(player)
     return ok and type(power) == "number" and power or nil
 end
 
-local function profileOf(player, item, name, unarmed)
+local function profileOf(player, item, name, unarmed, both)
     local speed = item:getBaseSpeed()
     if not speed or speed <= 0 then speed = 1 end
     local level = player:getWeaponLevel(item) or 0
     -- Its strikes timed for this survivor under doom (Rules.timing): its type's animations at
-    -- the survivor's combat speed with it.
-    local c = Sense.character(player, (not unarmed) and item or nil)
+    -- the survivor's combat speed with it, in the hands it is (or would be: `both`) held in.
+    local c = Sense.character(player, (not unarmed) and item or nil, both)
     c.unarmed = unarmed
     local tm = Rules.timing(c, Rules.doom)
     return {
+        -- (The survivor with this weapon, its strikes timed by: a weapon not in the hands is played with its own.)
+        character = c,
         swing = tm.swing, hitAt = tm.hitAt, hitEarly = tm.hitEarly, floorSwing = tm.floorSwing,
         floorHitAt = tm.floorHitAt, floorHitEarly = tm.floorHitEarly, shove = tm.shove, shoveHitAt = tm.shoveHitAt,
         delay = tm.delay, floorDelay = tm.floorDelay, shoveDelay = tm.shoveDelay,
@@ -580,30 +582,32 @@ function Sense.unarmed(player)
     return { name = "hands", unarmed = true, range = hands.range, minRange = 0, damage = 0, hits = 1, endurance = 0.006, angle = hands.angle }
 end
 
-function Sense.weaponProfile(player, item)
-    if not item or not instanceof(item, "HandWeapon") or item:isRanged() or item:isBroken()
-        or item:getCondition() <= 0 or item:getMaxDamage() <= 0 then
-        return Sense.unarmed(player)
-    end
-    return profileOf(player, item)
+-- Whether `item` is a melee weapon that can strike (not ranged, broken or harmless).
+function Sense.usable(item)
+    return item ~= nil and instanceof(item, "HandWeapon") and not item:isRanged() and not item:isBroken()
+        and item:getCondition() > 0 and item:getMaxDamage() > 0
+end
+
+-- `both` as Sense.character's, for a weapon not yet in the hands.
+function Sense.weaponProfile(player, item, both)
+    if not Sense.usable(item) then return Sense.unarmed(player) end
+    return profileOf(player, item, nil, nil, both)
 end
 
 -- Every usable melee weapon the survivor carries (hands, main inventory, worn bags).
 -- Where the survivor's melee weapons are, by how near to hand: in its hands, attached (the hotbar's, its belt's and
 -- back's), loose in its main inventory, in a bag it wears or holds, in a bag within one (at any depth), and within reach
 -- about it (what the game's own loot window shows: the floor and the containers by it, and the bags in those). Each
--- { prof (Sense.weaponProfile: the item, the survivor's skills, traits, moodles and endurance), item, source (a rank:
--- Sense.SOURCES) }. A ranged or broken weapon is none.
+-- { item, source (a rank: Sense.SOURCES) }; only usable ones (Sense.usable).
 Sense.SOURCES = { hands = 1, attached = 2, inventory = 3, worn = 4, nested = 5, nearby = 6 }
 function Sense.weaponSources(player)
     local out, seen = {}, {}
     local R = Sense.SOURCES
     local hotbar = getPlayerHotbar and getPlayerHotbar(player:getPlayerNum()) or nil
     local function add(item, source)
-        if item and not seen[item] and instanceof(item, "HandWeapon") and not item:isRanged() and not item:isBroken() then
+        if item and not seen[item] and Sense.usable(item) then
             seen[item] = true
-            local prof = Sense.weaponProfile(player, item)
-            if not prof.unarmed then out[#out + 1] = { prof = prof, item = item, source = source } end
+            out[#out + 1] = { item = item, source = source }
         end
     end
     -- A container's items, and those of the bags in it, deeper ones as nested.
@@ -989,7 +993,9 @@ end
 -- The survivor's climbing stats for Climb (perks, moodles, traits).
 -- The survivor as the engine's formulas see it (Rules.lua): perk levels, moodle levels,
 -- traits, and the held weapon's speed facts. Climb, Rules and Brain all read this one table.
-function Sense.character(player, item)
+-- `both` is for a weapon not in the hands: whether it would be held in both once equipped
+-- (Motor.fetchSeconds, the game's own equip action), as its swings are then timed; nil as now.
+function Sense.character(player, item, both)
     local moodles = player:getMoodles()
     local function trait(t) return t ~= nil and player:hasTrait(t) end
     local c = {
@@ -1015,13 +1021,17 @@ function Sense.character(player, item)
         -- The engine's own test (calculateCombatSpeed): an axe swings at the chop speed.
         c.axe = item:isOfWeaponCategory(WeaponCategory.AXE)
         c.twoHanded = item:isTwoHandWeapon()
-        c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
+        local held = item == player:getPrimaryHandItem()
+        if held or both == nil then c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
+        else c.oneHandedTwoHander = c.twoHanded and not both end
         c.weaponType = Sense.weaponType(item)
         c.weaponLevel = player:getWeaponLevel(item)
-        if item == player:getPrimaryHandItem() then c.engineSpeed = Sense.engineSpeed(player, item)
+        if held then c.engineSpeed = Sense.engineSpeed(player, item)
         else c.privateShare = Sense.privateShare(player) end
+        -- Held in both, it takes the bag's hand.
+        if not held and both then c.bagInHand = false end
     end
-    c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer")
+    if c.bagInHand == nil then c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer") end
     -- Body temperature slows or speeds every swing (calculateCombatSpeed multiplies by the
     -- thermoregulator's combat modifier), read live.
     local okT, thermo = pcall(function() return player:getBodyDamage():getThermoregulator():getCombatModifier() end)

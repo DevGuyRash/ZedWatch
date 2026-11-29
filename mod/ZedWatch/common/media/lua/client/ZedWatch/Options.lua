@@ -50,7 +50,7 @@ end
 local rest = tick("rest", "Sit down to recover endurance when safe", true,
     "With nothing close, ZedWatch sits on the ground to recover endurance faster, and stands up as soon as anything approaches.")
 local swapWeapons = tick("swapWeapons", "Switch to a better or unbroken weapon", true,
-    "When it is safe, ZedWatch equips a weapon you carry that is clearly better than the one in your hands, or any weapon when your hands are empty or the weapon broke.")
+    "When it is safe, ZedWatch switches to the melee weapon you would fight best with, from your hotbar, inventory, bags (and bags in them), or the floor and containers next to you. Bare hands count too: it keeps them, or what you hold, when nothing does better. A gun in your hands counts as empty hands.")
 
 local holdRelease = slider("holdRelease", "Hold movement to take control back (seconds, 0 = key only)", 0, 5, 0.25, 1.5,
     "Holding a movement key this long gives control back. Brief or accidental key presses are ignored. 0 disables taking control back by moving; use the key instead.")

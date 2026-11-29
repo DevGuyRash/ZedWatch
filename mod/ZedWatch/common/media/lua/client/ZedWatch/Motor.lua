@@ -357,13 +357,18 @@ local function equipping(player, item, attached)
 end
 
 -- How long (s) getting it into the hands takes this survivor now, as the inventory's menu would (the hotbar's own
--- equip is quicker, but is not played out to time it: it can drop what is in the hands as it is called).
+-- equip is quicker, but is not played out to time it: it can drop what is in the hands as it is called), and whether
+-- it is then held in both hands: as the game's own equip action (ISEquipWeaponAction) settles it for the item, which
+-- is the weapon its fight is played with.
 function Motor.fetchSeconds(player, item)
     local actions = Motor.captured(equipping(player, item, false))
-    if not actions then return math.huge end
-    local total = 0
-    for _, action in ipairs(actions) do total = total + Motor.seconds(action) end
-    return total
+    if not actions then return math.huge, nil end
+    local total, both = 0, nil
+    for _, action in ipairs(actions) do
+        total = total + Motor.seconds(action)
+        if action.item == item and action.twoHands ~= nil then both = action.twoHands and true or false end
+    end
+    return total, both
 end
 
 -- Equip a melee weapon the game's own way (above), every action ZedWatch's.

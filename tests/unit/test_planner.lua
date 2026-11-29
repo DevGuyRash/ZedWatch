@@ -249,3 +249,33 @@ T.case("a weapon is judged by the fight played out with it, its wear and how soo
     T.truthy(Planner.betterWeapon({ play = whole, seconds = 1, source = 4 }, { play = whole, seconds = 2, source = 3 }), "quicker")
     T.truthy(Planner.betterWeapon({ play = whole, seconds = 1, source = 2 }, { play = whole, seconds = 1, source = 3 }), "nearer")
 end)
+
+T.case("against several an axe beats bare hands, and a fetch with one at hand is no fetch", function()
+    -- Three shamblers from one side: bare hands survive a crowd by leaving it (the arena's unarmed crowds kill none),
+    -- while an axe fights three (the arena's trio is won with a bat).
+    local three = summaryFor({ pursuer(1, 5.5, 0.5, Model.SHAMBLER), pursuer(2, 6.5, 1.5, Model.SHAMBLER), pursuer(3, 7.5, -0.5, Model.SHAMBLER) })
+    local v = { me = me, summary = three, prof = axe, level = Combat.WINNABLE, walk = 1.9, run = 3.7, sprint = 4.6 }
+    local hands = { unarmed = true, range = 1.1, maxRange = 1.1, minRange = 0, swing = 0.86, damage = 0, hits = 1, angle = 0.5, endurance = 0.006 }
+    local withAxe = { play = Planner.weaponPlay(v, axe, 100), seconds = 1, source = 3 }
+    local bare = { play = Planner.weaponPlay(v, hands), seconds = 0, source = 0 }
+    T.truthy(Planner.betterWeapon(withAxe, bare), "the axe")
+    -- A shambler a tile and a half off: three seconds to get a weapon out leave the survivor bitten as it does.
+    local near = { me = me, summary = summaryFor({ pursuer(1, 2.0, 0.5, Model.SHAMBLER) }), prof = axe, level = Combat.WINNABLE,
+        walk = 1.9, run = 3.7, sprint = 4.6 }
+    T.truthy(not Planner.weaponPlay(near, axe, 100, 3).safe, "busy getting it while it bites")
+    T.truthy(Planner.weaponPlay(near, axe, 100, 0).safe, "in the hands already, it is met")
+end)
+
+T.case("with nothing after the survivor, a weapon got now beats bare hands against what may come", function()
+    -- Fight.arm with nobody pursuing: one fast shambler of the reference kind at the edge of close combat, the weapon in
+    -- the hands before it comes (no fetch played). An axe kills it sooner than fists and feet (the game's run p34: 12.2 s
+    -- against 13.1 s with a second's fetch counted), however long getting it takes.
+    local Brain = require "ZedWatch/Brain"
+    local ref = { me = me, summary = summaryFor({ pursuer("reference1", me.x + Brain.CLOSE, me.y, Model.FAST) }), prof = axe,
+        level = Combat.WINNABLE, walk = 1.9, run = 3.7, sprint = 4.6 }
+    local hands = { unarmed = true, range = 1.1, maxRange = 1.1, minRange = 0, swing = 0.86, damage = 0, hits = 1, angle = 0.5, endurance = 0.006 }
+    local bare = { play = Planner.weaponPlay(ref, hands), seconds = 0, source = 0 }
+    local slow = { play = Planner.weaponPlay(ref, axe, 100, 0), seconds = 4, source = 5 }
+    T.truthy(slow.play.safe and slow.play.kills == 1, "the axe kills it unbitten")
+    T.truthy(Planner.betterWeapon(slow, bare), "the axe, four seconds away in a bag in a bag")
+end)

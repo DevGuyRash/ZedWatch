@@ -193,6 +193,8 @@ local function think(ctl, player, t)
     end
     local health, wounds = Sense.body(player)
     ctl.score = ctl.score or Score.new()
+    -- (The most zombies after the survivor at once this session: what a weapon is judged against when none are about.)
+    ctl.mostEngaged = math.max(ctl.mostEngaged or 0, #s.engaged)
     if Score.note(ctl.score, t, { engaged = #s.engaged, auto = ctl.mode == "engaged", health = health, wounds = wounds, biting = biting,
         kills = ctl.fight.kills or 0 }) then
         log(ctl, "score", Score.line(ctl.score))

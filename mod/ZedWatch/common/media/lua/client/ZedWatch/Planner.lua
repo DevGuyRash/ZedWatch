@@ -569,26 +569,35 @@ end
 -- How the survivor would fare with a weapon (`prof`: Sense.weaponProfile, made of the item and the survivor's skills,
 -- traits, moodles and endurance) from view `v`: the fight played forward in the coarse world (Rollout), meeting what
 -- comes, under the worst (is it safe) and as usual (what it removes, how soon, at what cost); with `hitsLeft` (the
--- engine's wear: Sense.hitsLeft), one it would break in before it is done removes nothing.
-function Planner.weaponPlay(v, prof, hitsLeft)
-    local w = setmetatable({ prof = prof }, { __index = v })
-    local doom = Rollout.play(Rollout.cast(w, Rules.doom), { fight = true, meet = true })
-    local normal = Rollout.play(Rollout.cast(w, Rules.normal), { fight = true, meet = true })
+-- engine's wear: Sense.hitsLeft), one it would break in before it is done removes nothing. `delay` is what getting it into
+-- the hands takes: the survivor is busy with that first, which costs only where something arrives meanwhile.
+function Planner.weaponPlay(v, prof, hitsLeft, delay)
+    -- (Getting it keeps the hands busy, as a strike under way does: Rollout.cast's `busy`.)
+    -- (And struck as the survivor strikes with this weapon, not with the one in the hands: Sense.weaponProfile's character.)
+    local w = setmetatable({ prof = prof, character = prof.character or v.character, busy = (v.busy or 0) + (delay or 0) },
+        { __index = v })
+    local opt = { fight = true, meet = true }
+    local doom = Rollout.play(Rollout.cast(w, Rules.doom), opt)
+    local normal = Rollout.play(Rollout.cast(w, Rules.normal), opt)
     local breaks = hitsLeft ~= nil and (normal.swings or 0) > hitsLeft
     return { safe = doom.bites == 0, breaks = breaks, kills = breaks and 0 or (normal.kills or 0),
+        dealt = breaks and 0 or (normal.dealt or 0), at = doom.at or huge,
         cleared = breaks and huge or (normal.cleared or huge), spent = normal.spent or 0 }
 end
 
--- Of two weapons (each { play: Planner.weaponPlay, seconds: to get it into the hands, source: where it is, Sense.SOURCES
--- rank }), the better: the one fought with unbitten at the worst, then the one that does not break, removes more, has
--- the threat removed sooner counting the time to get it, spends less endurance, and is nearer to hand.
+-- Of two weapons (each { play: Planner.weaponPlay, played with the time to get it into the hands, seconds: that time,
+-- source: where it is, Sense.SOURCES rank }), the better: the one fought with unbitten at the worst, then the one that
+-- does not break, removes more (kills, then what its blows did of kills: where the coarse world foretells a bite against
+-- several, what is removed before it), is bitten later at the worst, has the threat removed sooner, spends less
+-- endurance, is quicker to get and nearer to hand.
 function Planner.betterWeapon(a, b)
     local pa, pb = a.play, b.play
     if pa.safe ~= pb.safe then return pa.safe end
     if pa.breaks ~= pb.breaks then return not pa.breaks end
     if pa.kills ~= pb.kills then return pa.kills > pb.kills end
-    local ca, cb = pa.cleared + a.seconds, pb.cleared + b.seconds
-    if ca ~= cb then return ca < cb end
+    if math.abs(pa.dealt - pb.dealt) > 1e-9 then return pa.dealt > pb.dealt end
+    if pa.at ~= pb.at then return pa.at > pb.at end
+    if pa.cleared ~= pb.cleared then return pa.cleared < pb.cleared end
     if pa.spent ~= pb.spent then return pa.spent < pb.spent end
     if a.seconds ~= b.seconds then return a.seconds < b.seconds end
     return a.source < b.source

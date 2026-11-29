@@ -463,6 +463,14 @@ fn fights() -> Vec<Scenario> {
         vec![("Base.Plank", 1, "equip"), ("Base.Axe", 1, "carry")], vec![]));
     list.push(arm("arm-from-floor", "Bare-handed with an axe on the floor at the feet, one shambler coming: pick it up, then kill it",
         vec![], vec!["server:drop Base.Axe"]));
+    // Nothing after the survivor, only a shambler about that has not noticed it: armed against what may come.
+    let mut quiet = arm("arm-while-quiet", "Bare-handed with an axe in the pack, a shambler about that has not noticed: arm all the same",
+        vec![("Base.Axe", 1, "carry")], vec![]);
+    quiet.spawns = vec![s(15.0, 4.0, 1, "shambler", 0.0)];
+    quiet.aggro = false;
+    quiet.expect_kills = 0;
+    quiet.seconds = 45;
+    list.push(quiet);
     list.push(hurt("hurt-random-sprinter", "Two injuries drawn at random, one sprinter charging and an axe",
         vec![s(20.0, 0.0, 1, "sprinter", 0.0)], Some("Base.Axe"), vec!["server:injure random 2"]));
     list
