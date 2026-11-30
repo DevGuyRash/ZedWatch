@@ -312,12 +312,20 @@ end
 function commands.enter(args)
     local p = Lab.player()
     local seat = tonumber(args[1] or 1)
+    -- (Found square by square, as the game's own debug menu finds one: IsoGridSquare.getVehicleContainer. The cell's
+    -- own list of vehicles is a Java Set, which Lua cannot index.)
     local best, bestD
-    local cars = getCell():getVehicles()
-    for i = 0, cars:size() - 1 do
-        local c = cars:get(i)
-        local d = c:DistTo(p)
-        if d < 8 and (not bestD or d < bestD) then best, bestD = c, d end
+    local cell = getCell()
+    local px, py, pz = math.floor(p:getX()), math.floor(p:getY()), math.floor(p:getZ())
+    for dy = -8, 8 do
+        for dx = -8, 8 do
+            local sq = cell:getGridSquare(px + dx, py + dy, pz)
+            local c = sq and sq:getVehicleContainer()
+            if c then
+                local d = c:DistTo(p)
+                if d < 8 and (not bestD or d < bestD) then best, bestD = c, d end
+            end
+        end
     end
     if not best then return "no car" end
     local outside = best:getPassengerPosition(seat, "outside")
