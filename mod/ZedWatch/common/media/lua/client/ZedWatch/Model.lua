@@ -111,14 +111,22 @@ end
 
 -- How the survivor's legs are now, as the game has them (Sense.walkInjury: WalkInjury and WalkSpeed, for `gait`).
 function Model:setLimp(injury, speed, gait)
-    self.limp = { injury = injury or 0, speed = speed, gait = gait }
+    if not injury or injury == 0 then self.limp = nil; return end
+    local l = self.limp
+    if l and l.injury == injury and l.speed == speed and l.gait == gait then return end
+    self.limp = { injury = injury, speed = speed, gait = gait, shares = {} }
 end
 
 -- What the limp leaves of a gait's pace: at the gait it goes at now by the game's WalkSpeed, at another at its fullest.
 function Model:limpOf(gait)
     local l = self.limp
-    if not l or (l.injury or 0) == 0 then return 1 end
-    return Model.limpShare(gait, l.injury, gait == l.gait and l.speed or 1)
+    if not l or not gait then return 1 end
+    local share = l.shares[gait]
+    if not share then
+        share = Model.limpShare(gait, l.injury, gait == l.gait and l.speed or 1)
+        l.shares[gait] = share
+    end
+    return share
 end
 
 -- Fold an observed speed into the running estimate, of the survivor unhurt (what the limp leaves of it divided out).
