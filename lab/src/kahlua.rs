@@ -111,7 +111,14 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
         let classpath = runner(game_dir)?;
         let root = package::repo_root();
         let modules = package::mod_source().join("common/media/lua/client");
+        // The plain arena is played by as many workers as the lab's cores, each scenario by whichever is free (one JVM:
+        // KahluaRunner's workers); the hunt and the weapon sweep each run as one.
+        let workers = if hunt == 0 && weapon != "classes" && trace.is_empty() { game::tool_core_count() } else { 1 };
+        // (Its heap kept to a gigabyte: the interpreters and their fights take tens of megabytes, and left to itself the JVM
+        // would let the heap grow to a quarter of the machine's memory, which is its user's.)
         game::tool_java(game_dir)
+            .arg("-Xmx1g")
+            .arg(format!("-Dzw.workers={workers}"))
             .arg("-cp")
             .arg(&classpath)
             .arg("KahluaRunner")
@@ -123,15 +130,40 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
     };
     let text = String::from_utf8_lossy(&output.stdout);
     let mut found = Vec::new();
+    // Each worker's share of the totals (`ARENA part`), added up here into the scoreboard one worker would print.
+    let (mut parts, mut above, mut failed) = (Parts::default(), Vec::new(), Vec::new());
     for line in text.lines().filter(|l| {
         l.starts_with("ARENA ") || l.starts_with("TRACE ") || l.starts_with("WEAPON ") || l.starts_with("HUNTED ")
     }) {
+        if let Some(rest) = line.strip_prefix("ARENA part ") {
+            parts.add(rest);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("ARENA part-above ") {
+            above.push(rest.to_string());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("ARENA part-failed ") {
+            failed.push(rest.to_string());
+            continue;
+        }
         println!("{line}");
         if let Some(rest) = line.strip_prefix("HUNTED ") {
             let mut parts = rest.split_whitespace();
             if let (Some(sc), Some(round)) = (parts.next(), parts.next().and_then(|r| r.parse::<u32>().ok())) {
                 found.push((sc.to_string(), round));
             }
+        }
+    }
+    if parts.workers > 0 {
+        println!("ARENA score: {} bites in {} of {} rounds, {} of {} zombies killed ({:.0}%)", parts.bites, parts.bitten, parts.total,
+            parts.kills, parts.spawned, if parts.spawned > 0 { 100.0 * parts.kills as f64 / parts.spawned as f64 } else { 0.0 });
+        println!("ARENA {}/{} survived", parts.survived, parts.total);
+        if !above.is_empty() {
+            println!("ARENA above the recorded baseline (raise it in tests/arena/baseline.lua): {}", above.join(", "));
+        }
+        if !failed.is_empty() {
+            bail!("{}{}", if parts.ratchet { "below the recorded baseline: " } else { "not survived: " }, failed.join(", "));
         }
     }
     if hunt > 0 && output.status.success() {
@@ -146,6 +178,40 @@ pub fn arena(game_dir: &Path, filter: Option<&str>, trace: &str, rounds: u32, fi
         bail!("{reason}");
     }
     Ok(())
+}
+
+/// The arena's totals, a worker's share at a time (`ARENA part survived=.. total=.. bites=.. bitten=.. kills=.. spawned=..
+/// ratchet=..`).
+#[derive(Default)]
+struct Parts {
+    workers: u32,
+    survived: u64,
+    total: u64,
+    bites: u64,
+    bitten: u64,
+    kills: u64,
+    spawned: u64,
+    ratchet: bool,
+}
+
+impl Parts {
+    fn add(&mut self, line: &str) {
+        self.workers += 1;
+        for field in line.split_whitespace() {
+            let Some((key, value)) = field.split_once('=') else { continue };
+            let n = value.parse::<u64>().unwrap_or(0);
+            match key {
+                "survived" => self.survived += n,
+                "total" => self.total += n,
+                "bites" => self.bites += n,
+                "bitten" => self.bitten += n,
+                "kills" => self.kills += n,
+                "spawned" => self.spawned += n,
+                "ratchet" => self.ratchet = value == "true",
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Every global the mod's Lua files read must be one the game, Lua or the mod defines (tests/unit/globals.txt): a
@@ -246,4 +312,20 @@ pub fn run(game_dir: &Path, filter: Option<&str>) -> Result<()> {
         bail!("{} unit file(s) failed: {}", failed.len(), failed.join(", "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::Parts;
+
+    #[test]
+    fn two_workers_shares_add_up_to_the_scoreboard() {
+        // Two workers' shares of a 540-round arena, as run.lua prints them.
+        let mut p = Parts::default();
+        p.add("survived=250 total=270 bites=150 bitten=24 kills=300 spawned=2300 ratchet=true");
+        p.add("survived=237 total=270 bites=151 bitten=24 kills=329 spawned=2350 ratchet=true");
+        assert_eq!((p.workers, p.survived, p.total), (2, 487, 540));
+        assert_eq!((p.bites, p.bitten, p.kills, p.spawned), (301, 48, 629, 4650));
+        assert!(p.ratchet);
+    }
 }

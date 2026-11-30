@@ -53,6 +53,44 @@ fn tool_cores() -> String {
     std::env::var("ZEDWATCH_CORES").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| TOOL_CORES.to_string())
 }
 
+/// How many cores those are, as `taskset` reads the list (`0,1`, `2-5`, `0-6:2`; each CPU counted once): what a tool may
+/// run at once on them.
+pub fn tool_core_count() -> usize {
+    core_count(&tool_cores())
+}
+
+fn core_count(list: &str) -> usize {
+    let mut cpus = std::collections::BTreeSet::new();
+    for part in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (range, stride) = part.split_once(':').map_or((part, 1), |(r, s)| (r, s.trim().parse::<usize>().unwrap_or(1).max(1)));
+        match range.split_once('-') {
+            Some((a, b)) => {
+                if let (Ok(a), Ok(b)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) {
+                    cpus.extend((a..=b).step_by(stride));
+                }
+            }
+            None => {
+                if let Ok(a) = range.parse::<usize>() {
+                    cpus.insert(a);
+                }
+            }
+        }
+    }
+    cpus.len().max(1)
+}
+
+#[cfg(test)]
+mod core_count_tests {
+    #[test]
+    fn counts_each_cpu_once_as_taskset_reads_the_list() {
+        assert_eq!(super::core_count("0,1"), 2);
+        assert_eq!(super::core_count("0,0"), 1);
+        assert_eq!(super::core_count("2-5"), 4);
+        assert_eq!(super::core_count("0-2:2"), 2);
+        assert_eq!(super::core_count("0-6:2,1"), 5);
+    }
+}
+
 /// ... and at the lowest priority.
 pub fn tool(program: &Path) -> Command {
     let mut command = pinned(Path::new("nice"));

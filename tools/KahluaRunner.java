@@ -1,6 +1,9 @@
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import se.krka.kahlua.j2se.J2SEPlatform;
 import se.krka.kahlua.luaj.compiler.LuaCompiler;
 import se.krka.kahlua.vm.JavaFunction;
@@ -14,12 +17,47 @@ import se.krka.kahlua.vm.LuaClosure;
  * the script, which it reads as the global table {@code ARGS}. {@code require} resolves
  * module names against the client root first, then the tests root. {@code clock()} returns
  * seconds from a monotonic clock, for timing.
+ *
+ * <p>With {@code -Dzw.workers=N} (N above 1) it runs the script N times at once, each in an
+ * interpreter of its own on a thread of its own, sharing nothing but {@code claim(name)}: true
+ * for the first worker to ask for that name, so that a script that asks before each piece of
+ * work (the arena, before each scenario) has each piece done once, by whichever worker is
+ * free. One JVM, as many cores as workers.
  */
 public final class KahluaRunner {
     public static void main(String[] args) throws Exception {
         Path modules = Path.of(args[0]).toRealPath();
         Path tests = Path.of(args[1]).toRealPath();
         String script = args[2];
+        int workers = Math.max(1, Integer.getInteger("zw.workers", 1));
+        if (workers == 1) {
+            run(modules, tests, script, args, null);
+            System.out.println("KAHLUA PASS " + script);
+            return;
+        }
+        ConcurrentHashMap<String, Boolean> claimed = new ConcurrentHashMap<>();
+        List<Throwable> failures = new ArrayList<>();
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < workers; i++) {
+            Thread worker = new Thread(() -> {
+                try {
+                    run(modules, tests, script, args, claimed);
+                } catch (Throwable failure) {
+                    synchronized (failures) { failures.add(failure); }
+                }
+            }, "kahlua-worker-" + i);
+            threads.add(worker);
+            worker.start();
+        }
+        for (Thread worker : threads) worker.join();
+        if (!failures.isEmpty()) {
+            for (Throwable failure : failures) failure.printStackTrace();
+            System.exit(1);
+        }
+        System.out.println("KAHLUA PASS " + script);
+    }
+
+    private static void run(Path modules, Path tests, String script, String[] args, ConcurrentHashMap<String, Boolean> claimed) {
         J2SEPlatform platform = J2SEPlatform.getInstance();
         KahluaTable env = platform.newEnvironment();
         KahluaThread thread = new KahluaThread(System.out, platform, env);
@@ -39,8 +77,11 @@ public final class KahluaRunner {
         for (int i = 3; i < args.length; i++) scriptArgs.rawset((double) (i - 2), args[i]);
         env.rawset("ARGS", scriptArgs);
         env.rawset("clock", (JavaFunction) (frame, count) -> frame.push(System.nanoTime() / 1e9));
+        if (claimed != null) {
+            env.rawset("claim", (JavaFunction) (frame, count) ->
+                frame.push(claimed.putIfAbsent((String) frame.get(0), Boolean.TRUE) == null));
+        }
         evaluate(thread, env, within(tests, script));
-        System.out.println("KAHLUA PASS " + script);
     }
 
     private static Path within(Path base, String name) {

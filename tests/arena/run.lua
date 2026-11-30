@@ -110,8 +110,12 @@ if weaponArg == "classes" then
 end
 local total, survivedTotal, failed = 0, 0, {}
 local bitesAll, bittenRounds, killsAll, spawnedAll = 0, 0, 0, 0
+-- (Run by several workers at once, each in an interpreter of its own: `claim` is the runner's, true for the first
+-- worker to ask for a name, so that each scenario is played once, by whichever worker is free; each worker then gives
+-- its share of the totals, and the lab adds them up.)
+local function mine(name) return not claim or claim(name) end
 for _, sc in ipairs(scenarios) do
-    if not filter or filter == "" or sc.name:find(filter, 1, true) then
+    if (not filter or filter == "" or sc.name:find(filter, 1, true)) and mine(sc.name) then
         local survived, bites, kills, spawned, falls, bumps, decisions, ms, p95, max = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         local firsts, lost, fp = {}, {}, 0
         local profile
@@ -159,7 +163,7 @@ for _, sc in ipairs(scenarios) do
     end
 end
 -- The hunted rounds: open targets until survived; once recorded as survived, a lost one fails.
-if ratchet and #hunted > 0 then
+if ratchet and #hunted > 0 and mine("hunted rounds") then
     local kept, played, now = 0, 0, {}
     for _, h in ipairs(hunted) do
         local sc = byName(h.scenario)
@@ -174,6 +178,13 @@ if ratchet and #hunted > 0 then
     end
     print(string.format("ARENA hunted rounds: %d/%d survived", kept, played))
     if #now > 0 then above[#above + 1] = "hunted rounds now survived (mark them in tests/arena/hunted.lua): " .. table.concat(now, ", ") end
+end
+if claim then
+    print(string.format("ARENA part survived=%d total=%d bites=%d bitten=%d kills=%d spawned=%d ratchet=%s", survivedTotal, total,
+        bitesAll, bittenRounds, killsAll, spawnedAll, tostring(ratchet and true or false)))
+    for _, a in ipairs(above) do print("ARENA part-above " .. a) end
+    for _, f in ipairs(failed) do print("ARENA part-failed " .. f) end
+    return
 end
 -- The scoreboard: the objective as numbers (docs/direction.md): bites, what was removed of what came, and how long a round took.
 print(string.format("ARENA score: %d bites in %d of %d rounds, %d of %d zombies killed (%.0f%%)", bitesAll, bittenRounds, total, killsAll, spawnedAll,
