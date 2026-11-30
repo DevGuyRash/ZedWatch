@@ -3,43 +3,43 @@
 -- event cutting in (under half or over twice the median), and the least, median and
 -- greatest kept. Rules takes the doom, normal and happy values from them.
 return {
-    hitReaction = { n = 215, aside = 39, min = 1.628, median = 1.826, max = 3.381 }, -- s from a zombie's reaction to a blow until it comes on again
-    shoveStagger = { n = 245, aside = 4, min = 0.634, median = 0.686, max = 1.033 }, -- s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)
-    lunge = { n = 374, aside = 14, min = 0.487, median = 0.972, max = 1.08 }, -- how fast a lunging zombie goes, over its animation's pace (GameFacts.speeds)
-    hitPush = { n = 51, aside = 0, min = 0, median = 0, max = 0.129 }, -- tiles a blow a zombie reels from moves it away, from its reaction until it comes on again
-    shovePush = { n = 81, aside = 4, min = 0.369, median = 0.678, max = 0.916 }, -- tiles a shove moves a zombie away, from its stagger until it comes on again (knock-downs excluded)
-    moveStart = { n = 1517, aside = 503, min = 0.053, median = 0.109, max = 0.209 }, -- s from the survivor starting to move, looking about where it goes, until it goes at full pace (as if it stood still that long)
-    moveTurn = { n = 341, aside = 494, min = 0.106, median = 0.253, max = 0.418 }, -- the same for one that must turn round to go there
-    moveStop = { n = 193, aside = 40, min = 0.06, median = 0.12, max = 0.231 }, -- s the survivor goes on at its pace as it comes to a stand for a strike pressed on the move
-    moveBack = { n = 445, aside = 214, min = 0.172, median = 0.32, max = 0.682 }, -- s from the survivor, on its way, going on that way until it goes another, over two thirds of the way round, both at their paces
-    downFall = { n = 188, aside = 2, min = 1.043, median = 2.086, max = 3.451 }, -- s from a zombie's stagger or fall until it lies on the ground
-    downLie = { n = 85, aside = 0, min = 0.945, median = 1.801, max = 3.34 }, -- s a knocked-down zombie lies before it starts to get up
-    downGetUp = { n = 62, aside = 9, min = 2.059, median = 2.327, max = 4.62 }, -- s from a zombie starting to get up until it comes on again
-    recoil = { n = 204, aside = 15, min = 0.93, median = 1.52, max = 2.941 }, -- s the survivor reels after a bite or a crawler's attack
-    bump = { n = 112, aside = 6, min = 0.386, median = 0.463, max = 0.643 }, -- s the survivor is bumping a zombie it has run into when that does not end in a fall (until it moves or idles again)
-    bumpStart = { n = 52, aside = 24, min = 0.026, median = 0.043, max = 0.092 }, -- s from the survivor, standing, starting to run until it bumps a zombie at hand
-    bumpPace = { n = 74, aside = 9, min = 1.462, median = 2.825, max = 3.288 }, -- tiles a second the survivor goes on at while it is bumping
-    bumpStagger = { n = 118, aside = 29, min = 2.016, median = 2.107, max = 2.978 }, -- s from a zombie being bumped until it comes on again
-    fall = { n = 49, aside = 0, min = 2.608, median = 2.674, max = 3.166 }, -- s from a bump that ends in a fall until the survivor has got up (moves or idles again)
-    hitDelay = { n = 100, aside = 213, min = 0.005, median = 0.013, max = 0.02 }, -- s a swing's blow lands after its animation's collision point (a blow not aimed at the floor, at the combat speed the engine rolled for it)
-    release = { n = 336, aside = 0, min = 0.712, median = 0.811, max = 1.098 }, -- share of a swing's clip, at that speed, after which the survivor can act again
-    meleeDelay = { n = 609, aside = 25, min = 16.065, median = 29.807, max = 55.579 }, -- units a second the melee delay after a strike runs down at
-    turn = { n = 75, aside = 8, min = 2.19, median = 3.63, max = 7.026 }, -- radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it
-    turnIdle = { n = 433, aside = 50, min = 2.318, median = 4.552, max = 9.076 }, -- the same standing idle (a floor strike turns it not at all)
-    idleWait = { n = 378, aside = 0, min = 0, median = 0, max = 0.259 }, -- s from becoming idle, the look off the facing, until the body starts to turn
-    idleWaitAbout = { n = 1248, aside = 0, min = 0, median = 0, max = 0.121 }, -- the same when it is off by more than a turn-around's twist (the engine turns about then)
-    biteNear = { n = 222, aside = 113, min = 0.026, median = 0.046, max = 0.085 }, -- s a zombie lunging at the survivor goes on within the reach of its bite before it starts it
-    biteLand = { n = 146, aside = 0, min = 0.482, median = 0.595, max = 0.729 }, -- s from a standing zombie's bite starting until the survivor is seen hurt by it
-    turnCarry = { n = 100, aside = 0, min = 0.004, median = 0.037, max = 0.432 }, -- s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)
-    turnCarryAngle = { n = 100, aside = 0, min = 0, median = 0, max = 0.796 }, -- radians the look got farther off its facing meanwhile
-    damage = { n = 95, aside = 0, min = 0.602, median = 1.029, max = 6.201 }, -- what a killed zombie's blows but the last did of the damage the engine's formula expects of them; under the least of it no kill would have come sooner than it did, over the greatest none later
-    climbLate = { n = 115, aside = 0, min = -0.06, median = 0.063, max = 0.491 }, -- s later than its clips say that a climbing zombie lies down, stands up again or is done
+    hitReaction = { n = 259, aside = 44, min = 1.628, median = 1.827, max = 3.381 }, -- s from a zombie's reaction to a blow until it comes on again
+    shoveStagger = { n = 303, aside = 5, min = 0.631, median = 0.687, max = 1.033 }, -- s from a zombie's stagger from a shove until it comes on again (knock-downs excluded)
+    lunge = { n = 747, aside = 64, min = 0.448, median = 0.917, max = 1.135 }, -- how fast a lunging zombie goes, over its animation's pace (GameFacts.speeds)
+    hitPush = { n = 100, aside = 0, min = 0, median = 0, max = 0.129 }, -- tiles a blow a zombie reels from moves it away, from its reaction until it comes on again
+    shovePush = { n = 136, aside = 6, min = 0.333, median = 0.662, max = 0.948 }, -- tiles a shove moves a zombie away, from its stagger until it comes on again (knock-downs excluded)
+    moveStart = { n = 1865, aside = 665, min = 0.055, median = 0.112, max = 0.218 }, -- s from the survivor starting to move, looking about where it goes, until it goes at full pace (as if it stood still that long)
+    moveTurn = { n = 460, aside = 679, min = 0.102, median = 0.233, max = 0.405 }, -- the same for one that must turn round to go there
+    moveStop = { n = 218, aside = 50, min = 0.06, median = 0.12, max = 0.231 }, -- s the survivor goes on at its pace as it comes to a stand for a strike pressed on the move
+    moveBack = { n = 677, aside = 311, min = 0.176, median = 0.333, max = 0.699 }, -- s from the survivor, on its way, going on that way until it goes another, over two thirds of the way round, both at their paces
+    downFall = { n = 227, aside = 3, min = 1.072, median = 2.09, max = 3.451 }, -- s from a zombie's stagger or fall until it lies on the ground
+    downLie = { n = 105, aside = 4, min = 1.007, median = 1.923, max = 3.483 }, -- s a knocked-down zombie lies before it starts to get up
+    downGetUp = { n = 76, aside = 11, min = 2.059, median = 2.336, max = 4.62 }, -- s from a zombie starting to get up until it comes on again
+    recoil = { n = 217, aside = 42, min = 0.93, median = 1.528, max = 2.941 }, -- s the survivor reels after a bite or a crawler's attack
+    bump = { n = 185, aside = 7, min = 0.331, median = 0.465, max = 0.91 }, -- s the survivor is bumping a zombie it has run into when that does not end in a fall (until it moves or idles again)
+    bumpStart = { n = 63, aside = 39, min = 0.022, median = 0.042, max = 0.086 }, -- s from the survivor, standing, starting to run until it bumps a zombie at hand
+    bumpPace = { n = 123, aside = 18, min = 1.361, median = 2.699, max = 4.008 }, -- tiles a second the survivor goes on at while it is bumping
+    bumpStagger = { n = 193, aside = 47, min = 1.772, median = 2.114, max = 3.204 }, -- s from a zombie being bumped until it comes on again
+    fall = { n = 53, aside = 0, min = 2.608, median = 2.676, max = 3.203 }, -- s from a bump that ends in a fall until the survivor has got up (moves or idles again)
+    hitDelay = { n = 94, aside = 342, min = 0.004, median = 0.01, max = 0.015 }, -- s a swing's blow lands after its animation's collision point (a blow not aimed at the floor, at the combat speed the engine rolled for it)
+    release = { n = 479, aside = 0, min = 0.617, median = 0.798, max = 1.098 }, -- share of a swing's clip, at that speed, after which the survivor can act again
+    meleeDelay = { n = 923, aside = 37, min = 16.065, median = 29.539, max = 58.072 }, -- units a second the melee delay after a strike runs down at
+    turn = { n = 114, aside = 6, min = 2.151, median = 4.001, max = 7.649 }, -- radians a second the survivor's look closes on a new facing during a strike, until the guard's cone covers it
+    turnIdle = { n = 555, aside = 59, min = 2.282, median = 4.54, max = 9.076 }, -- the same standing idle (a floor strike turns it not at all)
+    idleWait = { n = 498, aside = 0, min = 0, median = 0, max = 0.318 }, -- s from becoming idle, the look off the facing, until the body starts to turn
+    idleWaitAbout = { n = 1631, aside = 0, min = 0, median = 0, max = 0.256 }, -- the same when it is off by more than a turn-around's twist (the engine turns about then)
+    biteNear = { n = 418, aside = 252, min = 0.026, median = 0.046, max = 0.092 }, -- s a zombie lunging at the survivor goes on within the reach of its bite before it starts it
+    biteLand = { n = 195, aside = 0, min = 0.455, median = 0.596, max = 0.775 }, -- s from a standing zombie's bite starting until the survivor is seen hurt by it
+    turnCarry = { n = 141, aside = 0, min = 0.002, median = 0.031, max = 0.432 }, -- s from a strike pressed while the look was still turning until the look is no farther off its facing than at the press (the body carrying on its turn first)
+    turnCarryAngle = { n = 141, aside = 0, min = 0, median = 0, max = 1.037 }, -- radians the look got farther off its facing meanwhile
+    damage = { n = 109, aside = 0, min = 0.602, median = 1.029, max = 6.201 }, -- what a killed zombie's blows but the last did of the damage the engine's formula expects of them; under the least of it no kill would have come sooner than it did, over the greatest none later
+    climbLate = { n = 143, aside = 0, min = -0.124, median = 0.076, max = 0.5 }, -- s later than its clips say that a climbing zombie lies down, stands up again or is done
     crawlerReact = { n = 37, aside = 1, min = 0.833, median = 0.854, max = 0.906 }, -- s from a crawler's attack starting until the survivor reels from it, whether or not it wounds
     crawlerReel = { n = 38, aside = 0, min = 1.653, median = 1.692, max = 1.725 }, -- s the survivor reels from a crawler's attack
     crawlerAgain = { n = 38, aside = 0, min = 1.189, median = 2.194, max = 2.269 }, -- s from a crawler's attack that takes hold starting until it starts its next one
-    guard = { swing = { landed = 5, hurt = 0 }, shove = { landed = 22, hurt = 1 }, turned = { landed = 2, hurt = 1 }, side = { landed = 7, hurt = 2 }, open = { landed = 136, hurt = 105 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
+    guard = { swing = { landed = 6, hurt = 0 }, shove = { landed = 60, hurt = 12 }, turned = { landed = 4, hurt = 3 }, side = { landed = 40, hurt = 24 }, open = { landed = 241, hurt = 175 } }, -- bites that got through, landing: from the front of a strike's look (swing, shove), of its facing only (the look still turning), the side of a shove's, or with no guard up
     crawlerWound = { took = 38, hurt = 8 }, -- a crawler's attacks that put the survivor into its reaction, and those of them that also hurt it
     build = "42.22.2 3d39148846",
-    runs = { "b1", "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m2", "m20", "m21", "m22", "m23", "m24", "m25", "m27", "m28", "m29", "m3", "m30", "m31", "m32", "m33", "m34", "m4", "m5", "m6", "m8", "m9", "r1", "r10", "r9" },
+    runs = { "b1", "c10", "c13", "c5", "f10", "f7", "f9", "g1", "g2", "h2", "i2", "i3", "i4", "j1", "k1", "k2", "k3", "m1", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m2", "m20", "m21", "m22", "m23", "m24", "m25", "m27", "m28", "m29", "m3", "m30", "m31", "m32", "m33", "m34", "m4", "m5", "m6", "m8", "m9", "p36", "p37", "p38", "p39", "p40", "p41", "p42", "p43", "p44", "r1", "r10", "r9" },
     starved = { "m26", "m7", "r0" },
 }
