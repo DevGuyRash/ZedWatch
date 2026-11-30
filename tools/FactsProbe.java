@@ -96,6 +96,15 @@ public final class FactsProbe {
         { "zombie.iso.IsoMovingObject", "separate", "0", "steps" },
         { "zombie.iso.IsoMovingObject", "<init>", "2", "float" },
         { "zombie.characters.IsoZombie", "<init>", "3", "float" },
+        { "zombie.iso.objects.IsoTrap", "explosion", "1", "all" },
+        { "zombie.iso.objects.IsoTrap", "drawCircleExplosion", "3", "all" },
+        { "zombie.iso.IsoPhysicsObject", "update", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "Throw", "1", "float" },
+        { "zombie.iso.objects.IsoMolotovCocktail", "<init>", "8", "float" },
+        { "zombie.characters.FallingConstants", "<clinit>", "0", "float" },
+        { "zombie.characters.FallingConstants", "getIsoImpactSpeedFromHeight", "1", "float" },
+        { "zombie.characters.IsoGameCharacter", "handleLandingImpact", "1", "all" },
+        { "zombie.characters.IsoGameCharacter", "ReduceHealthWhenBurning", "0", "float" },
     };
 
     // Callbacks of animation variables Rules mirrors: the class that registers them
@@ -120,7 +129,7 @@ public final class FactsProbe {
         { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
         { "zombie.ai.states.ThumpState", "*", "a thump lands a blow on the door at its clip's ThumpFrame event, one kind of thump picked as it starts (GameFacts.thumps, Rules.doorHolds)" },
         { "zombie.iso.objects.IsoDoor", "Thump", "a blow does the zombie's strength off the door's health only with two or more zombies within 1.5 tiles of the thumper, and twice their number more under superhuman strength; a smart zombie opens a door that is not locked (Rules.doorHolds)" },
-        { "zombie.characters.IsoZombie", "DoZombieStats", "a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength)" },
+        { "zombie.characters.IsoZombie", "DoZombieStats", "a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength); its memory: long 1250, normal 800, short 500, none 25 ticks, random any of them, random but long the last three (Rules.engine.memory)" },
         { "zombie.iso.objects.IsoWindow", "Thump", "each blow takes the zombie's strength off the window's health, one zombie alone or not, and it breaks when that is gone; a smart zombie opens one that is not locked (Rules.windowHolds)" },
         { "zombie.iso.IsoMovingObject", "getSurroundingThumpers", "the zombies within 1.5 tiles of the thumper, itself among them (Rules.doorHolds)" },
         { "zombie.ai.states.ZombieOnGroundState", "*", "a downed zombie lies until its reanimate timer runs out, and one stood on has it started again whenever it is all but out (Rules.pin, Sim, Sense.lieLeft)" },
@@ -149,7 +158,7 @@ public final class FactsProbe {
         { "zombie.inventory.types.HandWeapon", "getRangeMod", "the weapon skill's reach multiplier (read live: Sense.weaponProfile)" },
         { "zombie.inventory.types.HandWeapon", "getMaxRange", "a weapon's reach (read live: Sense.weaponProfile)" },
         { "zombie.inventory.types.WeaponType", "getWeaponType", "a weapon's type, which picks its animations (Sense.weaponType, GameFacts)" },
-        { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim)" },
+        { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim); a throwable leaves the hand there, right after OnWeaponSwingHitPoint, for the square the thrower aims at (Motor.throw)" },
         { "zombie.CombatManager", "calculateAttackVars", "a standing zombie the press finds nearer than MinRange turns the swing into a shove; a blow aimed at the floor only at a zombie on it the press finds, and at none while it finds a standing one, a stomp only within 0.6 (Rules.engine.stompReach, Sim)" },
         { "zombie.CombatManager", "calculateHitData", "which part a floor blow hits (head, body or legs by the bone the weapon meets: Sim.floorBlow)" },
         { "zombie.CombatManager", "calcValidTargets", "the target the press finds: in reach and in the look's cone, the weapon's MinAngle divided by 1.5 for a zombie on the floor, with no one on it while a standing one is near (Sim)" },
@@ -186,6 +195,16 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "climbFenceWindowHit", "... on its front (Sim)" },
         { "zombie.iso.IsoMovingObject", "separate", "a survivor running into a zombie: how near, when it falls (GameFacts.formulas, Rules.engine.bumpReach, Rules.bumpFall, Sim)" },
         { "zombie.ai.states.BumpedState", "*", "a survivor bumping goes on as it goes, one that falls does not; a bumped zombie reels (GameFacts.reactions.bumped, Measured.bump, Sim)" },
+        { "zombie.characters.IsoZombie", "updateInternal", "a zombie drops its target once it has not seen it for longer than its memory, counted in ticks of the clock's multiplier (Rules.forget, Threat)" },
+        { "zombie.iso.objects.IsoTrap", "triggerExplosion", "a throwable goes off by its ranges: explosion, fire, smoke and noise, each where its own is above nothing (Sense.throwable, Rules.blast)" },
+        { "zombie.iso.objects.IsoTrap", "drawCircleExplosion", "a blast reaches the squares within its range, at most 15, whose line from it is clear and not through a shut door (Rules.blast)" },
+        { "zombie.iso.objects.IsoTrap", "explosion", "everyone on a square the blast reaches takes its power over 20 to twice that, the power at most 100, the thrower too (Rules.blast)" },
+        { "zombie.iso.IsoPhysicsObject", "update", "a thrown thing flies on at a tenth less speed each thirtieth of a second and falls at its gravity to its terminal speed (Rules.flight)" },
+        { "zombie.characters.IsoGameCharacter", "Throw", "a throw at the aimed square, no farther than the weapon's reach along either axis, from 0.6 up, at 0.4 of the way a tick (Rules.flight)" },
+        { "zombie.iso.objects.IsoMolotovCocktail", "*", "a thrown thing goes off as it lands, or at its own timer, with its item's scatter (Rules.flight)" },
+        { "zombie.characters.FallingConstants", "*", "how hard a landing is by the height fallen (Rules.fall)" },
+        { "zombie.characters.IsoGameCharacter", "handleLandingImpact", "what a landing does: its impact eased over a hard fall's, at most 115 health, by the load, the ground, the body and Fitness and Nimble (Rules.fall)" },
+        { "zombie.characters.IsoGameCharacter", "ReduceHealthWhenBurning", "a burning zombie loses its fire kill rate over 20 a tick (Rules.burn)" },
     };
 
     public static void main(String[] args) throws Exception {

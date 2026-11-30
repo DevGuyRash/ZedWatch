@@ -135,6 +135,14 @@ for _, k in pairs(Facts.thumps) do thumpRates[#thumpRates + 1] = k.hits / k.seco
 table.sort(thumpRates)
 local thumpMean = 0
 for _, r in ipairs(thumpRates) do thumpMean = thumpMean + r / #thumpRates end
+-- A car under zombies' thumps (AttackVehicleState): one at the survivor's seat thumps the window of its door with one of
+-- the game's car thumps (GameFacts.carThumps), each blow its strength off the window (VehicleWindow.damage), alone or
+-- not, until it is broken; one anywhere else around the car thumps what is nearest it and never the survivor.
+local carRates = {}
+for _, k in pairs(Facts.carThumps) do carRates[#carRates + 1] = k.hits / k.seconds end
+table.sort(carRates)
+local carMean = 0
+for _, r in ipairs(carRates) do carMean = carMean + r / #carRates end
 
 -- A zombie's health as it is made, by the sandbox's toughness (IsoZombie.resetForReuse): tough,
 -- normal, fragile, or random, each the least and most.
@@ -201,6 +209,33 @@ local shoveOdds = Facts.formulas["IsoPlayer.calculateCritChance"]
 
 -- A crawler's attack clips (GameFacts.bites).
 local crawl = Facts.bites.crawler
+
+-- The engine's clock (GameTime.getMultiplier): 1.6 a thirtieth of a second (getThirtyFPSMultiplier), 48 a second. What
+-- counts in its ticks: how long a zombie remembers (IsoZombie.updateInternal), how fast one burns (ReduceHealthWhenBurning).
+local TICKS = Facts.formulas["GameTime.getThirtyFPSMultiplier"][1] * THIRTY
+
+-- A throwable going off (IsoTrap.triggerExplosion, drawCircleExplosion, explosion): its blast reaches the squares whose
+-- middles are within its explosion range of its own (at most the first constant drawCircleExplosion loads, 15) and whose
+-- line from it is clear, not a wall and not through a shut door; everyone on them, the thrower too, takes its power (at
+-- most explosion's second, 100) over its third (20) to twice that (its fourth and fifth), plus the item's extra damage.
+local blast, circle = Facts.formulas["IsoTrap.explosion"], Facts.formulas["IsoTrap.drawCircleExplosion"]
+
+-- A throw (IsoGameCharacter.Throw, IsoMolotovCocktail, IsoPhysicsObject.update): what is thrown leaves the hand at the
+-- throw's hit point (GameFacts.throw) from Throw's first constant (0.6) above the floor, at its second (0.4) of the way
+-- to the corner of the aimed square a tick (a thirtieth of a second), no more than the weapon's reach along either axis,
+-- with its item's scatter (IsoMolotovCocktail's second, 0.2, either way on each axis). Each tick it loses update's fourth
+-- (a tenth) of its speed and goes its sixth (3) times what is left of a tick of what it lost, so it comes down 2.7 times 0.4
+-- of the aimed way off; it falls at update's fifth (0.005) a tick more, to IsoMolotovCocktail's fifth (0.02), at
+-- update's eighth (0.4) of that a tick, and goes off as it reaches the floor, or at its own timer wherever it is.
+local throwAt, flying, physics = Facts.formulas["IsoGameCharacter.Throw"], Facts.formulas["IsoMolotovCocktail.<init>"],
+    Facts.formulas["IsoPhysicsObject.update"]
+
+-- A landing (FallingConstants, IsoGameCharacter.handleLandingImpact): see Rules.fall.
+local heights, impactAt = Facts.formulas["FallingConstants.<clinit>"], Facts.formulas["FallingConstants.getIsoImpactSpeedFromHeight"]
+local landed = Facts.formulas["IsoGameCharacter.handleLandingImpact"]
+
+-- Burning (ReduceHealthWhenBurning): a zombie on fire loses its fire kill rate over the first constant (20) a tick.
+local burning = Facts.formulas["IsoGameCharacter.ReduceHealthWhenBurning"]
 
 -- Fixed by the engine (the same in every profile).
 Rules.engine = {
@@ -279,7 +314,24 @@ Rules.engine = {
     -- A door's thumps (above): the blows a second of one zombie's thumps, the least, the mean and the most; how many
     -- zombies must be by the thumper for a blow to count; each lore's strength (by the sandbox's number, 1 to 4).
     thumpLeast = thumpRates[1], thumpMean = thumpMean, thumpMost = thumpRates[#thumpRates], thumpersLeast = 2,
+    carThumpLeast = carRates[1], carThumpMean = carMean, carThumpMost = carRates[#carRates],
+    -- Getting up (GameFacts.getUp: the least and the most of each, at its pace and quick) and out of a car.
+    getUp = Facts.getUp, carExit = Facts.carExit, carSwitch = Facts.carSwitch,
     zombieStrength = { 5, 3, 1, { 1, 4 } }, superhuman = 1, smartCognition = 1,
+    -- How long a zombie remembers the survivor once it has lost sight of it (DoZombieStats, by the sandbox's Memory 1 to 4:
+    -- long, normal, short, none; 5 any of them, 6 any but long), in the clock's ticks (TICKS a second): past it, it drops
+    -- it for a target (updateInternal) and is after it no more.
+    memory = { 1250, 800, 500, 25 }, memoryAny = 5, memoryNotLong = 6, ticks = TICKS,
+    -- Two zombies' bodies keep this far apart, centre to centre (IsoMovingObject.separate, the two widths, as with the
+    -- survivor's bump): through a doorway they come one after another this far behind each other.
+    zombieGap = 2 * zombieWidth,
+    -- A blast (above): how far it reaches at most, the power that counts at most, and its damage over the power.
+    blastMost = circle[1], powerMost = blast[2], blastLeast = 1 / blast[3], blastHighest = blast[5] / blast[4],
+    -- A throw (above): where it starts, its speed over the way aimed, how it slows and falls, its scatter; and the throw
+    -- itself (GameFacts.throw: its clip, at its fixed speed, and the share of it at which what is thrown leaves the hand).
+    throwUp = throwAt[1], throwPace = throwAt[2], flightDecay = physics[4], flightCarry = physics[6],
+    flightGravity = physics[5], flightDrop = physics[8], flightTerminal = flying[5], throwScatter = flying[2],
+    throwRelease = Facts.throw.hit * Facts.throw.clip / Facts.throw.speed, throwTime = Facts.throw.clip / Facts.throw.speed,
     scratchShare = defense[1], -- of a zombie's clothes' scratch defence that counts against a blow
     -- A blow's damage (Rules.damage): the weapon's damage roll times the base multiplier, plus
     -- the increment per weapon-skill level up to 10 (CombatManager.applyWeaponLevelDamageModifier,
@@ -362,6 +414,8 @@ Rules.profiles = {
         damage = 0.85,           -- of the expected damage a blow does
         healthShare = 1,         -- where in the range its toughness gives a zombie of unknown health lies
         stompLuck = 0,           -- where in its range a stomp's roll lies
+        luck = 0,                -- ... and any other roll of the engine's that goes for or against the survivor: a
+                                 -- blast's damage, a landing's (0 the worst end, 1 the best)
         downFall = 2.0, downLie = 0.9, downGetUp = 2.0, -- s a knocked-down zombie falls, lies and gets up
                                  -- (measured: Rules.MEASURED)
         bumpFall = math.huge,    -- times the chance that a bump ends in a fall: any comes true
@@ -380,14 +434,14 @@ Rules.profiles = {
         climbLate = 0.33, climbSoon = 0, -- s later than its clips say that a climbing zombie lies down, and is up (measured)
     },
     normal = {
-        lungeShare = 1, healthShare = 0.5, stompLuck = 0.5, downFall = 2.1, downLie = 2.0, downGetUp = 2.3, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 0.7, hitPush = 0.02, hitPushMost = 0.1,
+        lungeShare = 1, healthShare = 0.5, stompLuck = 0.5, luck = 0.5, downFall = 2.1, downLie = 2.0, downGetUp = 2.3, hitReaction = 2.5, shoveStagger = 0.72, shovePush = 0.7, hitPush = 0.02, hitPushMost = 0.1,
         hitDelay = 0.025, release = 0.82, moveStart = 0.12, moveTurn = 0.25, moveStop = 0.14, moveBack = 0.37, turnRate = 3.4, turnIdleRate = 4.7, idleWait = 0, idleWaitAbout = 0.04, turnCarry = 0, turnCarryAngle = 0, biteNear = 0.06, biteNearMost = 0.06, biteLate = 0.08, shoveSideShare = 1,
         latency = 0.02, jitter = 0.02,
         knockdown = 1, crits = 1, damage = 1, bumpFall = 1, bumpStart = 0.06, bumpTime = 0.46, bumpPace = 2.9, bumpStagger = 2.1, fallTime = 1.1,
         recoil = 1.5, rangeMargin = 0, leanShare = 0.5, leanMostShare = 0.5, timing = 0.08, combatRoll = 1.15, climbLate = 0.06, climbSoon = 0.06,
     },
     happy = {
-        lungeShare = 1, healthShare = 0, stompLuck = 1, downFall = 2.2, downLie = 2.9, downGetUp = 2.5, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.05, hitPush = 0.13, hitPushMost = 0.13,
+        lungeShare = 1, healthShare = 0, stompLuck = 1, luck = 1, downFall = 2.2, downLie = 2.9, downGetUp = 2.5, hitReaction = 2.8, shoveStagger = 0.85, shovePush = 1.05, hitPush = 0.13, hitPushMost = 0.13,
         hitDelay = 0.015, release = 0.8, moveStart = 0.06, moveTurn = 0.13, moveStop = 0.14, moveBack = 0.2, turnRate = 4.4, turnIdleRate = 5.4, idleWait = 0, idleWaitAbout = 0, turnCarry = 0, turnCarryAngle = 0, biteNear = 0.06, biteNearMost = 0.06, biteLate = 0, shoveSideShare = 1,
         latency = 0, jitter = 0,
         knockdown = 1, crits = 0, damage = 1.15, bumpFall = 0, bumpStart = 0.03, bumpTime = 0.4, bumpPace = 2.9, bumpStagger = 2.15, fallTime = 1.0,
@@ -524,6 +578,7 @@ for name, p in pairs(Rules.profiles) do
     p.offRise = name == "doom" and 0 or name == "happy" and e.lieMost or (e.lieLeast + e.lieMost) / 4
     -- How fast zombies thump a door: at the worst all with the quickest thump, at the best the slowest, as a rule the mean.
     p.thumpRate = name == "doom" and e.thumpMost or name == "happy" and e.thumpLeast or e.thumpMean
+    p.carThumpRate = name == "doom" and e.carThumpMost or name == "happy" and e.carThumpLeast or e.carThumpMean
     p.fallStands = onFloor.fall[1] + (onFloor.fall[2] - onFloor.fall[1]) * worst
     p.riseStands = math.max(0, p.downGetUp - (onFloor.rise[2] + (onFloor.rise[1] - onFloor.rise[2]) * worst))
     p.lungeSpeed = Facts.speeds.lunge.default * p.lungeShare
@@ -590,6 +645,27 @@ function Rules.windowHolds(health, k, lore, R, locked, open)
     if k < 1 then return math.huge end
     if open or (lore.cognition == Rules.engine.smartCognition and not locked) then return climb end
     return math.max(0, health) / (k * R.thumpRate * zombieStrength(lore, R)) + climb
+end
+
+-- How long (s) a car holds the survivor in it against `k` zombies (Sense.vehicle, as AttackVehicleState.isPassengerExposed
+-- has it): not at all where its seat is open to them (its door open or gone, or the door's window open, broken or gone);
+-- for good where its seat has no door, or a door with no window; else, all of them at its seat at the worst, its window's
+-- health over their blows a second, each its strength.
+function Rules.carHolds(car, k, lore, R)
+    R, lore = R or Rules.doom, lore or {}
+    if car.exposed then return 0 end
+    if not car.health or k < 1 then return math.huge end
+    return math.max(0, car.health) / (k * R.carThumpRate * zombieStrength(lore, R))
+end
+
+-- How long (s) getting up takes (Rules.engine.getUp): from furniture or the ground, quick or at its pace, the longest at
+-- the worst, the shortest at the best, as a rule between.
+function Rules.getUpTime(furniture, quick, R)
+    R = R or Rules.doom
+    local g = Rules.engine.getUp
+    local span = furniture and (quick and g.furnitureQuick or g.furniture) or (quick and g.groundQuick or g.ground)
+    if R.name == "doom" then return span[2] elseif R.name == "happy" then return span[1] end
+    return (span[1] + span[2]) / 2
 end
 
 -- How long (s) the room the survivor is shut in (Sense.shutIn) holds against `k` zombies outside it, all of them at its
@@ -971,6 +1047,86 @@ function Rules.critChance(crit, c, toughness)
     p = p - p / o[23] + o[24] * (c.weaponLevel or 0) - o[31] * (c.endurance or 0) - o[32] * (c.heavy or 0) - o[33] * (c.panic or 0)
     if toughness == 1 then p = p - o[35] elseif toughness == 3 then p = p + o[37] end
     return math.floor(math.max(o[38], math.min(o[39], p))) / 100
+end
+
+-- How long (s) a zombie of the sandbox's lore (Sense.lore: memory, the sandbox's Memory) goes on after the survivor once
+-- it has lost sight of it: its memory (Rules.engine.memory), the longest one of that lore may have.
+function Rules.forget(lore)
+    local E = Rules.engine
+    local m = lore and lore.memory or 2
+    local ticks = E.memory[m]
+    if m == E.memoryAny then ticks = E.memory[1] elseif m == E.memoryNotLong then ticks = E.memory[2] end
+    return (ticks or E.memory[2]) / E.ticks
+end
+
+-- What a blast of `power` (and the item's `extra`) does to one on a square it reaches, where R's luck has the roll.
+function Rules.blastDamage(power, extra, R)
+    local E = Rules.engine
+    local p = math.min(power or 0, E.powerMost)
+    local least, most = p * E.blastLeast, p * E.blastHighest
+    return least + (most - least) * (R.luck or 0) + (extra or 0)
+end
+
+-- How far a blast of `range` reaches (tiles from the middle of its square to a square's middle): no farther than the
+-- engine lets one.
+function Rules.blastReach(range)
+    return math.min(range or 0, Rules.engine.blastMost)
+end
+
+-- A throw at a square `aimed` tiles off (along each axis: ax, ay), from a thrower standing on a floor: where it comes
+-- down (dx, dy from the thrower), the ticks it is in the air, and how far its scatter may put it off that (tiles, along
+-- each axis). The reach the weapon has bounds the aim along either axis (Throw), not the throw's length.
+function Rules.flight(ax, ay, reach)
+    local E = Rules.engine
+    local function bound(a) return math.max(-reach, math.min(reach, a)) end
+    ax, ay = bound(ax), bound(ay)
+    -- (Its height over the floor as it falls: down at gravity, to its terminal speed.)
+    local z, vz, ticks = E.throwUp, 0, 0
+    while z > 0 and ticks < 1000 do
+        ticks = ticks + 1
+        vz = math.max(vz - E.flightGravity, E.flightTerminal)
+        z = z + vz * E.flightDrop
+    end
+    -- (What it has flown by then: 2.7 times its start speed, less what it has yet to fly.)
+    local carry = E.flightCarry * (1 - E.flightDecay) * (1 - (1 - E.flightDecay) ^ ticks)
+    local k = E.throwPace * carry
+    return ax * k, ay * k, ticks, E.throwScatter * carry
+end
+
+-- What a landing from `floors` floors does to the survivor `f` (Sense.faller: load, its share of what it can carry;
+-- natural, ground of earth or grass; obese, overweight (or the underweight ends of them); fitness, nimble levels), where
+-- R's luck has the roll: health lost, whether it kills, and whether it is more than a light landing (the survivor goes
+-- down on its knees and drops what it holds). A landing at the speed a body falling that far reaches (the engine's fall
+-- acceleration: FallingConstants) under half a floor's does nothing; its health loss is its speed over a hard fall's
+-- (1.5 floors), eased (1 - (1 - x)^2), times handleLandingImpact's second constant (115), a roll of its third to fourth
+-- (0.5 to 1), the load (at most its fifth, 1.8), its sixth (0.8) on natural ground, its eighth (1.4) for an obese or
+-- emaciated body or its ninth (1.2) for an overweight or very underweight one, and its twelfth (a twentieth) less for every
+-- level of Fitness and its fifteenth for every level of Nimble (but at least its tenth and thirteenth, a tenth); one in its
+-- first (80) less Nimble is spared it. Over 3.5 floors' speed it kills, unless the roll spares it.
+function Rules.fall(floors, f, R)
+    local accel = impactAt[1]
+    local function speed(h) return math.sqrt(2 * accel * h) end
+    local v = speed(floors)
+    if v < speed(heights[2]) then return 0, false, false end
+    local alpha = v / speed(heights[3])
+    local eased = 1 - (1 - alpha) * (1 - alpha)
+    local luck = R.luck or 0
+    local roll = landed[4] - (landed[4] - landed[3]) * luck
+    local load = math.min(landed[5], f.load or 0)
+    local loss = eased * landed[2] * roll * load
+    if f.natural then loss = loss * landed[6] end
+    if f.obese then loss = loss * landed[8] elseif f.overweight then loss = loss * landed[9] end
+    loss = loss * math.max(landed[10], 1 - (f.fitness or 0) * landed[12]) * math.max(landed[13], 1 - (f.nimble or 0) * landed[15])
+    -- (Spared one time in 80 less Nimble: at the worst never, as likely as not that share of the time.)
+    local spared = luck > 0 and 1 / math.max(1, landed[1] - (f.nimble or 0)) or 0
+    local kills = v >= speed(heights[5]) and spared < 1
+    return loss * (1 - spared), kills, v >= speed(heights[3])
+end
+
+-- Seconds a zombie with `health` takes to burn to death, at its fire kill rate (read live: getFireKillRate).
+function Rules.burnSeconds(health, rate)
+    if not rate or rate <= 0 then return math.huge end
+    return health / (rate / burning[1] * TICKS)
 end
 
 Rules.doom = Rules.profile("doom")

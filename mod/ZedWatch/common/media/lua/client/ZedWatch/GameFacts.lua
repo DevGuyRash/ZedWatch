@@ -6,7 +6,7 @@
 -- attacks the engine may play (overhead, stab, critical ...) the one that lands latest
 -- and the longest clip, where they differ; and the
 -- shove made with that weapon in hand ("default": bare hands and types without one);
--- the stomp on a zombie on the floor.
+-- the stomp on a zombie on the floor; the throw, and when what is thrown leaves the hand.
 -- Zombie bites, standing and crawling: the start, success and fail clips and their
 -- speeds, when the bite lands in the success clip, and how long a zombie must have
 -- seen its target before it starts one. How fast zombies go (tiles a second), by walk
@@ -45,6 +45,7 @@ return {
         ["spear"] = { clip = 0.6667, speed = 0.8, hit = 0.15, delay = 8 },
     },
     stomp = { clip = 1.2333, speed = 1.28, hit = 0.33, delay = 5 },
+    throw = { clip = 1.4667, speed = 0.8, hit = 0.3 },
     bites = {
         standing = { start = { clip = 0.3333, speed = 1.04 }, seen = 0.5, success = { clip = 1, speed = 1.04, hit = 0.2 }, fail = { clip = 0.7333, speed = 0.96 } },
         crawler = { start = { clip = 0.3333, speed = 0.4 }, success = { clip = 0.6667, speed = 0.4, hit = 0.5 }, fail = { clip = 0.9667, speed = 0.4 } },
@@ -79,6 +80,10 @@ return {
     windows = { climb = 1.3542, open = 1.75, smash = 1.875 },
     vaults = { walk = 1.4808, run = 0.4167, wall = 2.4722, struggle = 3.25 },
     thumps = { DoorBang = { seconds = 2.5, hits = 1 }, DoorClaw = { seconds = 5.3333, hits = 2 }, door = { seconds = 1.25, hits = 1 } },
+    carThumps = { thump = { seconds = 2.5, hits = 1 }, thumpSmallCar = { seconds = 1.25, hits = 1 } },
+    getUp = { ground = { 1.9531, 2.1094 }, groundQuick = { 0.6667, 0.6667 }, furniture = { 1, 1 }, furnitureQuick = { 0.6667, 0.6667 } },
+    carExit = 0.625,
+    carSwitch = 0.625,
     limps = { walk = { points = { { 0.5, 1, 1.5118 }, { -0.5, 1, 1.5118 }, { 1, 1, 0.7559 }, { -1, 1, 0.7559 }, { 0, 1, 1.8142 }, { 0, 0, 1.1339 } }, tris = { { 2, 4, 6 }, { 5, 2, 6 }, { 6, 1, 5 }, { 6, 3, 1 } } }, run = { points = { { 0, 0, 1.8142 }, { 0.5, 0, 1.5118 }, { -0.5, 0, 1.5118 }, { 0, 1, 4.0214 }, { 0.5, 1, 2.2677 }, { -0.5, 1, 2.2677 }, { 1, 0, 0.7559 }, { -1, 0, 0.7559 } }, tris = { { 6, 8, 3 }, { 4, 6, 1 }, { 3, 1, 6 }, { 5, 2, 7 }, { 2, 5, 4 }, { 1, 2, 4 } } }, sprint = { points = { { 0, 1, 5.2913 }, { 0, 0.5, 4.0214 }, { 0, 0, 4.0214 }, { -0.5, 0.5, 4.0214 }, { 0.5, 0.5, 4.0214 } }, tris = { { 2, 4, 3 }, { 1, 2, 5 }, { 3, 5, 2 }, { 4, 2, 1 } } } },
     trees = { walk = 0.3205, run = 0.2386 },
     combat = {
@@ -179,6 +184,15 @@ return {
         ["IsoMovingObject.separate"] = { 0, 8, 8, 0.3, 0, 0.3, 2.618, 70, 1, 1, 0, 0, 0, 0.2, 0.5, 1, 0, 0, 0, 100, 15, 1, 0, 1, 10, 3, 2, -5, 5, -8, -4, -8, -4, 1, 20, 1, 20, 20, 80, 1, 0, 1, 0, 60, 1, 8, 1, 1 },
         ["IsoMovingObject.<init>"] = { 0.24, 0.5 },
         ["IsoZombie.<init>"] = { 100000, 10000, 20, 1000000, 1.8, 0.3, 0.7, 0.95, 100, 0.95, 100, 0.95, 100, 0.3 },
+        ["IsoTrap.explosion"] = { 0, 100, 20, 20, 2, 0, 1, 0, 100, 0, 1, 0 },
+        ["IsoTrap.drawCircleExplosion"] = { 15, 0.5, 0.5, 0.5, 0.5, 0, 100, 1, 0, 1, 0, 100, 1, 0, 1, 1 },
+        ["IsoPhysicsObject.update"] = { 0.5, 0.5, 30, 0.1, 0.005, 3, 3, 0.4, -32, -32, 0.5, 0.5, 0.0001, 0.0001 },
+        ["IsoGameCharacter.Throw"] = { 0.6, 0.4, 0.4, 0.6, 0.4, 0.4 },
+        ["IsoMolotovCocktail.<init>"] = { 0.4, 0.2, 0.4, 0.2, -0.02, 32, 32, 0.6 },
+        ["FallingConstants.<clinit>"] = { 0.35, 0.5, 1.5, 2.5, 3.5, 20 },
+        ["FallingConstants.getIsoImpactSpeedFromHeight"] = { 5.001, 5.001 },
+        ["IsoGameCharacter.handleLandingImpact"] = { 80, 115, 0.5, 1, 1.8, 0.8, 65, 1.4, 1.2, 0.1, 1, 0.05, 0.1, 1, 0.05, 1, 0, 1000, 0.05, 0, 1, 0, 0, 0, 2, 0, 1, 1, 0, 1, 0, 5, 100, 1, 0, 55, 2, 20, 4, 4, 1.5, 1.5, 2, 1, 1, 100, 2, 0, 1, 50, 80, 100, 10, 2, 0, 1, 2, 0, 1, 100, 1, 100, 2, 0, 1, 50, 80, 100, 10, 2, 0, 1, 2, 0, 1, 100 },
+        ["IsoGameCharacter.ReduceHealthWhenBurning"] = { 20, 10, 60 },
         ["IsoZombie.bLunge"] = { 3.5, 4 },
     },
     moodles = {

@@ -729,7 +729,7 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
          -- attacks the engine may play (overhead, stab, critical ...) the one that lands latest\n\
          -- and the longest clip, where they differ; and the\n\
          -- shove made with that weapon in hand (\"default\": bare hands and types without one);\n\
-         -- the stomp on a zombie on the floor.\n\
+         -- the stomp on a zombie on the floor; the throw, and when what is thrown leaves the hand.\n\
          -- Zombie bites, standing and crawling: the start, success and fail clips and their\n\
          -- speeds, when the bite lands in the success clip, and how long a zombie must have\n\
          -- seen its target before it starts one. How fast zombies go (tiles a second), by walk\n\
@@ -823,6 +823,12 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     // The stomp (the engine's floor attack bare-handed): its clip, speed and when it lands.
     let stomp = timing(&load_node(&media.join("AnimSets/player/stomp/StompDefault.xml"))?, &index)?;
     writeln!(out, "    }},\n    stomp = {{ {} }},", lua_timing(&stomp))?;
+    // The throw (any weapon of the throwing type, whatever its item): its clip, speed and when it leaves the hand.
+    let throw_node = load_node(&media.join("AnimSets/player/ranged/Throw.xml"))?;
+    if throw_node.conditions.get("Weapon").map(String::as_str) != Some("throwing") {
+        bail!("AnimSets/player/ranged/Throw.xml is not the throwing attack (Weapon={:?})", throw_node.conditions.get("Weapon"));
+    }
+    writeln!(out, "    throw = {{ {} }},", lua_timing(&timing(&throw_node, &index)?))?;
     // Zombie bites, standing and crawling: the start clip (its outcome is set at its end), the
     // success clip (the bite lands at its AttackCollisionCheck), the fail clip, and how long the
     // zombie must have seen its target before the start node plays.
@@ -1046,6 +1052,74 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
             bail!("no thump in {} lands a blow (ThumpFrame)", dir.display());
         }
         writeln!(out, "    thumps = {{ {} }},", thumps.join(", "))?;
+        // How often a zombie at a car thumps its window or door (AttackVehicleState: each ThumpFrame takes the zombie's
+        // strength off the window, VehicleWindow.damage), each kind of car it may stand at, as the door thumps are.
+        let mut car = Vec::new();
+        let dir = sets.join("zombie/attackvehicle");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .with_context(|| format!("read {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "xml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let clip = load_node(&path)?;
+            let hits = clip.by_id.values().filter(|e| e.event && e.name.as_deref() == Some("ThumpFrame")).count();
+            // (Keyed by file: both nodes are named `thump`.)
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            if hits > 0 {
+                car.push(format!("{} = {{ seconds = {}, hits = {} }}", stem, num(seconds(&clip, &index)?), hits));
+            }
+        }
+        if car.is_empty() {
+            bail!("no thump in {} lands a blow (ThumpFrame)", dir.display());
+        }
+        writeln!(out, "    carThumps = {{ {} }},", car.join(", "))?;
+        // Getting up, from the ground and from furniture, at its own pace and quick (PlayerGetUpState: quick when the run
+        // key was pressed or the survivor panics): the shortest and the longest of each, whatever is in the hands; and
+        // getting out of a car (ISExitVehicle ends when its animation sets ExitAnimationFinished).
+        let span = |files: Vec<PathBuf>| -> Result<(f64, f64)> {
+            let (mut least, mut most) = (f64::INFINITY, 0.0f64);
+            for path in files {
+                let node = load_node(&path)?;
+                let t = seconds(&node, &index)?;
+                least = least.min(t);
+                most = most.max(t);
+            }
+            if most <= 0.0 {
+                bail!("no get-up node found");
+            }
+            Ok((least, most))
+        };
+        let xmls = |dir: PathBuf, keep: &dyn Fn(&str) -> bool| -> Result<Vec<PathBuf>> {
+            let mut found = Vec::new();
+            let mut stack = vec![dir];
+            while let Some(d) = stack.pop() {
+                for entry in std::fs::read_dir(&d).with_context(|| format!("read {}", d.display()))? {
+                    let p = entry?.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().is_some_and(|e| e == "xml") && keep(&p.file_name().unwrap_or_default().to_string_lossy()) {
+                        found.push(p);
+                    }
+                }
+            }
+            found.sort();
+            Ok(found)
+        };
+        let getup = sets.join("player/getup");
+        let ground = span(xmls(getup.clone(), &|f| f.starts_with("fromSitOnGround") && !f.starts_with("fromSitOnGroundQuick"))?)?;
+        let ground_quick = span(xmls(getup.clone(), &|f| f.starts_with("fromSitOnGroundQuick"))?)?;
+        let furniture = span(xmls(getup.join("fromSitOnFurniture"), &|_| true)?)?;
+        let furniture_quick = span(xmls(getup.join("fromSitOnFurniture-Quick"), &|_| true)?)?;
+        let pair = |p: (f64, f64)| format!("{{ {}, {} }}", num(p.0), num(p.1));
+        writeln!(out, "    getUp = {{ ground = {}, groundQuick = {}, furniture = {}, furnitureQuick = {} }},",
+            pair(ground), pair(ground_quick), pair(furniture), pair(furniture_quick))?;
+        // (And changing seats, ISSwitchVehicleSeat: done when its animation sets SwitchSeatAnimationFinished.)
+        let exit = seconds(&load_node(&sets.join("player-vehicle/exit/default.xml"))?, &index)?;
+        let switch = seconds(&load_node(&sets.join("player-vehicle/switchseat/default.xml"))?, &index)?;
+        writeln!(out, "    carExit = {},", num(exit))?;
+        writeln!(out, "    carSwitch = {},", num(switch))?;
         // How the survivor's walk, jog and sprint go as its legs are hurt: each node's blend over WalkInjury and WalkSpeed.
         let motion: f64 = tag(&std::fs::read_to_string(sets.join("Defaults.xml")).context("read AnimSets/Defaults.xml")?, "MotionScale")
             .and_then(|v| v.parse().ok())
@@ -1182,6 +1256,15 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("IsoMovingObject.separate", 48),
     ("IsoMovingObject.<init>", 2),
     ("IsoZombie.<init>", 14),
+    ("IsoTrap.explosion", 12),
+    ("IsoTrap.drawCircleExplosion", 16),
+    ("IsoPhysicsObject.update", 14),
+    ("IsoGameCharacter.Throw", 6),
+    ("IsoMolotovCocktail.<init>", 8),
+    ("FallingConstants.<clinit>", 6),
+    ("FallingConstants.getIsoImpactSpeedFromHeight", 2),
+    ("IsoGameCharacter.handleLandingImpact", 76),
+    ("IsoGameCharacter.ReduceHealthWhenBurning", 3),
 ];
 
 /// A melee weapon's script values the decision code reads from the item in game.
