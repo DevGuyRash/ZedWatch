@@ -144,7 +144,7 @@ function Rollout.cast(v, R)
             c.zx[i], c.zy[i], c.zd[i], c.zg[i] = gate.x, gate.y, true, wait
             wait = through
         end
-        c.zl[i] = z.crawling and 0 or max(z.speed or 0, (z.lunge or R.lungeSpeed or 0) * R.lungeShare)
+        c.zl[i] = z.crawling and 0 or max(z.speed or 0, z.lunge and z.lunge * R.lungeShare or R.lungeSpeed or 0)
         c.zw[i], c.zf[i], c.zs[i] = wait, floor, stays
         -- One that stays is walked up to (an option's `meet`) when it stands off, when it is as good as on the survivor
         -- already, or when the player wants the area cleared.

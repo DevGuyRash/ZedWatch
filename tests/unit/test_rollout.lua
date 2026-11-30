@@ -24,6 +24,15 @@ local function cast(zeds, R, me)
     return Rollout.cast({ me = m, summary = { all = zeds }, prof = axe, walk = 1.9, run = 3.7, sprint = 4.6 }, R or D)
 end
 
+T.case("an unknown lunge uses the default animation pace scaled once", function()
+    local z = zed(1, 5, 0, 0.6)
+    z.lunge = nil
+    for _, profile in ipairs({ Rules.doom, Rules.normal, Rules.happy }) do
+        local expected = Rules.facts.speeds.lunge.default * profile.lungeShare
+        T.near(cast({ z }, profile).zl[1], expected, 1e-9, profile.name)
+    end
+end)
+
 -- A straight path from the origin to (x, y) at `speed`, in `n` legs.
 local function path(x, y, speed, n)
     local p = { n = n, x = {}, y = {}, t = {} }
