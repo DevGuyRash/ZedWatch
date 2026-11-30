@@ -954,12 +954,17 @@ function Rules.floorPart(pose, hx, hy, zx, zy, fx, fy, length, mirror, R)
     R = R or Rules.engine
     local reach = length and length + R.floorLength or R.stompLength
     local bones = Facts.poses[pose] or Facts.poses.back
+    local samples = R.floorSamples
+    local scale = reach * (fx * fx + fy * fy)
+    local project = scale ~= 0 and samples / scale or 0
     for i, bone in ipairs(bones) do
         local along, side = bone[2] * R.modelScale, bone[3] * R.modelScale * (mirror or 1)
         local bx, by = zx + hx * along - hy * side, zy + hy * along + hx * side
         local r2 = R.boneReach[i] * R.boneReach[i]
-        for k = 1, R.floorSamples do
-            local s = reach * k / R.floorSamples
+        -- Squared distance along the strike is convex. Test the engine samples bracketing its minimum.
+        local before = math.max(1, math.min(samples, math.floor((bx * fx + by * fy) * project)))
+        for k = before, math.min(samples, before + 1) do
+            local s = reach * k / samples
             local dx, dy = bx - fx * s, by - fy * s
             if dx * dx + dy * dy < r2 then return bone[1] end
         end
