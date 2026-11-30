@@ -1301,22 +1301,33 @@ fn frame_and_stamp(line: &str) -> Option<(u64, u64)> {
 /// whole may have been starved for a while (woods full of zombies, drawn in software).
 fn quick(text: &str) -> Vec<String> {
     const WINDOW_MS: u64 = 10_000;
-    // Each window's lines, and its frame rate (none: too short to tell).
-    let mut windows: Vec<(String, Option<f64>)> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     let mut lines = String::new();
     let mut first: Option<(u64, u64)> = None;
     let mut last: Option<(u64, u64)> = None;
-    let rate = |from: Option<(u64, u64)>, to: Option<(u64, u64)>| match (from, to) {
-        (Some((f0, t0)), Some((f1, t1))) if t1 >= t0 + 2000 && f1 >= f0 => Some((f1 - f0) as f64 * 1000.0 / (t1 - t0) as f64),
-        _ => None,
+    let mut joined = false;
+    let mut finish = |lines: &mut String, first: Option<(u64, u64)>, last: Option<(u64, u64)>, joined: &mut bool| {
+        let well = match (first, last) {
+            (Some((f0, t0)), Some((f1, t1))) if t1 - t0 >= 2000 => (f1 - f0) as f64 * 1000.0 >= MIN_FPS * (t1 - t0) as f64,
+            _ => true,
+        };
+        if well && *joined {
+            out.last_mut().expect("a stretch to go on").push_str(lines);
+        } else if well {
+            out.push(std::mem::take(lines));
+        }
+        lines.clear();
+        *joined = well;
     };
     for line in text.lines() {
         if let Some(now) = frame_and_stamp(line) {
             let from = *first.get_or_insert(now);
-            // (The clock or the frames going back: another game.)
             let back = last.is_some_and(|l| now.0 < l.0 || now.1 < l.1);
             if back || now.1 - from.1 >= WINDOW_MS {
-                windows.push((std::mem::take(&mut lines), rate(Some(from), if back { last } else { Some(now) })));
+                finish(&mut lines, first, if back { last } else { Some(now) }, &mut joined);
+                if back {
+                    joined = false;
+                }
                 first = Some(now);
             }
             last = Some(now);
@@ -1324,35 +1335,24 @@ fn quick(text: &str) -> Vec<String> {
         lines.push_str(line);
         lines.push('\n');
     }
-    windows.push((lines, rate(first, last)));
-    let mut out: Vec<String> = Vec::new();
-    let mut joined = false;
-    for (lines, rate) in windows {
-        let well = rate.is_none_or(|r| r >= MIN_FPS);
-        if well && joined {
-            out.last_mut().expect("a stretch to go on").push_str(&lines);
-        } else if well {
-            out.push(lines);
-        }
-        joined = well;
-    }
+    finish(&mut lines, first, last, &mut joined);
     out
 }
 
 /// A run's median client frame rate while the trace is active: frames over the trace's stamps, in 30 s windows.
 fn fps(text: &str) -> Option<f64> {
-    let pts: Vec<(u64, u64)> = text.lines().filter_map(frame_and_stamp).collect();
     let mut rates = Vec::new();
-    let mut i = 0;
-    while i < pts.len() {
-        let mut j = i;
-        while j < pts.len() && pts[j].1.saturating_sub(pts[i].1) < 30_000 {
-            j += 1;
+    let mut first = None;
+    let mut last: Option<(u64, u64)> = None;
+    for (frame, stamp) in text.lines().filter_map(frame_and_stamp) {
+        let (f0, t0) = *first.get_or_insert((frame, stamp));
+        if last.is_some_and(|(f, t)| frame < f || stamp < t) {
+            first = Some((frame, stamp));
+        } else if stamp - t0 >= 30_000 {
+            rates.push((frame - f0) as f64 * 1000.0 / (stamp - t0) as f64);
+            first = Some((frame, stamp));
         }
-        if j < pts.len() && pts[j].1 > pts[i].1 && pts[j].0 >= pts[i].0 {
-            rates.push((pts[j].0 - pts[i].0) as f64 / ((pts[j].1 - pts[i].1) as f64 / 1000.0));
-        }
-        i = j.max(i + 1);
+        last = Some((frame, stamp));
     }
     if rates.is_empty() {
         return None;
@@ -1907,6 +1907,16 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         // All of one that never is, whatever its other lines.
         let well = "LOG  : General f:0> version=1\n".to_string() + &log.lines().take(30).collect::<Vec<_>>().join("\n");
         assert_eq!(quick(&well), [well + "\n"]);
+    }
+
+    #[test]
+    fn a_restarted_frame_counter_starts_a_new_trace_and_fps_window() {
+        let line = |frame, ms| format!("LOG  : Lua f:{frame} st:1> [ZWLAB] PSTATE {} IdleState -\n", 1_795_000_000_000u64 + ms);
+        let before = line(20, 0u64) + &line(70, 2000);
+        let after = line(0, 2001) + &line(750, 32_001);
+        let log = before.clone() + &after;
+        assert_eq!(quick(&log), vec![before, after]);
+        assert_eq!(fps(&log), Some(25.0)); // Only the second session lasted 30 seconds.
     }
 
     #[test]
