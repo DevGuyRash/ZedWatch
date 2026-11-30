@@ -127,27 +127,22 @@ fn arena(game_dir: &Path, classpath: &str, args: &[String]) -> Result<String> {
     Ok(text)
 }
 
-/// The per-scenario lines' totals: `ARENA <name> <profile> <s>/<n> survived bites=<b> ... kills=<k>/<t>`.
-fn score(text: &str) -> Score {
-    let mut s = Score::default();
-    for line in text.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 6 || f[0] != "ARENA" || f[4] != "survived" {
-            continue;
-        }
-        let Some((won, of)) = f[3].split_once('/') else { continue };
-        let (Ok(won), Ok(of)) = (won.parse::<i64>(), of.parse::<i64>()) else { continue };
-        s.survived += won;
-        s.rounds += of;
-        for field in &f[5..] {
-            if let Some(b) = field.strip_prefix("bites=") {
-                s.bites += b.parse::<i64>().unwrap_or(0);
-            } else if let Some(k) = field.strip_prefix("kills=") {
-                s.kills += k.split('/').next().and_then(|k| k.parse::<i64>().ok()).unwrap_or(0);
-            }
-        }
+/// Read the completed arena scoreboard. A lost round gives the runner a failing exit status
+/// even when it finished, while an interrupted run can already have printed scenario scores.
+fn score(text: &str) -> Result<Score> {
+    let mut lines = text.lines();
+    let totals = lines.find_map(|line| line.strip_prefix("ARENA score: ")).context("arena stopped before its scoreboard")?;
+    let fields: Vec<_> = totals.split_whitespace().collect();
+    let [bites, "bites", "in", _, "of", rounds, "rounds,", kills, "of", _, "zombies", "killed", ..] = fields.as_slice() else {
+        bail!("unreadable arena scoreboard: {totals}");
+    };
+    let survival = lines.next().and_then(|line| line.strip_prefix("ARENA ")?.strip_suffix(" survived")).context("missing arena survival total")?;
+    let (won, of) = survival.split_once('/').context("unreadable arena survival total")?;
+    let s = Score { survived: won.parse()?, rounds: rounds.parse()?, bites: bites.parse()?, kills: kills.parse()? };
+    if s.rounds == 0 || of.parse::<i64>()? != s.rounds || !(0..=s.rounds).contains(&s.survived) {
+        bail!("inconsistent arena round totals: {survival}, scoreboard has {} rounds", s.rounds);
     }
-    s
+    Ok(s)
 }
 
 /// Play `rounds` rounds from `first` of every scenario (or those matching `filter`) with
@@ -158,7 +153,7 @@ fn evaluate(game_dir: &Path, classpath: &str, cache: &Cache, values: &BTreeMap<S
         return Ok(s);
     }
     let args = [filter.to_string(), String::new(), rounds.to_string(), first.to_string(), String::new(), "0".to_string(), spec(values)];
-    let s = score(&arena(game_dir, classpath, &args)?);
+    let s = score(&arena(game_dir, classpath, &args)?)?;
     cache.put(key, s)?;
     Ok(s)
 }
@@ -443,10 +438,14 @@ mod tests {
     }
 
     #[test]
-    fn the_arena_lines_are_totalled() {
-        let out = "ARENA a doom 9/10  survived bites=15 first=7.3s kills=10/20 falls=0\n\
-                   ARENA b normal 10/10  survived bites=0 kills=10/10 falls=0\n\
-                   ARENA 19/20 survived\n";
-        assert_eq!(score(out), Score { survived: 19, rounds: 20, bites: 15, kills: 20 });
+    fn tuning_requires_the_completed_scoreboard() {
+        let partial = "ARENA a doom 9/10 survived bites=15 kills=10/20 falls=0";
+        assert!(score(partial).is_err());
+
+        let totals = "ARENA score: 15 bites in 1 of 20 rounds, 20 of 30 zombies killed (67%)";
+        assert!(score(totals).is_err());
+        assert!(score(&format!("{totals}\nARENA 9/10 survived")).is_err());
+        let out = format!("{partial}\n{totals}\nARENA 19/20 survived\n");
+        assert_eq!(score(&out).unwrap(), Score { survived: 19, rounds: 20, bites: 15, kills: 20 });
     }
 }
