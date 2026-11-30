@@ -84,24 +84,38 @@ local function healthSummary(p)
         + body:getNumPartsBitten() + body:getNumPartsBleeding())
 end
 
+-- Could zombie `z` see the survivor: on its floor, within the game's view distance (GameTime.getViewDist: how far a
+-- zombie spots anyone at all, IsoZombie.spottedNew), its line to it clear (IsoGameCharacter.CanSee). The worst case of
+-- its sight's roll: whether it does, the light and the survivor's stealth decide.
+function Lab.couldSee(z, p)
+    if math.floor(z:getZ()) ~= math.floor(p:getZ()) then return false end
+    if IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY()) > getGameTime():getViewDist() then return false end
+    return z:CanSee(p)
+end
+
 function Lab.status()
     local p = Lab.player()
     if not p then return "noplayer" end
     local zs = Lab.zombiesNear(60)
-    local near, close = 0, 999
+    local near, close, aware = 0, 999, 0
     for _, z in ipairs(zs) do
         local d = IsoUtils.DistanceTo(z:getX(), z:getY(), p:getX(), p:getY())
         if d < 10 then near = near + 1 end
         if d < close then close = d end
+        -- (After the survivor, or able to see it: an encounter is over only once none is, for as long as they remember.)
+        if z:getTarget() == p or Lab.couldSee(z, p) then aware = aware + 1 end
     end
+    local okR, Rules = pcall(require, "ZedWatch/Rules")
+    local okS, Sense = pcall(require, "ZedWatch/Sense")
+    local forget = (okR and okS) and Rules.forget(Sense.lore()) or -1
     local zw = ZedWatch and ZedWatch.status and ZedWatch.status(p) or {}
     local weapon = p:getPrimaryHandItem()
     local used = {}
     for k in pairs(zw.used or {}) do used[#used + 1] = k end
     table.sort(used)
-    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s used=%s%s",
+    return string.format("x=%.2f y=%.2f z=%d %s end=%.3f wt=%.1f/%d zeds=%d near10=%d closest=%.1f aware=%d forget=%.1f view=%.1f hits=%d kills=%d dead=%s zw=%s gait=%s tactic=%s weapon=%s used=%s%s",
         p:getX(), p:getY(), p:getZ(), healthSummary(p), p:getStats():get(CharacterStat.ENDURANCE),
-        p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, Lab.hits, Lab.kills or 0, tostring(p:isDead()),
+        p:getInventoryWeight(), p:getMaxWeight(), #zs, near, close, aware, forget, getGameTime():getViewDist(), Lab.hits, Lab.kills or 0, tostring(p:isDead()),
         tostring(zw.mode), tostring(zw.gait), tostring(zw.tactic), weapon and weapon:getType() or "none", #used > 0 and table.concat(used, ",") or "-",
         Lab.profileSummary(p, weapon) .. Lab.speedCheckSummary(zw.speedCheck) .. Lab.limbSummary(p))
 end
@@ -220,19 +234,23 @@ Lab.deaths = Lab.deaths or 0
 
 -- Make zombies within `radius` hunt the player (the worst case: every zombie is already after us):
 -- through the engine's own spotting logic, and where that rolls against it, by giving them the
--- player for a target. Those that have lost it start again.
+-- player for a target. With `seen`, only those that could see it (Lab.couldSee: the worst case of their sight's roll):
+-- one that has lost it is left to the game, which drops it once it has gone unseen for as long as they remember.
 function commands.aggro(args)
     local p = Lab.player()
     local n = 0
+    local seen = args[2] == "seen"
     -- (Snapshots say so: in a scenario that sets zombies hunting, every one about is hunting, whatever it does now.)
-    Lab.aggroUntil = getTimestampMs() + 20000
+    if not seen then Lab.aggroUntil = getTimestampMs() + 20000 end
     for _, z in ipairs(Lab.zombiesNear(tonumber(args[1] or 40))) do
-        z:spotted(p, true)
-        if z:getTarget() ~= p then
-            z:setTarget(p)
-            z:pathToCharacter(p)
+        if not seen or Lab.couldSee(z, p) then
+            z:spotted(p, true)
+            if z:getTarget() ~= p then
+                z:setTarget(p)
+                z:pathToCharacter(p)
+            end
+            n = n + 1
         end
-        n = n + 1
     end
     return n
 end
@@ -269,9 +287,54 @@ end
 -- Standing and idle. A survivor left sitting (ZedWatch rests between fights) stands up the
 -- vanilla way; only clearing the flag would leave it in the get-up animation when the next
 -- scenario starts.
+-- act read|eat: one of the game's own long actions with an item the survivor carries (a book read, a can of food eaten),
+-- as a player starts it; ZedWatch must tell it is busy without knowing which.
+function commands.act(args)
+    local p = Lab.player()
+    local inv = p:getInventory()
+    ISTimedActionQueue.clear(p)
+    if args[1] == "read" then
+        local book = inv:getFirstTypeRecurse("Base.Book")
+        if not book then return "no book" end
+        ISTimedActionQueue.add(ISReadABook:new(p, book))
+    elseif args[1] == "eat" then
+        local food = inv:getFirstTypeRecurse("Base.TinnedBeans_Open") or inv:getFirstTypeRecurse("Base.Apple")
+        if not food then return "no food" end
+        ISTimedActionQueue.add(ISEatFoodAction:new(p, food, 1))
+    else
+        return "unknown act"
+    end
+    return "acting " .. args[1]
+end
+
+-- enter <seat>: into the nearest car within eight tiles, by its seat's door (0 the driver's, 1 the front passenger's), the
+-- game's own way (ISEnterVehicle, from that seat's outside place).
+function commands.enter(args)
+    local p = Lab.player()
+    local seat = tonumber(args[1] or 1)
+    local best, bestD
+    local cars = getCell():getVehicles()
+    for i = 0, cars:size() - 1 do
+        local c = cars:get(i)
+        local d = c:DistTo(p)
+        if d < 8 and (not bestD or d < bestD) then best, bestD = c, d end
+    end
+    if not best then return "no car" end
+    local outside = best:getPassengerPosition(seat, "outside")
+    if not outside then return "no seat " .. seat end
+    local at = best:getWorldPos(outside:getOffset(), Vector3f.new())
+    p:setX(at:x()); p:setY(at:y()); p:setLastX(at:x()); p:setLastY(at:y())
+    ISTimedActionQueue.clear(p)
+    ISTimedActionQueue.add(ISEnterVehicle:new(p, best, seat))
+    return "entering seat " .. seat
+end
+
 function commands.idle()
     local p = Lab.player()
     ISTimedActionQueue.clear(p)
+    -- (Out of a car a round left it in, at once.)
+    local car = p:getVehicle()
+    if car then car:exit(p) end
     if p:isSitOnGround() or p:isSittingOnFurniture() then p:setVariable("forceGetUp", true) end
     return "idle sitting=" .. tostring(p:isSitOnGround())
 end

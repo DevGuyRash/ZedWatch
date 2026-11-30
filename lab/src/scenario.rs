@@ -20,6 +20,11 @@ pub enum Start {
     Sitting,
     /// Nobody touches the keyboard; ZedWatch should notice the player is away.
     Away,
+    /// The survivor is in one of the game's own long actions ("read": a book, "eat": food it carries).
+    Act(&'static str),
+    /// The survivor sits in a car at rest, its engine off, beside it (`seat`: 0 the driver's, 1 the front
+    /// passenger's), the seat's door shut ("shut"), left open ("door") or its window broken ("window").
+    Car { seat: u8, stage: &'static str },
 }
 
 #[derive(Clone, Copy)]
@@ -77,6 +82,8 @@ pub struct Scenario {
     pub expect_tactic: Option<&'static str>,
     /// Later rounds turn the layout about the survivor; not where the place decides it (a fence).
     pub turns: bool,
+    /// The run fails if ZedWatch used this tactic at any point.
+    pub never_tactic: Option<&'static str>,
 }
 
 /// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
@@ -120,7 +127,7 @@ fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<S
         name, summary, place: at, floor: 0, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
         expect_hands_off: false, keys: vec![], expect_final_mode: None, waves: vec![], expect_kills: 0,
-        expect_tactic: None, items: vec![], turns: true,
+        expect_tactic: None, items: vec![], turns: true, never_tactic: None,
     }
 }
 
@@ -230,8 +237,51 @@ pub fn catalog() -> Vec<Scenario> {
     key_on.seconds = 12;
     key_on.expect_final_mode = Some("engaged");
     list.extend([busy, sitting, away, stealth, heavy, hands, tired, breach, fighting, tap, hold, key_on]);
+    // What the survivor is at when they come: busy, sitting or at one of the game's own actions, with them far off or on
+    // top of it already.
+    let at = |name, summary, start, spawns, items: Vec<(&'static str, u32, &'static str)>| {
+        let mut sc = base(name, summary, FIELD, spawns);
+        sc.start = start;
+        sc.items = items;
+        sc
+    };
+    list.extend([
+        at("busy-far", "Busy with a long unknown task while shamblers come from far off", Start::Busy,
+            vec![s(-34.0, 0.0, 4, "shambler", 3.0)], vec![]),
+        at("busy-on-top", "Busy with a long unknown task as a fast shambler reaches its back, an axe at hand", Start::Busy,
+            vec![s(-2.0, 0.0, 1, "fast", 0.0)], vec![("Base.Axe", 1, "carry")]),
+        at("sitting-on-top", "Sitting on the ground as a fast shambler reaches it, an axe at hand", Start::Sitting,
+            vec![s(2.5, 0.0, 1, "fast", 0.0)], vec![("Base.Axe", 1, "carry")]),
+        at("reading-near", "Reading a book as fast shamblers come", Start::Act("read"),
+            vec![s(14.0, 2.0, 2, "fast", 2.0)], vec![("Base.Book", 1, "carry")]),
+        at("eating-far", "Eating as shamblers come from far off", Start::Act("eat"),
+            vec![s(-30.0, 4.0, 3, "shambler", 3.0)], vec![("Base.Apple", 1, "carry")]),
+    ]);
+    // In a car at rest (any seat, its engine off): when to get out, and when not to.
+    let car = |name, summary, seat, stage, spawns, items: Vec<(&'static str, u32, &'static str)>| {
+        let mut sc = base(name, summary, FIELD, spawns);
+        sc.start = Start::Car { seat, stage };
+        sc.items = items;
+        sc.turns = false;
+        sc
+    };
+    list.extend([
+        car("car-far", "In a car's passenger seat, shamblers coming from far off", 1, "shut",
+            vec![s(-30.0, 0.0, 4, "shambler", 3.0)], vec![]),
+        car("car-near", "In a car's passenger seat, fast shamblers coming, an axe at hand", 1, "shut",
+            vec![s(-12.0, 3.0, 3, "fast", 2.0)], vec![("Base.Axe", 1, "carry")]),
+        car("car-on-top", "In a car's passenger seat with fast shamblers all about it", 1, "shut",
+            vec![s(0.0, 3.0, 2, "fast", 1.0), s(0.0, -3.0, 2, "fast", 1.0)], vec![("Base.Axe", 1, "carry")]),
+        car("car-door-open", "In a car whose door was left open, shamblers coming", 1, "door",
+            vec![s(-14.0, 0.0, 3, "shambler", 2.0)], vec![]),
+        car("car-window-broken", "In a car with its window broken, fast shamblers coming, an axe at hand", 1, "window",
+            vec![s(-14.0, 0.0, 2, "fast", 2.0)], vec![("Base.Axe", 1, "carry")]),
+        car("car-driver-parked", "In the driver's seat of a car at rest, its engine off, fast shamblers coming", 0, "shut",
+            vec![s(-14.0, 0.0, 3, "fast", 2.0)], vec![]),
+    ]);
     list.extend(fights());
     list.extend(trapped());
+    list.extend(explosives());
     list
 }
 
@@ -280,6 +330,25 @@ fn trapped() -> Vec<Scenario> {
             coming(&[(-0.5, 15.5), (1.5, 14.5)], 1), vec!["server:door 10641 10399 -1 lock", "server:alarm 10643 10396 -1"],
             vec![("Base.Axe", 1, "equip")]),
     ]
+}
+
+/// What the survivor can throw: a horde on open ground with pipe bombs in the bag (and a bat), which a throw at it
+/// removes more of than anything else could; and with molotovs, whose fire kills a zombie only after minutes (the
+/// engine's burn rate), so none is thrown and the round is won some other way.
+fn explosives() -> Vec<Scenario> {
+    use place::*;
+    let horde = || vec![s(15.0, 0.0, 10, "shambler", 3.0), s(17.0, 4.0, 6, "shambler", 3.0), s(19.0, -3.0, 4, "fast", 2.0)];
+    let mut bombs = base("pipebomb-horde-field", "A horde of twenty coming over open ground, a bat in hand and two pipe bombs in the bag",
+        FIELD, horde());
+    bombs.items = vec![("Base.BaseballBat", 1, "equip"), ("Base.PipeBomb", 2, "carry")];
+    bombs.seconds = 120;
+    bombs.expect_tactic = Some("throw");
+    let mut fire = base("molotov-horde-field", "The same horde, with two molotovs in the bag instead: fire kills too slowly to be worth a throw",
+        FIELD, horde());
+    fire.items = vec![("Base.BaseballBat", 1, "equip"), ("Base.Molotov", 2, "carry")];
+    fire.seconds = 120;
+    fire.never_tactic = Some("throw");
+    vec![bombs, fire]
 }
 
 /// Reinforcements arriving every `every` seconds from a new side each time (golden-angle
@@ -474,15 +543,16 @@ fn fights() -> Vec<Scenario> {
     rope_down.seconds = 45;
     rope_down.expect_tactic = Some("climb");
     list.push(rope_down);
-    // That window has nothing to tie to, so the rope is nailed: hammer and nails as well.
-    let mut tie = base("tie-rope-escape", "Upstairs with shamblers on the floor, sheet ropes, a hammer and nails: nail a rope to the window and climb down",
+    // That window has nothing to tie to, so the rope is nailed: hammer and nails as well. Judged by winning: with an axe
+    // in a cupboard of the house and three shamblers it kills them all untouched (runs p37-p40), which is a win as good
+    // as the rope; tying from a room it is shut in is trapped-upstairs-rope's.
+    let mut tie = base("tie-rope-escape", "Upstairs with shamblers on the floor, sheet ropes, a hammer and nails: by a rope it nails to the window or otherwise",
         ROPE_UPSTAIRS_BY_WINDOW, vec![s(5.0, 0.0, 3, "shambler", 0.3)]);
     tie.floor = 1;
     // An open upstairs window with no rope on it (hanging and removing one opens it).
     tie.setup = vec!["server:rope 10747 10592 1", "server:unrope 10747 10592 1"];
     tie.items = vec![("Base.SheetRope", 2, "carry"), ("Base.Hammer", 1, "carry"), ("Base.Nails", 4, "carry")];
-    tie.seconds = 45;
-    tie.expect_tactic = Some("climb");
+    tie.seconds = 70;
     list.push(tie);
     let mut rest = base("rest-recovers", "Exhausted after a fight with nothing near: sit down and recover", FIELD,
         vec![s(24.0, 0.0, 1, "shambler", 0.0)]);
@@ -560,6 +630,9 @@ struct Outcome {
     terrain: String,
     /// The round ended before its time, its outcome settled.
     ended_early: bool,
+    /// How the encounter ended: "cleared" (every zombie about dead), "got clear" (none after the survivor or able to see
+    /// it for as long as zombies remember), or "" (still hunted at the end, or lost).
+    won: String,
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -630,6 +703,20 @@ fn begin(session: &mut Session, sc: &Scenario) -> Result<()> {
     match sc.start {
         Start::Busy => { session.client("busy")?; }
         Start::Sitting => { session.client("sit")?; }
+        Start::Act(kind) => {
+            // (The item the server made has to reach the client first.)
+            std::thread::sleep(Duration::from_millis(1500));
+            let ack = session.client(&format!("act {kind}"))?;
+            anyhow::ensure!(ack.contains("acting"), "act {kind} failed: {ack}");
+        }
+        Start::Car { seat, stage } => {
+            let ack = session.server(&format!("car 2 0 {stage} {seat}"))?;
+            anyhow::ensure!(ack.contains(" car "), "car failed: {ack}");
+            std::thread::sleep(Duration::from_secs(3));
+            let ack = session.client(&format!("enter {seat}"))?;
+            anyhow::ensure!(ack.contains("entering"), "enter failed: {ack}");
+            std::thread::sleep(Duration::from_secs(4));
+        }
         _ => {}
     }
     std::thread::sleep(Duration::from_secs(2));
@@ -640,6 +727,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let mut out = Outcome { scenario: sc.name.into(), round, min_closest: 999.0, ..Default::default() };
     session.client("zw reset")?;
     session.client("idle")?;
+    session.server("uncar")?;
     // Give a seated survivor time to finish standing up.
     std::thread::sleep(Duration::from_secs(3));
     session.client("idle")?;
@@ -724,7 +812,7 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     let mut waves = sc.waves.clone();
     let mut final_mode = String::new();
     let mut hunted = Instant::now();
-    let mut calm = 0u32;
+    let mut unseen: Option<Instant> = None;
     while Instant::now() < deadline {
         while let Some(&(at, key, hold)) = keys.first() {
             if started.elapsed().as_secs_f32() < at { break; }
@@ -738,13 +826,16 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
             spawn(session, &sp, angle)?;
             spawned = true;
         }
-        // Waves are put on alert as they arrive, and zombies that were to hunt the survivor and lost
-        // it start again.
+        // Waves are put on alert as they arrive; of those about, any that could see the survivor hunt it (the worst case
+        // of their sight's roll), and one that has lost it is left to the game, which drops it once it has gone unseen
+        // for as long as zombies remember.
         if spawned || (sc.aggro && hunted.elapsed() >= HUNT_EVERY) {
             if spawned {
                 std::thread::sleep(Duration::from_millis(1000));
+                session.client("aggro 45")?;
+            } else {
+                session.client("aggro 45 seen")?;
             }
-            session.client("aggro 45")?;
             hunted = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(1500));
@@ -778,19 +869,30 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         for t in field(&line, "used").unwrap_or("-").split(',').filter(|t| *t != "-" && !t.is_empty()) {
             if !out.tactics.iter().any(|x| x == t) { out.tactics.push(t.to_string()); }
         }
-        let near: u32 = field(&line, "near10").and_then(|v| v.parse().ok()).unwrap_or(1);
+        let alive: u32 = field(&line, "zeds").and_then(|v| v.parse().ok()).unwrap_or(1);
+        let aware: u32 = field(&line, "aware").and_then(|v| v.parse().ok()).unwrap_or(1);
+        let forget: f32 = field(&line, "forget").and_then(|v| v.parse().ok()).unwrap_or(-1.0);
         last_status = line;
         if dead { out.died = true; break; }
-        // Once the outcome is settled the rest of the round is dead time: a survival run that took a hit has failed,
-        // and one with no waves to come, nothing alive near the survivor for SETTLED samples and its kills made has
-        // passed. (Handovers and climbs are judged by how they end, and play on.)
+        // Once the outcome is settled the rest of the round is dead time: a survival run that took a hit has lost.
+        // One is won when the encounter is over, untouched (docs/direction.md, what winning is): with no waves to come,
+        // every zombie about is dead ("cleared"), or none is after the survivor or could see it, and none has for as long
+        // as zombies remember (the sandbox's Memory: Rules.forget), so none that came is after it any more ("got
+        // clear"). (Handovers and climbs are judged by how they end, and play on.)
         let judged_by_end = sc.expect_hands_off || sc.expect_final_mode.is_some() || sc.expect_tactic.is_some();
         if !judged_by_end && out.hits > 0 {
             out.ended_early = true;
             break;
         }
-        calm = if near == 0 && closest > SETTLED_FAR && waves.is_empty() { calm + 1 } else { 0 };
-        if !judged_by_end && calm >= SETTLED && out.kills >= sc.expect_kills && out.engaged {
+        unseen = if aware == 0 { Some(unseen.unwrap_or_else(Instant::now)) } else { None };
+        if out.engaged && waves.is_empty() && out.won.is_empty() {
+            if alive == 0 {
+                out.won = "cleared".into();
+            } else if forget >= 0.0 && unseen.is_some_and(|u| u.elapsed().as_secs_f32() >= forget) {
+                out.won = "got clear".into();
+            }
+        }
+        if !judged_by_end && !out.won.is_empty() && out.kills >= sc.expect_kills {
             out.ended_early = true;
             break;
         }
@@ -807,26 +909,37 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     {
         out.verdict = format!("never used the {tactic} tactic");
     }
+    if let Some(tactic) = sc.never_tactic
+        && out.verdict.is_empty()
+        && out.tactics.iter().any(|t| t == tactic)
+    {
+        out.verdict = format!("used the {tactic} tactic, which it never should here");
+    }
     let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
     if !final_ok && out.verdict.is_empty() {
         out.verdict = format!("ended {final_mode}, expected {}", sc.expect_final_mode.unwrap_or(""));
     }
     let required = sc.expect_kills;
+    // A survival round passes only won: untouched at the end and still hunted is held out, not won.
+    let judged_by_end = sc.expect_hands_off || sc.expect_final_mode.is_some() || sc.expect_tactic.is_some();
+    let won = judged_by_end || !out.won.is_empty() || !sc.expect_engage;
     out.passed = if sc.expect_hands_off {
         out.verdict.is_empty() && !out.engaged
     } else {
         out.verdict.is_empty() && out.hits == 0 && !out.died && (out.engaged || !sc.expect_engage)
-            && out.kills >= required
+            && out.kills >= required && won
     };
     if out.verdict.is_empty() && sc.expect_hands_off {
         out.verdict = if out.passed { "stayed hands-off while fighting".into() } else { "took control from a fighter".into() };
     }
     if out.verdict.is_empty() {
-        out.verdict = if out.passed { "survived untouched".into() }
+        out.verdict = if out.passed && !out.won.is_empty() { format!("won untouched: {}", out.won) }
+            else if out.passed { "survived untouched".into() }
             else if out.died { "died".into() }
             else if out.hits > 0 { format!("took {} hit(s)", out.hits) }
             else if out.kills < required { format!("killed {} of the {} required", out.kills, required) }
-            else { "never took control".into() };
+            else if !out.engaged { "never took control".into() }
+            else { "held out untouched, still hunted".into() };
     }
     let dump = session.client("zw dump").unwrap_or_default();
     println!("  {} round {}: {} | {}\n    {}", sc.name, round, out.verdict, last_status.split("ok status ").last().unwrap_or(""),
@@ -843,10 +956,6 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
 
 /// How often zombies that hunt the survivor are told of it again.
 const HUNT_EVERY: Duration = Duration::from_secs(8);
-/// A round ends early, its outcome settled, after this many samples in a row (about 1.7 s apart) with no zombie within
-/// ten tiles of the survivor nor nearer than SETTLED_FAR, no waves to come and its kills made.
-const SETTLED: u32 = 6;
-const SETTLED_FAR: f32 = 20.0;
 /// How often a scenario's zombies are created when they did not all reach the client within SPAWN_PATIENCE, and
 /// SPAWN_PATIENCE_EACH more for each of them.
 const SPAWN_ATTEMPTS: u32 = 4;

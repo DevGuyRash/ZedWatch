@@ -114,7 +114,8 @@ end
 -- Items for the survivor: inventories are server-authoritative, so lab items are created
 -- here and replicated; equipping then works through vanilla timed actions on the client.
 Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
-    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage", "Base.SheetRope", "Base.Rope", "Base.Nails" }
+    "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage", "Base.SheetRope", "Base.Rope", "Base.Nails",
+    "Base.PipeBomb", "Base.Molotov" }
 
 function Lab.give(fullType, count, condition)
     local p = Lab.player()
@@ -269,6 +270,39 @@ function commands.alarm(a)
     def:getBuilding():setAlarmed(true)
     getAmbientStreamManager():doAlarm(def)
     return "rang in " .. tostring(def:getName())
+end
+
+-- car <dx> <dy> [door|window] [seat]: a car (Base.CarNormal) the survivor's offset away, facing east, its engine off;
+-- with `door`, the door of `seat` (0 the driver's, 1 the front passenger's: the default) left open, with `window` its
+-- window broken (VehicleWindow.damage). The cars the lab made before are taken away first.
+Lab.cars = Lab.cars or {}
+function commands.car(a)
+    local p = Lab.player()
+    if not p then error("no player") end
+    for _, old in ipairs(Lab.cars) do pcall(function() old:permanentlyRemove() end) end
+    Lab.cars = {}
+    local sq = getCell():getGridSquare(math.floor(p:getX() + tonumber(a[1])), math.floor(p:getY() + tonumber(a[2])), 0)
+    if not sq then error("no square") end
+    local car = addVehicleDebug("Base.CarNormal", IsoDirections.E, nil, sq)
+    if not car then error("no car") end
+    Lab.cars[1] = car
+    car:repair()
+    local seat = tonumber(a[4] or 1)
+    local door = car:getPassengerDoor(seat)
+    if a[3] == "door" and door then
+        door:getDoor():setOpen(true)
+        car:transmitPartDoor(door)
+    elseif a[3] == "window" and door and door:findWindow() then
+        door:findWindow():damage(10000)
+    end
+    return "car " .. tostring(car:getId()) .. " at " .. sq:getX() .. "," .. sq:getY()
+end
+
+-- uncar: the lab's cars taken away.
+function commands.uncar()
+    for _, old in ipairs(Lab.cars) do pcall(function() old:permanentlyRemove() end) end
+    Lab.cars = {}
+    return "no cars"
 end
 
 -- A bleeding cut on the left forearm (body damage is server-authoritative).
