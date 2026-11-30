@@ -456,8 +456,13 @@ local function floorAction(w, planned)
     -- A blow is aimed at the floor as it is pressed, and the engine answers up to latency and jitter later. With the look
     -- still turning then (a turn carried on takes it farther off first) one at the rim of the cone is in it no longer,
     -- and the blow is a standing one, which hits nothing on the floor: the look must have it with that much to spare
-    -- (the arena's crawler-stunlock, round 5: pressed 60 degrees off a cone of 61, bitten).
-    local spare = Sim.lookGap(w, n) + math.max(R.turnRate, R.turnIdleRate) * ((R.latency or 0) + (R.jitter or 0)) + (R.turnCarryAngle or 0)
+    -- (the arena's crawler-stunlock, round 5: pressed 60 degrees off a cone of 61, bitten). A turn is carried on only
+    -- where one is under way or the press starts one, as Sim.strikeLands has it: the measured carry is of strikes
+    -- pressed while the look was still turning.
+    local lx, ly = Sim.lookAt(w, w.t, true)
+    local carried = me.carryUntil > w.t or Sim.startsCarry(R, lx, ly, me.fx, me.fy, ux, uy)
+    local spare = Sim.lookGap(w, n) + math.max(R.turnRate, R.turnIdleRate) * ((R.latency or 0) + (R.jitter or 0))
+        + (carried and (R.turnCarryAngle or 0) or 0)
     if math.cos(math.min(math.pi, spare)) < Sim.cone(R, prof, kind == "stomp" and "stomp" or "swing", true) then return nil, "plan" end
     if not Brain.clearFor(w, n, prof.unarmed and "stomp" or "floor") then return nil, "plan" end
     return { kind = kind, target = n.i }
