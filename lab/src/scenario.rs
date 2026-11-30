@@ -712,8 +712,14 @@ fn begin(session: &mut Session, sc: &Scenario) -> Result<()> {
         Start::Car { seat, stage } => {
             let ack = session.server(&format!("car 2 0 {stage} {seat}"))?;
             anyhow::ensure!(ack.contains(" car "), "car failed: {ack}");
-            std::thread::sleep(Duration::from_secs(3));
-            let ack = session.client(&format!("enter {seat}"))?;
+            // A car the server makes reaches the client a moment later (later still on a busy machine): look for it
+            // again each second for up to fifteen.
+            let mut ack = String::new();
+            for _ in 0..15 {
+                std::thread::sleep(Duration::from_secs(1));
+                ack = session.client(&format!("enter {seat}"))?;
+                if !ack.contains("no car") { break; }
+            }
             anyhow::ensure!(ack.contains("entering"), "enter failed: {ack}");
             std::thread::sleep(Duration::from_secs(4));
         }
