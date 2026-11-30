@@ -27,7 +27,7 @@ end
 
 function Score.note(sc, now, obs)
     local last = sc.last
-    sc.last = { t = now, health = obs.health, wounds = obs.wounds, kills = obs.kills or 0 }
+    sc.last = { t = now, auto = obs.auto, health = obs.health, wounds = obs.wounds, kills = obs.kills or 0 }
     if obs.biting then sc.biteT = now end
     local e = sc.open
     if not e then
@@ -36,8 +36,8 @@ function Score.note(sc, now, obs)
         sc.open = e
     end
     if last then
-        local dt = math.max(0, now - last.t)
-        if obs.auto then e.auto = e.auto + dt else e.manual = e.manual + dt end
+        local dt = math.max(0, now - math.max(e.from, last.t))
+        if last.auto then e.auto = e.auto + dt else e.manual = e.manual + dt end
         local hurt = (obs.health or 0) < (last.health or 0) - Score.DROP or (obs.wounds or 0) > (last.wounds or 0)
         if hurt and sc.biteT and now - sc.biteT <= Score.BITE_SECONDS then e.hits = e.hits + 1 end
         e.kills = e.kills + math.max(0, (obs.kills or 0) - last.kills)
