@@ -33,21 +33,23 @@ function Model.walkOf(class)
     return class == Model.SPRINTER and "sprint1" or nil
 end
 
--- What a table of paces by walk type says of one, or of its class's fastest.
-local function paceOf(paces, walkType, class)
-    if walkType and paces[walkType] then return paces[walkType] end
-    local best
+-- Class fallbacks are properties of the animation set; only the scale is learned per session.
+local function fastestByClass(paces)
+    local best = {}
     for ty, v in pairs(paces) do
-        if ty ~= "default" and Model.classOf(ty) == class and (not best or v > best) then best = v end
+        if ty ~= "default" then
+            local class = Model.classOf(ty)
+            if not best[class] or v > best[class] then best[class] = v end
+        end
     end
     return best
 end
 
 local speeds = Facts.speeds
-Model.zombiePrior = {}
-for class = 1, 3 do Model.zombiePrior[class] = paceOf(speeds.walk, nil, class) end
+local fastestLunge = fastestByClass(speeds.lunge)
+Model.zombiePrior = fastestByClass(speeds.walk)
 -- A chasing sprinter was seen at about 4.0 tiles/s, its lunge's pace rather than its walk's (3.6).
-Model.zombiePrior[Model.SPRINTER] = math.max(Model.zombiePrior[Model.SPRINTER], paceOf(speeds.lunge, nil, Model.SPRINTER))
+Model.zombiePrior[Model.SPRINTER] = math.max(Model.zombiePrior[Model.SPRINTER], fastestLunge[Model.SPRINTER])
 Model.zombiePrior[Model.CRAWLER] = speeds.crawl
 
 -- A zombie this close (tiles, centre to centre) can grab or bite.
@@ -166,7 +168,7 @@ end
 function Model:lungeSpeed(class, walkType)
     local pace = self:zombieSpeed(class, walkType)
     if class == Model.CRAWLER then return pace end
-    local lunge = paceOf(speeds.lunge, walkType, class)
+    local lunge = speeds.lunge[walkType] or fastestLunge[class]
     if not lunge or lunge < speeds.lunge.default and class ~= Model.SPRINTER then lunge = speeds.lunge.default end
     return math.max(pace, lunge * (self.zombie[class] or 1) / (Model.zombiePrior[class] or 1))
 end
