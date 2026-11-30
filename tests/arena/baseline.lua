@@ -22,17 +22,23 @@
 -- more: in the thirty scenarios of the old record 299 of 300 rounds are survived and 429 of 920 zombies killed (the old
 -- rules: 298 and 423), and no round of the record takes a bite. Open targets, to be put down to the model or the
 -- search and mended there: one round of normal-trio and one of town-wave end a kill short.
+-- And in the twenty-first round, the traces of runs p36 to p44 were taken into the measurements (docs/verification.md):
+-- among what moved most, bites that land through a shove's guard or from its side hurt far more often (12 of 60 and 24
+-- of 40, from 1 of 22 and 2 of 7), and the slowest wait before an idle turn about doubled (0.12 to 0.26 s). Fourteen
+-- scenarios lost rounds and two gained one; the record was measured again, 470 of 540 rounds survived (from 489), and
+-- sprinter-pair's hunted round 19 is an open target again. The losses are open targets, to be put down to the model,
+-- the objective, the search or the lab and mended there.
 return {
     rounds = 10,
     survived = {
-        ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 10, ["crawler-underfoot"] = 10,
+        ["sprinter-behind"] = 10, ["fast-pincer"] = 10, ["shambler-file"] = 9, ["crawler-underfoot"] = 10,
         ["crawler-stunlock"] = 10, ["crawler-pair"] = 10, ["fast-ring"] = 10, ["unarmed-fast"] = 10, ["exhausted-trio"] = 10,
         ["sprinter-pair"] = 10, ["window-breach"] = 10, ["fence-file"] = 10, ["fence-pair"] = 10, ["endless-minute"] = 10, ["fighting-off-fast"] = 10,
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
         ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
-        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 9, ["normal-fast-pair"] = 10,
-        ["normal-mixed"] = 10, ["normal-all-four"] = 10, ["normal-stragglers"] = 10, ["happy-veteran-pair"] = 10,
-        ["unarmed-sprinters"] = 10, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 1, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 5, ["yard-fast"] = 10, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 10, ["town-wave"] = 9,
-        ["road-horde-limp"] = 2, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 10, ["road-horde-hurt"] = 0, ["road-horde-random"] = 4, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 10, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 10, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 9, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10
+        ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 8, ["normal-fast-pair"] = 10,
+        ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
+        ["unarmed-sprinters"] = 9, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 0, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 0, ["yard-fast"] = 7, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 9, ["town-wave"] = 8,
+        ["road-horde-limp"] = 3, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 8, ["road-horde-hurt"] = 0, ["road-horde-random"] = 3, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 9, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 9, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 10, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10
     },
 }
