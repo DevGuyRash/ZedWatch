@@ -61,9 +61,11 @@ impl Cache {
         let mut scores = BTreeMap::new();
         for line in std::fs::read_to_string(&path).unwrap_or_default().lines() {
             let f: Vec<&str> = line.split('\t').collect();
-            if f.len() == 8 {
-                let n = |i: usize| f[i].parse::<i64>().unwrap_or(0);
-                scores.insert(f[..4].join("\t"), Score { survived: n(4), rounds: n(5), bites: n(6), kills: n(7) });
+            // Older rows have no interpreter and may contain partial runs.
+            let [_, _, _, _, _, survived, rounds, bites, kills] = f.as_slice() else { continue };
+            let (Ok(survived), Ok(rounds), Ok(bites), Ok(kills)) = (survived.parse(), rounds.parse(), bites.parse(), kills.parse()) else { continue };
+            if rounds > 0 && (0..=rounds).contains(&survived) && bites >= 0 && kills >= 0 {
+                scores.insert(f[..5].join("\t"), Score { survived, rounds, bites, kills });
             }
         }
         Ok(Cache { path, scores: Mutex::new(scores) })
@@ -148,7 +150,8 @@ fn score(text: &str) -> Result<Score> {
 /// Play `rounds` rounds from `first` of every scenario (or those matching `filter`) with
 /// `values`, or take the score from the cache when it was played before.
 fn evaluate(game_dir: &Path, classpath: &str, cache: &Cache, values: &BTreeMap<String, f64>, filter: &str, first: u32, rounds: u32) -> Result<Score> {
-    let key = format!("{filter}\t{first}\t{rounds}\t{}", spec(values));
+    let runner = if FAST.load(std::sync::atomic::Ordering::Relaxed) { "luajit" } else { "kahlua" };
+    let key = format!("{runner}\t{filter}\t{first}\t{rounds}\t{}", spec(values));
     if let Some(s) = cache.get(&key) {
         return Ok(s);
     }
@@ -431,9 +434,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zw-tune-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let s = Score { survived: 255, rounds: 260, bites: 31, kills: 140 };
-        Cache::open(&dir).unwrap().put("\t10\t20\tBrain.CLOSE=5".to_string(), s).unwrap();
-        assert_eq!(Cache::open(&dir).unwrap().get("\t10\t20\tBrain.CLOSE=5"), Some(s));
-        assert_eq!(Cache::open(&dir).unwrap().get("\t10\t20\t"), None);
+        Cache::open(&dir).unwrap().put("luajit\t\t10\t20\tBrain.CLOSE=5".to_string(), s).unwrap();
+        assert_eq!(Cache::open(&dir).unwrap().get("luajit\t\t10\t20\tBrain.CLOSE=5"), Some(s));
+        assert_eq!(Cache::open(&dir).unwrap().get("kahlua\t\t10\t20\tBrain.CLOSE=5"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
