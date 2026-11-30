@@ -163,3 +163,19 @@ T.case("the way to one beyond the flood goes over a low fence where the straight
     T.truthy(Route.hops(g, { x = 30.5, y = 0.5 }), "thirty tiles east, beyond the flood: over the fence")
     T.truthy(not Route.hops(g, { x = -30.5, y = 0.5 }), "thirty tiles west: not")
 end)
+
+T.case("a diagonal can finish a route exactly at the flood limit", function()
+    -- Pay 33.6 extra tiles on the only first step. One diagonal later the cost is 33.6 + 1 + 1.4 = 36.
+    for _, dx in ipairs({ -1, 1 }) do
+        for _, dy in ipairs({ -1, 1 }) do
+            local function blocked(x, y)
+                return not ((x == 0 and y == 0) or ((x == dx or x == 2 * dx) and (y == 0 or y == dy)))
+            end
+            local w = ground(function(x0, y0, x1, y1)
+                if (x0 == 0 and y0 == 0) or (x1 == 0 and y1 == 0) then return 33.6 end
+            end, blocked)
+            local g = Route.flood(me, w, 1)
+            T.eq(Route.walkFrom(g, 2 * dx + 0.5, dy + 0.5), 36, "diagonal at the limit")
+        end
+    end
+end)

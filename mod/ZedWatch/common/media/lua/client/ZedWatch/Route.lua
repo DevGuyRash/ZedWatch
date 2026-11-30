@@ -38,6 +38,7 @@ function Route.flood(me, world, speed)
         hopEast = hops[east], hopSouth = hops[south] }
     local start, all = R * w + R + 1, w * w
     local limit = Route.LONGEST * 10
+    local unseen = limit + 1
 
     local function walkable(i)
         local v = open[i]
@@ -94,15 +95,15 @@ function Route.flood(me, world, speed)
                     -- there is known yet).
                     local to = c + 14
                     if s == 0 then
-                        if e == 0 and (cost[i + w + 1] or limit) > to and (south[i + 1] or between(south, i + 1, i + 1 + w)) == 0
+                        if e == 0 and (cost[i + w + 1] or unseen) > to and (south[i + 1] or between(south, i + 1, i + 1 + w)) == 0
                             and (east[i + w] or between(east, i + w, i + w + 1)) == 0 then relax(i, i + w + 1, to) end
-                        if u == 0 and (cost[i + w - 1] or limit) > to and (south[i - 1] or between(south, i - 1, i - 1 + w)) == 0
+                        if u == 0 and (cost[i + w - 1] or unseen) > to and (south[i - 1] or between(south, i - 1, i - 1 + w)) == 0
                             and (east[i + w - 1] or between(east, i + w - 1, i + w)) == 0 then relax(i, i + w - 1, to) end
                     end
                     if n == 0 then
-                        if e == 0 and (cost[i - w + 1] or limit) > to and (south[i - w + 1] or between(south, i - w + 1, i + 1)) == 0
+                        if e == 0 and (cost[i - w + 1] or unseen) > to and (south[i - w + 1] or between(south, i - w + 1, i + 1)) == 0
                             and (east[i - w] or between(east, i - w, i - w + 1)) == 0 then relax(i, i - w + 1, to) end
-                        if u == 0 and (cost[i - w - 1] or limit) > to and (south[i - w - 1] or between(south, i - w - 1, i - 1)) == 0
+                        if u == 0 and (cost[i - w - 1] or unseen) > to and (south[i - w - 1] or between(south, i - w - 1, i - 1)) == 0
                             and (east[i - w - 1] or between(east, i - w - 1, i - w)) == 0 then relax(i, i - w - 1, to) end
                     end
                 end
