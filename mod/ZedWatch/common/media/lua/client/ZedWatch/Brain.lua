@@ -28,6 +28,7 @@ local Rules = require "ZedWatch/Rules"
 local Sim = require "ZedWatch/Sim"
 local Combat = require "ZedWatch/Combat"
 local Model = require "ZedWatch/Model"
+local Order = require "ZedWatch/Order"
 
 local Brain = {}
 
@@ -205,7 +206,7 @@ function Brain.state(me, entries, prof, opts)
             refs[#refs + 1] = z
         end
     end
-    table.sort(refs, function(a, b) return a.dist < b.dist end)
+    Order.sort(refs, function(a, b) return a.dist < b.dist end)
     for i = #refs, Brain.SIM_ZEDS + 1, -1 do refs[i] = nil end
     local zeds = {}
     for i, z in ipairs(refs) do
@@ -720,13 +721,13 @@ function Brain.choose(state, opts)
         if plan[1].route then settle(c); routeScore = c.score end
     end
     local function better(a, b) return a.score > b.score end
-    table.sort(scored, better)
+    Order.sort(scored, better)
     local k = 1
     while k <= math.min(Brain.REFINE, #scored) do
         if scored[k].settled then k = k + 1
         else
             settle(scored[k])
-            table.sort(scored, better)
+            Order.sort(scored, better)
             k = 1
         end
     end

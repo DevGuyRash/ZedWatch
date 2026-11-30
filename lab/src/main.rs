@@ -66,8 +66,8 @@ enum Cmd {
         /// picks weapon types; --rounds sets rounds per check, default 2).
         #[arg(long)]
         weapons: bool,
-        /// Run under LuaJIT instead of the game's interpreter: some ten times as fast, for working turns (the game's
-        /// interpreter stays the judge).
+        /// Run under LuaJIT instead of the game's interpreter: some ten times as fast, and run for run alike, for working
+        /// turns (the game's interpreter confirms before a record changes).
         #[arg(long)]
         fast: bool,
         /// Hunt for losing arrangements: play this many rounds past the recorded ones for

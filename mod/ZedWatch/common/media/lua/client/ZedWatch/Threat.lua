@@ -13,6 +13,7 @@
 
 local Model = require "ZedWatch/Model"
 local Rules = require "ZedWatch/Rules"
+local Order = require "ZedWatch/Order"
 
 local Threat = {}
 
@@ -191,7 +192,7 @@ function Threat.assess(snap, model, memory)
     -- Route and crowd scoring cost grows with every zombie; beyond the nearest few dozen the
     -- far ones change nothing a plan would do differently.
     if #s.all > Threat.MAX_CONSIDERED then
-        table.sort(s.all, function(a, b) return a.dist < b.dist end)
+        Order.sort(s.all, function(a, b) return a.dist < b.dist end)
         for i = #s.all, Threat.MAX_CONSIDERED + 1, -1 do s.all[i] = nil end
     end
     if s.seen then

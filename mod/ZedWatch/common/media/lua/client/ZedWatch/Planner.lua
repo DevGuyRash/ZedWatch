@@ -23,6 +23,7 @@ local Rules = require "ZedWatch/Rules"
 local Route = require "ZedWatch/Route"
 local Combat = require "ZedWatch/Combat"
 local Rollout = require "ZedWatch/Rollout"
+local Order = require "ZedWatch/Order"
 
 local Planner = {}
 
@@ -644,7 +645,7 @@ function Planner.hide(ctx)
     local ground = world.step and Route.flood(me, world, speed) or nil
     local list = Planner.candidates(me, world, ctx.pois, nil, Planner.RADII)
     for _, c in ipairs(list) do c.far = dist(me.x, me.y, c.x, c.y) end
-    table.sort(list, function(a, b) return a.far < b.far end)
+    Order.sort(list, function(a, b) return a.far < b.far end)
     local watchers = ctx.watchers or {}
     local function seen(x, y, z)
         for _, w in ipairs(watchers) do
@@ -729,9 +730,9 @@ function Planner.throws(v, doom, normal, world, tw)
         px[i], py[i] = me.x + dx / d * left, me.y + dy / d * left
         order[#order + 1] = i
     end
-    table.sort(order, function(a, b) return dist(me.x, me.y, doom.zx[a], doom.zy[a]) < dist(me.x, me.y, doom.zx[b], doom.zy[b]) end)
+    Order.sort(order, function(a, b) return dist(me.x, me.y, doom.zx[a], doom.zy[a]) < dist(me.x, me.y, doom.zx[b], doom.zy[b]) end)
     local kill = math.max(0, radius - off)
-    local picks = {}
+    local picks, list = {}, {}
     for n = 1, math.min(Planner.THROW_AT, #order) do
         local i = order[n]
         local dx, dy = px[i] - me.x, py[i] - me.y
@@ -751,12 +752,13 @@ function Planner.throws(v, doom, normal, world, tw)
                 if dist(px[j], py[j], cx, cy) <= kill then takes = takes + 1 end
             end
             local key = sx * 100000 + sy
-            if takes > 0 and not picks[key] then picks[key] = { sx = sx, sy = sy, cx = cx, cy = cy, lx = lx, ly = ly, takes = takes, far = dist(me.x, me.y, cx, cy) } end
+            if takes > 0 and not picks[key] then
+                picks[key] = true
+                list[#list + 1] = { sx = sx, sy = sy, cx = cx, cy = cy, lx = lx, ly = ly, takes = takes, far = dist(me.x, me.y, cx, cy) }
+            end
         end
     end
-    local list = {}
-    for _, p in pairs(picks) do list[#list + 1] = p end
-    table.sort(list, function(a, b) if a.takes ~= b.takes then return a.takes > b.takes end return a.far > b.far end)
+    Order.sort(list, function(a, b) if a.takes ~= b.takes then return a.takes > b.takes end return a.far > b.far end)
     local function blastFor(c, R, doomed, p)
         local clear = {}
         for i = 1, c.n do clear[i] = world:losClear(p.cx, p.cy, c.zx[i], c.zy[i], me.z) end

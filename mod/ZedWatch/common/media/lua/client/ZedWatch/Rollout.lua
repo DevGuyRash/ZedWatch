@@ -35,6 +35,7 @@ local Rules = require "ZedWatch/Rules"
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Combat = require "ZedWatch/Combat"
+local Order = require "ZedWatch/Order"
 
 local Rollout = {}
 
@@ -103,13 +104,13 @@ function Rollout.cast(v, R)
         c.inside = shut.inside
     end
     local list, key = {}, {}
-    for i, z in ipairs(v.summary.all) do
+    for _, z in ipairs(v.summary.all) do
         if not z.otherFloor and not z.dead and not (z.shutOut and not gate) then
             list[#list + 1] = z
-            key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0) + i * 1e-9
+            key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0)
         end
     end
-    table.sort(list, function(a, b) return key[a] < key[b] end)
+    Order.sort(list, function(a, b) return key[a] < key[b] end)
     local n = min(#list, Rollout.ZEDS)
     local queued = -huge   -- (when the last one came in through the gate)
     for i = 1, n do

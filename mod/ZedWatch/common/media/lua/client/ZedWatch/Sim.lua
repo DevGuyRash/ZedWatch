@@ -71,6 +71,7 @@
 
 local Rules = require "ZedWatch/Rules"
 local Model = require "ZedWatch/Model"
+local Order = require "ZedWatch/Order"
 
 local Sim = {}
 
@@ -1360,7 +1361,7 @@ local function resolve(w, p)
                 list[#list + 1] = { z = z, d = d }
             end
         end
-        table.sort(list, function(a, b) return a.d < b.d end)
+        Order.sort(list, function(a, b) return a.d < b.d end)
         for k = 1, math.min(#list, prof.hits or 1) do
             local crit = w.rng ~= nil and chance(w, (prof.crit or 0) * (R.crits or 0))
             local z = list[k].z
@@ -1378,7 +1379,7 @@ local function resolve(w, p)
                 list[#list + 1] = { z = z, d = d }
             end
         end
-        table.sort(list, function(a, b) return a.d < b.d end)
+        Order.sort(list, function(a, b) return a.d < b.d end)
         for k = 1, math.min(#list, prof.shoveHits or 1) do
             shoved(w, list[k].z, dist(list[k].z.x, list[k].z.y, me.x, me.y), p.t)
         end

@@ -37,6 +37,7 @@ local Ground = require "Ground"
 local Climb = require "ZedWatch/Climb"
 local Gait = require "ZedWatch/Gait"
 local Model = require "ZedWatch/Model"
+local Order = require "ZedWatch/Order"
 
 local Arena = {}
 
@@ -328,7 +329,7 @@ function Arena.run(sc)
     for _, spec in ipairs(sc.zeds or {}) do spawn(spec) end
     local waves = {}
     for _, wave in ipairs(sc.waves or {}) do waves[#waves + 1] = wave end
-    table.sort(waves, function(a, b) return a.t < b.t end)
+    Order.sort(waves, function(a, b) return a.t < b.t end)
 
     local memory = Threat.newMemory()
     local fight = {}

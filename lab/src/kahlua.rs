@@ -83,8 +83,10 @@ fn record_hunted(found: &[(String, u32)]) -> Result<()> {
     Ok(())
 }
 
-/// The arena under LuaJIT, where it is installed: the same Lua, some ten times as fast, for working turns. The game's
-/// interpreter stays the judge: the two order a sort's equals differently, and a few rounds turn on that.
+/// The arena under LuaJIT, where it is installed: the same Lua, some ten times as fast, for working turns. It plays run
+/// for run as the game's interpreter does while the decider keeps equals in the order they came in (`Order.sort`: the
+/// two runtimes order a bare `table.sort`'s equals each its own way); the game's interpreter confirms before a record
+/// changes.
 pub fn arena_fast(args: &[String]) -> Result<std::process::Output> {
     arena_fast_in(&package::repo_root().join("tests/arena"), args)
 }
