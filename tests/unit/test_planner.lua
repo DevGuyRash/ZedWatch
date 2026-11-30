@@ -323,9 +323,11 @@ T.case("a molotov is not thrown: its fire kills none before they are on the surv
     for _, o in ipairs(options or {}) do T.truthy(o.kind ~= "throw", "offered: " .. tostring(o.name)) end
 end)
 
-T.case("three an axe kills keep the pipe bomb in the bag", function()
-    local three = { pursuer(1, 6.5, 0.5, Model.SHAMBLER), pursuer(2, 7.5, 1.5, Model.SHAMBLER), pursuer(3, 8.5, -0.5, Model.SHAMBLER) }
-    local c = decide(T.world(), three, { throwables = { bomb } })
+T.case("two an axe kills keep the pipe bomb in the bag", function()
+    -- (Three were, until the traces of runs p36 to p44 showed bites through a shove's guard hurting far more often: the
+    -- coarse world now foretells the fight with three taking a bite, and the survivor leaves them.)
+    local two = { pursuer(1, 6.5, 0.5, Model.SHAMBLER), pursuer(2, 7.5, 1.5, Model.SHAMBLER) }
+    local c = decide(T.world(), two, { throwables = { bomb } })
     T.eq(c.kind, "fight", "kind (" .. tostring(c.why) .. ")")
 end)
 
