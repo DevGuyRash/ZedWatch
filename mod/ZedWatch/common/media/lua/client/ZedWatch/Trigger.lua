@@ -2,7 +2,8 @@
 --
 -- input = {
 --   level, minTtc, engaged (count), coverage, endurance,
---   activity  = "asleep" | "afk" | "sitting" | "busy" | "idle" | "moving" | "fighting" | "vehicle",
+--   activity  = "asleep" | "afk" | "sitting" | "seated" (in a car at rest) | "busy" | "idle" | "moving" | "fighting"
+--               | "driving" (a car moving, or at its controls with the engine running),
 --   sinceReclaim = seconds since the user explicitly took control back (nil if never),
 -- }
 -- opts = { autoLevel = 0..3, fightTakeover = bool, assist = bool, reclaimCooldown = seconds }
@@ -24,12 +25,14 @@ Trigger.LEVELS = { "Never", "Asleep or away", "Busy/sitting/idle", "Any danger" 
 -- chair or waking takes longer than stepping out of a task.
 Trigger.LEAD = { asleep = 1e9, afk = 1e9, sitting = 14, busy = 11, idle = 7, moving = 2.5 }
 Trigger.MIN_LEVEL = { asleep = 1, afk = 1, sitting = 2, busy = 2, idle = 2, moving = 3 }
+-- (Seated in a car at rest is sitting: how soon anything is at the survivor counts what its seat holds, Threat's carFor.)
+Trigger.LEAD.seated, Trigger.MIN_LEVEL.seated = Trigger.LEAD.sitting, Trigger.MIN_LEVEL.sitting
 
 function Trigger.evaluate(input, opts)
     local result = { engage = false, assist = false, reason = "calm" }
     local activity = input.activity
-    if activity == "vehicle" then
-        result.reason = "in a vehicle"
+    if activity == "driving" then
+        result.reason = "driving"
         return result
     end
     local threatened = input.level >= Threat.THREAT

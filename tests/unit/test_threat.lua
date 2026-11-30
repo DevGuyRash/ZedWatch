@@ -70,14 +70,21 @@ T.case("knocked down zombie is not a pursuer", function()
     T.eq(#s.engaged, 0, "engaged")
 end)
 
-T.case("pursuit is remembered after losing sight", function()
+T.case("pursuit is remembered after losing sight, as long as the game's zombies remember", function()
+    -- The sandbox's Memory at its default (normal): 800 ticks of the engine's clock, 48 a second (DoZombieStats,
+    -- GameTime): 16.7 s.
     local memory = Threat.newMemory()
     assess({ T.zed("a", 12, 0, Model.FAST, { targetsMe = true, sees = true }) }, memory, 0)
-    local later = assess({ T.zed("a", 10, 0, Model.FAST, {}) }, memory, Threat.ENGAGE_MEMORY - 1)
+    local later = assess({ T.zed("a", 10, 0, Model.FAST, {}) }, memory, 16.5)
     T.eq(#later.engaged, 1, "still engaged before memory expires")
     T.truthy(later.lastSeen ~= nil, "last seen position kept")
-    local expired = assess({ T.zed("a", 10, 0, Model.FAST, {}) }, memory, Threat.ENGAGE_MEMORY + 1)
+    local expired = assess({ T.zed("a", 10, 0, Model.FAST, {}) }, memory, 16.9)
     T.eq(#expired.engaged, 0, "forgotten after memory expires")
+    -- Long memory (1250 ticks: 26.0 s), as the snapshot gives it from the sandbox.
+    local long = Threat.newMemory()
+    Threat.assess({ t = 0, me = { x = 0, y = 0, z = 0 }, zeds = { T.zed("b", 12, 0, Model.FAST, { targetsMe = true }) }, forget = 1250 / 48 }, Model.new(), long)
+    local still = Threat.assess({ t = 25.5, me = { x = 0, y = 0, z = 0 }, zeds = { T.zed("b", 10, 0, Model.FAST, {}) }, forget = 1250 / 48 }, Model.new(), long)
+    T.eq(#still.engaged, 1, "a long memory keeps it after 25.5 s")
 end)
 
 T.case("four sides blocked covers most of the circle", function()
@@ -113,7 +120,7 @@ end)
 T.case("expired pursuit memory is pruned", function()
     local memory = Threat.newMemory()
     assess({ T.zed("a", 12, 0, Model.FAST, { targetsMe = true }) }, memory, 0)
-    assess({}, memory, Threat.ENGAGE_MEMORY + 1)
+    assess({}, memory, 800 / 48 + 1)
     T.eq(memory.engagedUntil["a"], nil, "forgotten")
 end)
 
@@ -166,4 +173,33 @@ T.case("shut in a room, one beyond its door is no nearer than the door's hold, a
     T.eq(s.adjacent, 0, "none at hand through the door")
     T.truthy(s.minTtc >= 10 - 1e-9, "none sooner than the door gives: " .. s.minTtc)
     T.truthy(s.level ~= Threat.CRITICAL and s.level ~= Threat.DANGER, "no danger yet: " .. tostring(s.level))
+end)
+
+T.case("a sprinter after the survivor sixty tiles off is a pursuer, timed by its pace", function()
+    -- Beyond any fixed radius, but at a sprinter's walk (3.6 tiles/s at the least, its animation's own) it is at hand
+    -- within (60 - 1.05) / 3.6 = 16.4 s, inside the planner's horizon.
+    local s = assess({ T.zed(1, 60, 0, Model.SPRINTER, { targetsMe = true }) })
+    T.eq(#s.engaged, 1, "engaged")
+    T.truthy(s.minTtc <= (60 - 1.05) / 3.6 + 1e-9, "at hand within 16.4 s: " .. s.minTtc)
+    T.eq(#s.all, 1, "planned")
+end)
+
+T.case("one on its way to a noise the survivor made is coming, though it has no target", function()
+    local s = assess({ T.zed(1, 10, 0, Model.SHAMBLER, { hears = true }) })
+    T.eq(#s.engaged, 1, "engaged")
+    T.eq(s.level, Threat.THREAT, "level")
+end)
+
+T.case("in a car none is at hand before its seat gives, and at once when it is open", function()
+    -- A fast shambler at the door, two tiles off; the seat's window has 100 health.
+    local Rules = require "ZedWatch/Rules"
+    local car = { health = 100, lore = { strength = 2 } }
+    local s = Threat.assess({ t = 0, me = { x = 0, y = 0, z = 0, vehicle = car }, zeds = { T.zed(1, 2, 0, Model.FAST, { targetsMe = true }) } },
+        Model.new(), Threat.newMemory())
+    T.eq(s.adjacent, 0, "none at hand through the window")
+    T.truthy(s.minTtc >= Rules.carHolds(car, 1, car.lore, Rules.doom) - 1e-9, "none sooner than the seat gives: " .. s.minTtc)
+    local open = { exposed = true, lore = {} }
+    local s2 = Threat.assess({ t = 0, me = { x = 0, y = 0, z = 0, vehicle = open }, zeds = { T.zed(1, 1.2, 0, Model.FAST, { targetsMe = true }) } },
+        Model.new(), Threat.newMemory())
+    T.eq(s2.adjacent, 1, "through an open door it is at hand")
 end)

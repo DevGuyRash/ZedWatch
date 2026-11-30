@@ -538,7 +538,7 @@ end
 
 -- Brain's view of the moment (see Brain.lua): the snapshot, the survivor's state, the
 -- weapon as this session knows it, the character, the fighting level, the escape route.
-function Fight.view(ctl, player, snap, s, t)
+function Fight.view(ctl, player, snap, s, t, exit)
     local f = ctl.fight
     markUnreachable(f, s.all, t)
     local prof, learned = Fight.profile(ctl, player)
@@ -563,8 +563,31 @@ function Fight.view(ctl, player, snap, s, t)
     end
     local step = stepUnder(ctl, t)
     local trees = player:isInTrees() and Rules.facts.trees or { walk = 1, run = 1 }
+    -- Seated, the survivor does nothing else before it is up (Rules.getUpTime: quick where it panics, as PlayerGetUpState
+    -- has it, the run key being the player's) or out of the car it is in (the game's exit, Rules.engine.carExit, after a
+    -- change of seats where it gets out by another's: carSwitch), which it leaves from that seat's outside place (`exit`,
+    -- one of Sense.vehicle's exits: by default the first), where the car holds nothing off any more. With no way out of
+    -- it at all, it goes nowhere.
+    local me = snap.me
+    local car = me.vehicle
+    local rising = 0
+    if car then
+        exit = exit or car.exits[1]
+        rising = exit and Rules.engine.carExit + (exit.switch and Rules.engine.carSwitch or 0) or math.huge
+        local m = {}
+        for k, val in pairs(me) do m[k] = val end
+        if exit then m.x, m.y = exit.x, exit.y end
+        m.vehicle = nil
+        me = m
+    elseif me.sitting then
+        rising = Rules.getUpTime(player:isSittingOnFurniture(), (me.panic or 0) > 1, R)
+    end
+    if rising > busy then
+        busy = rising
+        strikeIn, shoveIn = math.max(busy, strikeIn), math.max(busy, shoveIn)
+    end
     return {
-        me = snap.me, summary = s, prof = prof, learned = learned, toughness = Combat.toughness,
+        me = me, summary = s, prof = prof, learned = learned, toughness = Combat.toughness, rising = rising > 0 and rising or nil,
         step = step and { x = step.x, y = step.y, speed = step.speed, left = step.till - t } or nil,
         character = Sense.character(player, prof.item),
         level = ctl.opts.combatLevel or Combat.WINNABLE, plan = ctl.plan, fighting = ctl.tactic == "fight",

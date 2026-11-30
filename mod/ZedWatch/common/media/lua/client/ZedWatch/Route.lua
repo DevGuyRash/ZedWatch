@@ -4,6 +4,7 @@
 --   world:step(x0, y0, x1, y1, z)  -> what getting from a square to the one beside it takes on top of the walk (s): 0
 --                                     where nothing lies between, a shut door's opening, a fence's vault (nil: no way),
 --                                     and "wall" where a tall fence must be climbed, which the path finder never does
+--                                     (and, second, "hop" where it is a low fence's vault)
 --
 -- The planner's goals lie in every direction, and the game's path finder finds a way to any that can be reached: maybe
 -- a long one, back among the pursuers, and none out of a yard whose tall fence can be climbed. So the ground about the
@@ -32,8 +33,9 @@ function Route.flood(me, world, speed)
     local w, z = 2 * R + 1, me.z
     local x0, y0 = floor(me.x) - R, floor(me.y) - R
     local cost, from, open, east, south = {}, {}, {}, {}, {}
-    local walls = { [east] = {}, [south] = {} }
-    local g = { x0 = x0, y0 = y0, w = w, x = floor(me.x), y = floor(me.y), cost = cost, from = from, east = walls[east], south = walls[south] }
+    local walls, hops = { [east] = {}, [south] = {} }, { [east] = {}, [south] = {} }
+    local g = { x0 = x0, y0 = y0, w = w, x = floor(me.x), y = floor(me.y), cost = cost, from = from, east = walls[east], south = walls[south],
+        hopEast = hops[east], hopSouth = hops[south] }
     local start, all = R * w + R + 1, w * w
     local limit = Route.LONGEST * 10
 
@@ -54,7 +56,7 @@ function Route.flood(me, world, speed)
                 local x, y = x0 + (i - 1) % w, y0 + floor((i - 1) / w)
                 local extra, kind = world:step(x, y, side == east and x + 1 or x, side == east and y or y + 1, z)
                 if extra then v = floor(extra * speed * 10 + 0.5) end
-                if kind == "wall" then walls[side][i] = true end
+                if kind == "wall" then walls[side][i] = true elseif kind == "hop" then hops[side][i] = true end
             end
             side[i] = v
         end
@@ -159,6 +161,30 @@ local function way(g, i)
         at = before
     end
     return out
+end
+
+-- Whether the flood's way to `c` goes over a low fence: false where it does not, and where it is out of the flood's
+-- reach. Beyond the flood, the way to the square where the straight line to `c` leaves it.
+function Route.hops(g, c)
+    local i = index(g, c.x, c.y)
+    if not i then
+        local dx, dy = floor(c.x) - g.x, floor(c.y) - g.y
+        local R = (g.w - 1) / 2
+        local f = R / math.max(abs(dx), abs(dy), 1)
+        i = index(g, g.x + floor(dx * f + 0.5), g.y + floor(dy * f + 0.5))
+    end
+    if not i or not g.cost[i] then return false end
+    local at = i
+    while g.from[at] do
+        local before = g.from[at]
+        local step = at - before
+        if (step == 1 and g.hopEast[before]) or (step == -1 and g.hopEast[at])
+            or (step == g.w and g.hopSouth[before]) or (step == -g.w and g.hopSouth[at]) then
+            return true
+        end
+        at = before
+    end
+    return false
 end
 
 -- The squares on the rim of the flood it has reached: their indices, middles and costs.

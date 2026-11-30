@@ -4,10 +4,12 @@
 --   walk      = the engine's walk type (its pace: Model.zombieSpeed), when known
 --   approach  = velocity component toward the player (tiles/s, positive = closing)
 --   targetsMe = the game reports the player as its target
+--   hears     = it is on its way to a noise a player made (the game's isMovingToPlayerSound)
 --   sees      = line of sight from the zombie to the player is clear
 --   down      = knocked down / on the floor and not an immediate threat
 -- Engagement is remembered: zombies walk to where they last saw the player, so a pursuer
--- that loses sight of us is still a pursuer for a while.
+-- that loses sight of us is still a pursuer for as long as the game's zombies remember (the snapshot's `forget`: the
+-- sandbox's Memory, Rules.forget).
 
 local Model = require "ZedWatch/Model"
 local Rules = require "ZedWatch/Rules"
@@ -17,9 +19,7 @@ local Threat = {}
 Threat.CALM, Threat.AWARE, Threat.THREAT, Threat.DANGER, Threat.CRITICAL = 0, 1, 2, 3, 4
 Threat.LEVEL_NAME = { [0] = "calm", "aware", "threat", "danger", "critical" }
 
-Threat.ENGAGE_MEMORY = 25      -- seconds a pursuer stays engaged without fresh evidence
 Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area "aware"
-Threat.RELEVANT_RADIUS = 40    -- zombies beyond this are ignored entirely
 Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (big hordes)
 Threat.STAIRS_DETOUR = 6       -- extra tiles for a pursuer one floor away (find the stairs)
 Threat.WATCH_GAP = 1           -- seconds a zombie may go unwatched and still be timed from when it was last seen
@@ -65,6 +65,8 @@ end
 local function engagedEvidence(z)
     if z.down then return false end
     if z.targetsMe or z.sees then return true end
+    -- (On its way to a noise a player made, which in multiplayer may be another's: coming, unless it is going away.)
+    if z.hears and (z.approach == nil or z.approach > 0) then return true end
     return z.remote and z.approach ~= nil and z.approach > 0.35 and z.dist < 25 or false
 end
 
@@ -97,6 +99,8 @@ end
 
 function Threat.assess(snap, model, memory)
     local me, now = snap.me, snap.t
+    -- (s a pursuer stays one without fresh evidence: as long as the game's zombies remember.)
+    local span = snap.forget or Rules.forget(nil)
     local s = {
         engaged = {}, idle = {}, all = {},
         nearest = 1e9, nearestEngaged = 1e9, minTtc = 1e9,
@@ -122,24 +126,37 @@ function Threat.assess(snap, model, memory)
         shutFor = Rules.shutHolds(me.shut, k, Rules.doom)
         s.shut, s.shutFor = me.shut, shutFor
     end
+    -- In a car (Sense.vehicle), every zombie is outside it and none is at the survivor before its seat gives
+    -- (Rules.carHolds), at the worst to all of them at once.
+    local carFor = 0
+    if me.vehicle then
+        local k = 0
+        for _, z in ipairs(snap.zeds) do
+            if not z.down and (z.z == nil or z.z == me.z) then k = k + 1 end
+        end
+        carFor = Rules.carHolds(me.vehicle, k, me.vehicle.lore, Rules.doom)
+        s.carFor = carFor
+    end
     for _, z in ipairs(snap.zeds) do
         -- A pursuer one floor up or down is still coming, by way of the stairs.
         if z.z ~= nil and z.z ~= me.z and math.abs(z.z - me.z) == 1 and z.targetsMe and not z.down then
             z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
             z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
             z.engaged, z.otherFloor = true, true
-            memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
+            memory.engagedUntil[z.id] = now + span
             local d = z.dist + Threat.STAIRS_DETOUR
             z.dist = d
-            z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0)
+            z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
             s.engaged[#s.engaged + 1] = z
             if d < s.nearestEngaged then s.nearestEngaged = d end
             if z.ttc < s.minTtc then s.minTtc = z.ttc end
         end
-        if z.dist <= Threat.RELEVANT_RADIUS and (z.z == nil or z.z == me.z) then
+        -- Every one on this floor the client knows of, however far: a sprinter far off is at the survivor within the
+        -- planner's horizon, and a horde far off is where a way out must not lead.
+        if z.z == nil or z.z == me.z then
             s.all[#s.all + 1] = z
             if engagedEvidence(z) then
-                memory.engagedUntil[z.id] = now + Threat.ENGAGE_MEMORY
+                memory.engagedUntil[z.id] = now + span
             end
             if z.sees and not z.down then s.seen = true end
             z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
@@ -148,7 +165,7 @@ function Threat.assess(snap, model, memory)
             z.hunting = (memory.engagedUntil[z.id] or -1) > now
             z.engaged = z.hunting and not z.down
             if z.dist < s.nearest then s.nearest = z.dist end
-            if z.dist <= Model.REACH + 0.5 and not z.down and not z.shutOut then s.adjacent = s.adjacent + 1 end
+            if z.dist <= Model.REACH + 0.5 and not z.down and not z.shutOut and carFor == 0 then s.adjacent = s.adjacent + 1 end
             if not z.down then
                 s.horde = s.horde + 1
                 local k = Threat.sector(z.x - me.x, z.y - me.y)
@@ -156,7 +173,7 @@ function Threat.assess(snap, model, memory)
             end
             if z.engaged then
                 s.engaged[#s.engaged + 1] = z
-                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0)
+                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
                 if z.dist < s.nearestEngaged then s.nearestEngaged = z.dist end
                 if z.ttc < s.minTtc then s.minTtc = z.ttc end
                 -- Far, slow pursuers do not set the pace; a sprinter at 30 tiles does.
@@ -166,7 +183,7 @@ function Threat.assess(snap, model, memory)
                     s.fastestClass = z.class
                 end
             else
-                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0)
+                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
                 s.idle[#s.idle + 1] = z
             end
         end

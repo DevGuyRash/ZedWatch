@@ -153,10 +153,14 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
 end
 
 -- Is option a better than b? Each carries: safe (unbitten under the worst), kills and cleared (what it usually
--- removes, and by when), spent (endurance), away (it ends out of every reach), rank (its gait's), close (how near
--- anything came on the way, under the worst), slack (s until anything
--- could touch the survivor where it ends, under the worst), harm (bites it usually takes) and at (when the worst bites).
+-- removes, and by when), spends (what of the survivor's it uses up: a throwable), spent (endurance), hurt (health a landing
+-- usually costs), fall (its chance to end on the ground), away (it ends out of every reach), rank (its gait's), close
+-- (how near anything came on the way, under the worst), slack (s until anything could touch the survivor where it ends,
+-- under the worst), harm (bites it usually takes) and at (when the worst bites).
 -- Times are told apart by the coarse world's step, no finer than it plays.
+-- (The objective, docs/direction.md: never bitten; within that, what threatens the survivor removed soonest at the least
+-- cost. An encounter is won when nothing is after the survivor any more: every one killed, or none that still knows of
+-- it. The coarse world has no zombie's sight in it, so it foretells only the first; what it removes is what it kills.)
 local function step(t) return t == huge and huge or math.floor(t / Rollout.DT + 0.5) end
 
 function Planner.better(a, b)
@@ -168,6 +172,8 @@ function Planner.better(a, b)
         -- with no bite saved.)
         if a.kills > 0 and b.kills > 0 and a.harm ~= b.harm then return a.harm < b.harm end
         if a.kills ~= b.kills then return a.kills > b.kills end
+        -- (What is thrown is used up: of two that remove as many, the one that uses nothing up.)
+        if (a.spends or 0) ~= (b.spends or 0) then return (a.spends or 0) < (b.spends or 0) end
         if a.kills > 0 then
             local ac, bc = step(a.cleared), step(b.cleared)
             if ac ~= bc then return ac < bc end
@@ -176,7 +182,9 @@ function Planner.better(a, b)
         -- (A fight that removes nothing is standing still: with nothing gained by it, whatever leaves comes first. In
         -- the game a bare-handed survivor stood and was bitten by the sprinters it had been outrunning: run p3.)
         if (a.kind == "fight") ~= (b.kind == "fight") then return b.kind == "fight" end
-        -- (A fall is no bite, but it is a cost: of two safe ways the one that cannot end in one.)
+        -- (A fall is no bite, but it is a cost: of two safe ways the one that hurts less, then the one that cannot end in
+        -- one.)
+        if math.abs((a.hurt or 0) - (b.hurt or 0)) > 1e-6 then return (a.hurt or 0) < (b.hurt or 0) end
         if (a.fall or 0) ~= (b.fall or 0) then return (a.fall or 0) < (b.fall or 0) end
         if a.away ~= b.away then return a.away end
         if a.rank ~= b.rank then return a.rank < b.rank end
@@ -206,6 +214,15 @@ function Planner.decide(ctx)
     local v, world = ctx.view, ctx.world
     local me, s = v.me, v.summary
     local level = v.level or Combat.WINNABLE
+    local speeds = { walk = v.walk or Model.playerPrior.walk, run = v.run or Model.playerPrior.run, sprint = v.sprint or Model.playerPrior.sprint }
+    local canRun = me.canRun ~= false
+    local jog = canRun and "run" or "walk"
+    -- The ground about the survivor, flooded once a plan (Route.flood); and those the way to goes over a low fence, which
+    -- are never walked up to (Rollout.cast's `across`): over it the survivor would meet them in their hands, while on its
+    -- own side they come over to it, and lie on the floor as they land. (In the game a survivor hopped a fence to meet
+    -- them, past the few tiles Sense looks for fences in: Sense.FENCE_NEAR.)
+    local ground = world.step and Route.flood(me, world, speeds[jog]) or nil
+    for _, z in ipairs(s.all) do z.across = ground and Route.hops(ground, z) or nil end
     local doom, normal = Rollout.cast(v, Rules.doom), Rollout.cast(v, Rules.normal)
     local interval = ctx.interval or Rules.engine.think
     -- (Where the plan may be put down and taken up a frame later: `ctx.pause`, a coroutine's yield in the game. It is
@@ -217,9 +234,6 @@ function Planner.decide(ctx)
         if played % Planner.SLICE == 0 then pause() end
     end
     local options, order = {}, 0
-    local speeds = { walk = v.walk or Model.playerPrior.walk, run = v.run or Model.playerPrior.run, sprint = v.sprint or Model.playerPrior.sprint }
-    local canRun = me.canRun ~= false
-    local jog = canRun and "run" or "walk"
 
     -- A way is safe when the worst leaves the survivor unbitten on it and, where it ends, either the ground goes on
     -- (time to decide anew, and nothing faster behind that would catch it up within the horizon) or nothing gets there
@@ -260,7 +274,6 @@ function Planner.decide(ctx)
 
     -- Ways out: every candidate at a jog under the worst, then the leading ones at every gait: the slowest that is
     -- safe is the one to go at.
-    local ground = world.step and Route.flood(me, world, speeds[jog]) or nil
     local function ways(radii, current)
         local list = {}
         local all = Planner.candidates(me, world, ctx.pois, current, radii)
@@ -346,19 +359,62 @@ function Planner.decide(ctx)
 
     -- What the game offers on the way (a rope, a ladder, a window, a door to shut behind): gone to at a jog, then done.
     for _, x in ipairs(ctx.extras or {}) do
-        local way
-        if ground then way = Route.to(ground, x) end
-        -- (Where the flood finds no way to it, it is still offered, straight: the game's path finder may know one the
-        -- flood's squares do not show, and a rope upstairs that is never offered is never taken: run p9.)
-        do
-            x.way = way or nil
+        if x.act and x.act.stays then
+            -- (Staying in a car is nothing played: the survivor does nothing and goes nowhere, and nothing is at it
+            -- before its seat gives, `holds` from now: Rules.carHolds. Whether it may stay is then as behind a shut door:
+            -- below.)
+            local holds = x.act.holds or huge
+            local out = { bites = 0, kills = 0, spent = 0, time = 0, slack = holds, away = holds >= Rollout.HORIZON,
+                close = huge, caught = huge, at = holds < huge and holds or nil }
+            add({ kind = "extra", extra = x, gait = "walk", rank = Model.GAIT_RANK.walk, play = { act = x.act }, doom = out,
+                normal = out, fall = 0, away = out.away, safe = holds >= interval, at = out.at })
+        else
+            -- (Where the flood finds no way to it, it is still offered, straight: the game's path finder may know one the
+            -- flood's squares do not show, and a rope upstairs that is never offered is never taken: run p9.)
+            x.way = ground and Route.to(ground, x) or nil
             local play, out, safe, at = leave(x, jog, x.act)
             -- (Standing at what it does there, nothing outpaces it: only what could reach it counts. A rope that may drop
-            -- the survivor is safe as far as bites go; its chance to do so counts against it among safe ways.)
-            safe = out.bites == 0 and out.slack >= interval
+            -- the survivor is safe as far as bites go; its chance to do so counts against it among safe ways, and so
+            -- does what a landing costs. One that could kill it, at the worst, is no way.)
+            safe = out.bites == 0 and out.slack >= interval and not x.deadly
             local fall = 1 - (1 - (x.fall or 0)) * (1 - (play.path.risk or 0))
             add({ kind = "extra", extra = x, gait = jog, rank = Model.GAIT_RANK[jog], play = play, doom = out, fall = fall,
-                away = out.away or false, safe = safe, at = out.at })
+                hurt = x.hurt, away = out.away or false, safe = safe, at = x.deadly and 0 or out.at })
+        end
+    end
+
+    -- Behind a shut door, staying holds them off only as long as the door does: where it does not hold beyond the
+    -- horizon, staying is safe only while a way out stays open past the next decision (as a fight is: below), set off
+    -- along once that has fallen, and the worst still does not bite the survivor on it. Waited out until there was no
+    -- time left for anything else, a door ranked above a rope the survivor had to tie until it was too late to tie one:
+    -- the lab's trapped-upstairs-rope.
+    -- (One set off at the next decision only gets under way once it is up, or out of the car it sits in, after it: what
+    -- that takes, Fight.view's `rising`, comes on top.)
+    local committed0 = interval + (Rules.doom.latency or 0) + (Rules.doom.jitter or 0)
+    local leaving = {}
+    for _, o in ipairs(options) do
+        if o.safe and (o.kind == "go" or (o.kind == "extra" and o.extra.kind ~= "shelter")) then leaving[#leaving + 1] = o end
+    end
+    table.sort(leaving, Planner.better)
+    for _, o in ipairs(options) do
+        if o.kind == "extra" and o.extra.kind == "shelter" and o.safe and not o.doom.away then
+            local exit
+            for k = 1, math.min(Planner.REFINE, #leaving) do
+                local e = leaving[k]
+                local later = { path = e.play.path, gait = e.gait, speed = e.play.speed, then_ = e.play.then_, sprintLeast = sprintLeast,
+                    act = e.play.act, delay = committed0 + (v.rising or 0) }
+                local out = Rollout.play(doom, later)
+                breathe()
+                local holds
+                if e.kind == "go" then
+                    holds = out.bites == 0 and (e.c.onward == false and out.time + out.slack >= Rollout.HORIZON
+                        or e.c.onward ~= false and out.slack >= interval and out.caught > Rollout.HORIZON)
+                else
+                    holds = out.bites == 0 and out.slack >= interval and not e.extra.deadly
+                end
+                if holds then exit = e; break end
+            end
+            if exit then o.exit = exit else o.safe, o.at = false, math.min(o.at or huge, o.doom.slack) end
         end
     end
 
@@ -413,9 +469,11 @@ function Planner.decide(ctx)
         local function wayOut(play)
             for k = 1, math.min(Planner.REFINE, #exits) do
                 local o = exits[k]
-                local test = outrun and { fight = true, meet = play.meet, kite = play.kite, leave = committed,
+                -- (A throw's hands are busy until it is over and the weapon back, and what is thrown goes off meanwhile.)
+            local test = outrun and { fight = true, meet = play.meet, kite = play.kite, leave = committed, hold = play.hold, blast = play.blast,
                         path = play.kite and play.path or o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast }
-                    or { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast, delay = committed }
+                    or { path = o.play.path, gait = o.gait, speed = o.play.speed, then_ = o.play.then_, sprintLeast = sprintLeast,
+                        delay = math.max(committed, play.hold or 0), blast = play.blast }
                 local out = Rollout.play(doom, test)
                 breathe()
                 if out.bites == 0 and out.slack >= interval and out.caught > Rollout.HORIZON then return o end
@@ -457,6 +515,34 @@ function Planner.decide(ctx)
                 k.c = o.c
             end
         end
+        -- Something to throw (ctx.throwables: Sense.throwables, each described by its item): thrown where the pursuers
+        -- will be as it goes off (Planner.throws), then fought on with the weapon back in the hands. A throw is a fight:
+        -- safe as one is, unbitten at the worst or with a way out still open once it is over; taken only where a fight
+        -- may be. It is worth what it removes itself: one whose blast as a rule kills none within the play (a fire that
+        -- burns them to death only minutes on) is only a stand for as long as the throw takes, and spends what is thrown
+        -- on nothing (in the game a molotov was thrown so: its play's fight after it foretold fewer bites than the meeting
+        -- did, run p43).
+        if #s.engaged > 0 then
+            for _, tw in ipairs(ctx.throwables or {}) do
+                for _, t in ipairs(Planner.throws(v, doom, normal, world, tw)) do
+                    local usually = Rollout.play(normal, t.normalPlay)
+                    breathe()
+                    local exit = usually.blastKills > 0 and wayOut(t.doomPlay)
+                    if exit then
+                        local o = add({ kind = "throw", name = "throw " .. (tw.name or "?"), rank = Model.GAIT_RANK.walk, play = t.normalPlay,
+                            doom = usually, normal = usually, safe = true, exit = exit, spends = 1, throw = t.throw,
+                            kills = usually.kills, cleared = usually.cleared or huge, spent = usually.spent, harm = usually.bites })
+                        o.at, o.slack, o.close = huge, Rollout.HORIZON, 0
+                    elseif usually.blastKills > 0 then
+                        local out = Rollout.play(doom, t.doomPlay)
+                        breathe()
+                        add({ kind = "throw", name = "throw " .. (tw.name or "?"), rank = Model.GAIT_RANK.walk, play = t.normalPlay,
+                            doom = out, normal = usually, safe = out.bites == 0, spends = 1, throw = t.throw, kills = usually.kills,
+                            cleared = usually.cleared or huge, spent = usually.spent, harm = usually.bites })
+                    end
+                end
+            end
+        end
     end
 
     pause()
@@ -468,10 +554,10 @@ function Planner.decide(ctx)
     end
     local best = options[1]
     if not best then return { kind = "hold", safe = true, why = "nothing to do" }, options end
-    -- "Only when cornered": a fight only where no way out is safe.
-    if level < Combat.WINNABLE and best.kind == "fight" then
+    -- "Only when cornered": a fight, or a throw, only where no way out is safe.
+    if level < Combat.WINNABLE and (best.kind == "fight" or best.kind == "throw") then
         for _, o in ipairs(options) do
-            if o.kind ~= "fight" and o.safe then best = o; break end
+            if o.kind ~= "fight" and o.kind ~= "throw" and o.safe then best = o; break end
         end
     end
     -- A way under way is kept while it is safe and what would replace it is only another way: turning from one to
@@ -496,7 +582,9 @@ function Planner.decide(ctx)
         end
     end
 
-    local choice = { safe = best.safe, doom = best.doom, normal = best.normal, trapped = not anySafe }
+    -- (The option itself too, for a caller weighing decisions made from different starts against one another:
+    -- Planner.better.)
+    local choice = { safe = best.safe, doom = best.doom, normal = best.normal, trapped = not anySafe, option = best }
     -- The best way out, whatever is chosen: what close combat weighs its moves against.
     for _, o in ipairs(options) do
         if o.kind == "go" then
@@ -522,6 +610,11 @@ function Planner.decide(ctx)
         choice.exit = best.exit ~= nil
     elseif best.kind == "fight" then
         choice.kind, choice.why = "hold", "nothing comes"
+    elseif best.kind == "throw" then
+        choice.kind, choice.throw = "throw", best.throw
+        choice.why = string.format("%s at %d,%d: %s, %d of %d in %.0fs%s", best.name, best.throw.x, best.throw.y,
+            best.exit and "a way out stays open" or best.safe and "safe at the worst" or "nothing is safe", best.kills, doom.n, best.cleared < huge and best.cleared or Rollout.HORIZON,
+            best.safe and "" or string.format(", bitten at %.1fs at the worst", best.at))
     elseif best.kind == "extra" then
         choice.kind, choice.extra, choice.gait, choice.speed = "extra", best.extra, best.gait, speeds[best.gait]
         choice.why = string.format("%s: %s, slack %.1fs", best.extra.name or "extra", best.safe and "safe at the worst" or "nothing is safe", best.slack)
@@ -536,8 +629,12 @@ function Planner.decide(ctx)
     return choice, options
 end
 
--- Out of sight: the nearest square no watcher sees that the worst lets the survivor walk to. ctx as for decide, with
--- `watchers` (the zombies whose sight counts) and `gait`. Returns a go choice, or nil.
+-- Out of sight: of the nearest squares no watcher sees that the worst lets the survivor walk to, the one whose way leaves
+-- every watcher's sight soonest and keeps out of it: a way it walks along in their full view to a hiding place a few
+-- tiles off is no hiding (seen so in the game). None where every way stays in sight to the end: standing still is then
+-- the least that shows. ctx as for decide, with `watchers` (the zombies whose sight counts) and `gait`. Returns a go
+-- choice, or nil.
+Planner.HIDE_TRIED = 8   -- the nearest such squares weighed: a search's breadth, not a judgement
 function Planner.hide(ctx)
     local v, world = ctx.view, ctx.world
     local me = v.me
@@ -548,22 +645,140 @@ function Planner.hide(ctx)
     local list = Planner.candidates(me, world, ctx.pois, nil, Planner.RADII)
     for _, c in ipairs(list) do c.far = dist(me.x, me.y, c.x, c.y) end
     table.sort(list, function(a, b) return a.far < b.far end)
-    for _, c in ipairs(list) do
-        local seen = false
-        for _, z in ipairs(ctx.watchers or {}) do
-            if world:losClear(z.x, z.y, c.x, c.y, c.z) then seen = true; break end
+    local watchers = ctx.watchers or {}
+    local function seen(x, y, z)
+        for _, w in ipairs(watchers) do
+            if world:losClear(w.x, w.y, x, y, z) then return true end
         end
+        return false
+    end
+    local best, tried = nil, 0
+    for _, c in ipairs(list) do
+        if tried >= Planner.HIDE_TRIED then break end
         local way
         if ground then way = Route.to(ground, c) end
-        if not seen and way ~= false then
-            local out = Rollout.play(doom, { path = Planner.path(me, c, way or nil, speed, gait, world, speed), gait = gait })
-            if out.bites == 0 then
-                return { kind = "go", x = c.x, y = c.y, z = c.z, way = way or nil, gait = gait, speed = speed, safe = true,
-                    why = string.format("to=%.0f,%.0f out of sight", c.x, c.y) }
+        if not seen(c.x, c.y, c.z) and way ~= false then
+            tried = tried + 1
+            local path = Planner.path(me, c, way or nil, speed, gait, world, speed)
+            -- (How long it is in sight on the way: until the last place on it any watcher sees, looked at every half tile
+            -- between the path's points, which lie a tile and a half apart.)
+            local shown = 0
+            local px, py, pt = me.x, me.y, 0
+            for k = 1, path.n do
+                local x1, y1, t1 = path.x[k], path.y[k], path.t[k]
+                local steps = math.max(1, math.ceil(dist(px, py, x1, y1) / 0.5))
+                for j = 1, steps do
+                    local f = j / steps
+                    if seen(px + (x1 - px) * f, py + (y1 - py) * f, c.z) then shown = pt + (t1 - pt) * f end
+                end
+                px, py, pt = x1, y1, t1
+            end
+            if not best or shown < best.shown then
+                local out = Rollout.play(doom, { path = path, gait = gait })
+                if out.bites == 0 then best = { c = c, way = way, shown = shown, whole = path.t[path.n] or 0 } end
             end
         end
     end
-    return nil
+    -- (One seen all the way to it hides nothing.)
+    if not best or (best.whole > 0 and best.shown >= best.whole) then return nil end
+    local c = best.c
+    return { kind = "go", x = c.x, y = c.y, z = c.z, way = best.way or nil, gait = gait, speed = speed, safe = true,
+        why = string.format("to=%.0f,%.0f out of sight in %.1fs", c.x, c.y, best.shown) }
+end
+
+-- Where to throw `tw` (Sense.throwable: { item, name, power, extra, range (its explosion's), fire, chance (its fire's
+-- range and its chance to set a square alight), burn (a zombie's fire kill rate), reach (how far it can be aimed along
+-- either axis), timer (ticks of its own before it goes off; 0: as it lands), fetch (s to get it into the hands), back (s
+-- to get the weapon back after) }) from view v, with the doom and normal casts of the moment: aimed at each of the nearest
+-- pursuers where it will be as what is thrown goes off (straight at the survivor at its pace, after what holds it: the
+-- worst's), no nearer the survivor than its blast could hurt it at the worst, within reach, along a line clear of walls
+-- (one met on the way sets it off there); of those, the two that take the most with them at the worst. Each as Rollout's
+-- options under the worst and as usual: a fight with the hands busy until the throw is over and the weapon back, and the
+-- blast when it goes off. Returns { { throw = { x, y, z (the square aimed at), land = { x, y }, at, item, name },
+-- doomPlay, normalPlay } }.
+Planner.THROW_AT = 8   -- the nearest pursuers aimed at: a search's breadth, not a judgement
+function Planner.throws(v, doom, normal, world, tw)
+    local me = v.me
+    local E = Rules.engine
+    local out = {}
+    if doom.n == 0 or not tw.reach or tw.reach <= 0 then return out end
+    local range = Rules.blastReach(tw.range or 0)
+    local fire = (tw.range or 0) <= 0 and (tw.fire or 0) > 0 and Rules.blastReach(tw.fire) or 0
+    if range <= 0 and fire <= 0 then return out end
+    local radius = range > 0 and range or fire
+    -- (Where it comes down along each axis is the aim times what the flight makes of it; the scatter puts it up to so
+    -- far off that, on each axis; the blast counts from the middle of its square to each square's middle.)
+    local k, _, ticks, scatter = 1, nil, nil, nil
+    do
+        local fx, _, tk, sc = Rules.flight(1, 0, 1e9)
+        k, ticks, scatter = fx, tk, sc
+    end
+    local squareOff = math.sqrt(0.5)
+    local off = scatter * math.sqrt(2) + squareOff
+    local safeAt = radius + off
+    local function release(R) return (tw.fetch or 0) + (R.latency or 0) + (R.jitter or 0) + E.throwRelease end
+    local goesOff = (tw.timer or 0) > 0 and tw.timer / E.thirty or ticks / E.thirty
+    local at = release(Rules.doom) + goesOff
+    local hold = (tw.fetch or 0) + E.throwTime + (tw.back or 0)
+    -- Where each played zombie is as it goes off, at the worst.
+    local px, py, order = {}, {}, {}
+    for i = 1, doom.n do
+        local dx, dy = doom.zx[i] - me.x, doom.zy[i] - me.y
+        local d = math.max(1e-6, sqrt(dx * dx + dy * dy))
+        local left = math.max(E.biteReach, d - doom.zv[i] * math.max(0, at - doom.zw[i]))
+        px[i], py[i] = me.x + dx / d * left, me.y + dy / d * left
+        order[#order + 1] = i
+    end
+    table.sort(order, function(a, b) return dist(me.x, me.y, doom.zx[a], doom.zy[a]) < dist(me.x, me.y, doom.zx[b], doom.zy[b]) end)
+    local kill = math.max(0, radius - off)
+    local picks = {}
+    for n = 1, math.min(Planner.THROW_AT, #order) do
+        local i = order[n]
+        local dx, dy = px[i] - me.x, py[i] - me.y
+        local d = math.max(1e-6, sqrt(dx * dx + dy * dy))
+        if d < safeAt then dx, dy, d = dx / d * safeAt, dy / d * safeAt, safeAt end
+        -- (No farther than the aim allows along either axis.)
+        local most = math.max(math.abs(dx), math.abs(dy)) / (k * tw.reach)
+        if most > 1 then dx, dy, d = dx / most, dy / most, d / most end
+        -- The square aimed at: the throw is at its corner (Throw takes the square's coordinates).
+        local sx, sy = math.floor(me.x + dx / k + 0.5), math.floor(me.y + dy / k + 0.5)
+        local lx, ly = me.x + (sx - me.x) * k, me.y + (sy - me.y) * k
+        local cx, cy = math.floor(lx) + 0.5, math.floor(ly) + 0.5
+        if dist(me.x, me.y, cx, cy) >= safeAt and math.abs(sx - me.x) <= tw.reach + 1 and math.abs(sy - me.y) <= tw.reach + 1
+            and world:losClear(me.x, me.y, lx, ly, me.z) then
+            local takes = 0
+            for j = 1, doom.n do
+                if dist(px[j], py[j], cx, cy) <= kill then takes = takes + 1 end
+            end
+            local key = sx * 100000 + sy
+            if takes > 0 and not picks[key] then picks[key] = { sx = sx, sy = sy, cx = cx, cy = cy, lx = lx, ly = ly, takes = takes, far = dist(me.x, me.y, cx, cy) } end
+        end
+    end
+    local list = {}
+    for _, p in pairs(picks) do list[#list + 1] = p end
+    table.sort(list, function(a, b) if a.takes ~= b.takes then return a.takes > b.takes end return a.far > b.far end)
+    local function blastFor(c, R, doomed, p)
+        local clear = {}
+        for i = 1, c.n do clear[i] = world:losClear(p.cx, p.cy, c.zx[i], c.zy[i], me.z) end
+        local b = { at = release(R) + goesOff, x = p.cx, y = p.cy, reach = safeAt, clear = clear }
+        if range > 0 then
+            b.kill, b.damage = doomed and kill or range, Rules.blastDamage(tw.power, tw.extra, R)
+        else
+            -- (A square catches only by its chance: at the worst, none that is not sure to.)
+            b.kill = (doomed and (tw.chance or 0) < 100) and 0 or fire
+            b.burn = tw.burn
+        end
+        return b
+    end
+    for n = 1, math.min(2, #list) do
+        local p = list[n]
+        out[#out + 1] = {
+            throw = { x = p.sx, y = p.sy, z = me.z, land = { x = p.lx, y = p.ly }, at = at, item = tw.item, name = tw.name },
+            doomPlay = { fight = true, hold = hold, blast = blastFor(doom, Rules.doom, true, p) },
+            normalPlay = { fight = true, hold = hold, blast = blastFor(normal, Rules.normal, false, p) },
+        }
+    end
+    return out
 end
 
 -- How the survivor would fare with a weapon (`prof`: Sense.weaponProfile, made of the item and the survivor's skills,
@@ -588,8 +803,11 @@ end
 -- Of two weapons (each { play: Planner.weaponPlay, played with the time to get it into the hands, seconds: that time,
 -- source: where it is, Sense.SOURCES rank }), the better: the one fought with unbitten at the worst, then the one that
 -- does not break, removes more (kills, then what its blows did of kills: where the coarse world foretells a bite against
--- several, what is removed before it), is bitten later at the worst, has the threat removed sooner, spends less
--- endurance, is quicker to get and nearer to hand.
+-- several, what is removed before it), is bitten later at the worst, and of two that kill, has the threat removed
+-- sooner and spends less endurance; then the one quicker to get and nearer to hand.
+-- (Endurance is a cost only of what it buys, as Planner.better has it. Of two plays that kill nothing, the one that
+-- swings less spends less, and the one not in the hands swings less for the time it takes to get: compared so, the
+-- survivor took the pen it found over the axe in its hands, and the axe back over the pen, every think step: run p38.)
 function Planner.betterWeapon(a, b)
     local pa, pb = a.play, b.play
     if pa.safe ~= pb.safe then return pa.safe end
@@ -597,8 +815,10 @@ function Planner.betterWeapon(a, b)
     if pa.kills ~= pb.kills then return pa.kills > pb.kills end
     if math.abs(pa.dealt - pb.dealt) > 1e-9 then return pa.dealt > pb.dealt end
     if pa.at ~= pb.at then return pa.at > pb.at end
-    if pa.cleared ~= pb.cleared then return pa.cleared < pb.cleared end
-    if pa.spent ~= pb.spent then return pa.spent < pb.spent end
+    if pa.kills > 0 then
+        if pa.cleared ~= pb.cleared then return pa.cleared < pb.cleared end
+        if pa.spent ~= pb.spent then return pa.spent < pb.spent end
+    end
     if a.seconds ~= b.seconds then return a.seconds < b.seconds end
     return a.source < b.source
 end

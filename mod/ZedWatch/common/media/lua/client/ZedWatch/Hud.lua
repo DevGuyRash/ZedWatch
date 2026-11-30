@@ -20,6 +20,7 @@ local TACTIC_WORD = {
     evade = "evading", hide = "slipping out of sight", lurk = "hiding", standby = "standing guard",
     window = "escaping through a window", organize = "packing bags", shelter = "sheltering inside",
     fight = "fighting", rest = "resting", recover = "on the ground", arm = "equipping", treat = "bandaging", climb = "climbing",
+    throw = "throwing", car = "in the car",
 }
 
 -- Relative bearing of (x, y) from the player: ahead, right, behind, left.

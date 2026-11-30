@@ -14,9 +14,11 @@
 -- An option: { fight (it strikes what comes into reach), meet (it walks up to what it means to strike), kite (it
 --   backs off along `path` while two would be on it at once), path = { n, x, y, t (s until it is at each point),
 --   bars = { { t, holds } } }, gait, speed (its pace), then_ (the pace left once a sprint's endurance is spent, down to
---   sprintLeast), delay (s it stays before it sets off), act = { seconds, away, landing }, horizon, say (a function
---   told what happens, for tracing a play), leave (s after which a fight is broken off, once the strike under way is
---   over, and the path taken) }.
+--   sprintLeast), delay (s it stays before it sets off), act = { seconds, away, landing, holds }, horizon, say (a function told what happens, for tracing a play), leave (s
+--   after which a fight is broken off, once the strike under way is over, and the path taken), hold (s its hands are
+--   busy from the start: a throw), blast = { at (s), x, y, kill (tiles from where it goes off that it kills or burns
+--   within), reach (... that it hurts the survivor within), damage, clear (by zombie: false where its line from the
+--   blast is not), burn (the fire kill rate, for one it sets alight) } (what is thrown goes off) }.
 --   Without `fight` the survivor goes along the path and the play ends where the path does (after `act`, something done
 --   standing there: a climb, a window); a bar is a fence, a wall or a door put between it and what follows: once it is
 --   across (at path time t), those behind need `holds` seconds more (math.huge: they do not get across at all).
@@ -25,8 +27,9 @@
 --   spent (endurance), endurance, slack (s until anything could touch the survivor where the play left it), caught (s
 --   until, going on as it went, a faster zombie has caught it up), close (tiles: how near anything that could bite
 --   came), left
---   (zombies still coming), away (out of every zombie's reach), first = { kind = "strike"|"meet"|"back"|"wait",
---   target (the entry), x, y } (what the survivor did first: positioning, for the controller) }.
+--   (zombies still coming), away (out of every zombie's reach), blasted (its own blast hurt it), blastKills (of the kills,
+--   those its blast made: killed by it, or burnt to death by the fire it set within the play), first = { kind = "strike"|"meet"|"back"|"wait", target (the entry), x, y } (what
+--   the survivor did first: positioning, for the controller) }.
 
 local Rules = require "ZedWatch/Rules"
 local Model = require "ZedWatch/Model"
@@ -136,7 +139,7 @@ function Rollout.cast(v, R)
         if z.shutOut then
             -- (At the gate once it has walked there and those before it are through, and in when the gate gives. The
             -- survivor going out of the room opens the door on it where it is: `zg`, the wait it has of its own.)
-            local through = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.bodyGap / c.zv[i])
+            local through = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
             queued = through
             c.zx[i], c.zy[i], c.zd[i], c.zg[i] = gate.x, gate.y, true, wait
             wait = through
@@ -147,7 +150,7 @@ function Rollout.cast(v, R)
         -- already, or when the player wants the area cleared.
         -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
         -- shelter or into its hands), nor one the path finder found no way to.
-        local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.unreachable or z.shutOut
+        local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.across or z.unreachable or z.shutOut
         c.zm[i] = not apart and (not stays or after or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
         c.zh[i] = z.health or Rules.zombieHealth(R, v.toughness)
         c.zk[i], c.zt[i], c.zc[i] = z.hits or 0, z.takes or 1, z.crawling and true or false
@@ -188,7 +191,7 @@ function Rollout.play(c, opt)
     local inRoom = c.inside ~= nil
     local zv, zl, zt, zc, zm = c.zv, c.zl, c.zt, c.zc, c.zm
     local x, y, fx, fy, e = c.x, c.y, c.fx, c.fy, c.endurance
-    local t, free, strikeFrom = 0, c.busy, c.busy
+    local t, free, strikeFrom = 0, max(c.busy, opt.hold or 0), max(c.busy, opt.hold or 0)
     local guardFrom, guardTill, gx, gy = 0, -1, 1, 0
     local blowAt, blowOn, blowKind
     local path = opt.path
@@ -205,8 +208,10 @@ function Rollout.play(c, opt)
     local biteLead, crawlLead = R.biteNear + R.biteLand, R.biteNear + R.crawlerReact
     local shoveIn = R.shoveAfter / R.delayRate + c.shoveHitAt + R.timing
     local gaitCost = Model.enduranceCost[opt.gait or "walk"] or 0
-    local out = { bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0 }
+    local out = { bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0, blastKills = 0 }
     local close = huge
+    local burnAt = {}
+    local blast, blastDone = opt.blast, false
     if path then path.x0, path.y0 = c.x, c.y end
 
     local function setOff(ux, uy, t0)
@@ -451,6 +456,38 @@ function Rollout.play(c, opt)
             end
             if opt.say then opt.say(string.format("%.2f blow %s on z%d: health %.2f held %.2f dead=%s", blowAt, kind, i, zh[i], held[i], tostring(dead[i]))) end
             blowAt = nil
+        end
+
+        -- What was thrown goes off: those within its reach, its line to them clear, take its damage (at the worst its
+        -- least, and its reach less the scatter that may put it off its mark), or are set alight and burn to death in
+        -- their time; the survivor within the reach that may hurt it is hurt, as bad as a bite.
+        if blast and not blastDone and blast.at <= t1 then
+            blastDone = true
+            for i = 1, n do
+                -- (One whose bite lands before the blast does within this step bites first: the bite stands.)
+                if not dead[i] and not (bite[i] and bite[i] < blast.at) and dist(zx[i], zy[i], blast.x, blast.y) <= blast.kill
+                    and not (blast.clear and blast.clear[i] == false) then
+                    if blast.burn then
+                        burnAt[i] = blast.at + Rules.burnSeconds(max(zh[i], 0), blast.burn)
+                    elseif (blast.damage or 0) >= zh[i] then
+                        out.dealt = out.dealt + max(zh[i], 0) / c.zh[i]
+                        dead[i] = true
+                        out.kills, out.blastKills = out.kills + 1, out.blastKills + 1
+                    else
+                        out.dealt = out.dealt + (blast.damage or 0) / c.zh[i]
+                        zh[i] = zh[i] - (blast.damage or 0)
+                    end
+                end
+            end
+            if dist(x, y, blast.x, blast.y) <= blast.reach then
+                out.bites, out.at, out.blasted = 1, blast.at, true
+            end
+        end
+        for i = 1, n do
+            if burnAt[i] and not dead[i] and burnAt[i] <= t1 then
+                dead[i] = true
+                out.kills, out.blastKills = out.kills + 1, out.blastKills + 1
+            end
         end
 
         -- The zombies come.

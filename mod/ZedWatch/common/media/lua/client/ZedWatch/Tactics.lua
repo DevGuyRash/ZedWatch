@@ -94,6 +94,7 @@ function Tactics.choose(ctl, player, snap, s, t, now)
             vault = { walk = 0, run = Gait.vaultRisk(snap.me, "run") / 100, sprint = Gait.vaultRisk(snap.me, "sprint") / 100 } },
         view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
         current = ctl.plan, avoid = avoidList(ctl, t), extras = Tactics.offers(ctl, player, snap, s, t),
+        throwables = ctl.opts.throw ~= false and Tactics.throwables(ctl, player, snap) or nil,
         interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
         -- (Only gaits it will be let take: with a zombie on its feet at hand, a sprint is a jog: Gait.clear. A plan that
         -- counted on a sprint it could not have was safe on paper and caught on the way.)
@@ -106,14 +107,38 @@ function Tactics.choose(ctl, player, snap, s, t, now)
     -- (A way out at arm's length is close combat's to judge: Brain.leaves.)
     ctx.leaves = function(c, speed) return Brain.leaves(ctx.view, c.x, c.y, speed) end
     ctl.lastPlanT = t
+    -- In a car, every way out of it is weighed: getting out by its own seat's door, and by each free seat's it could
+    -- change to (Sense.vehicle's exits), each decided from where that leaves the survivor and as late as it then is, and
+    -- the best of those decisions taken (Planner.better), with the seat it gets out by.
+    local decide = function() return Planner.decide(ctx) end
+    local car = snap.me.vehicle
+    if car and #car.exits > 1 then
+        decide = function()
+            local best, bestOptions
+            for _, e in ipairs(car.exits) do
+                ctx.view = Fight.view(ctl, player, snap, s, t, e)
+                local choice, options = Planner.decide(ctx)
+                choice.carExit = e
+                if not best or Planner.better(choice.option, best.option) then best, bestOptions = choice, options end
+            end
+            return best, bestOptions
+        end
+    elseif car then
+        local decideOne = decide
+        decide = function()
+            local choice, options = decideOne()
+            choice.carExit = car.exits[1]
+            return choice, options
+        end
+    end
     if not sliced then
         local t0 = getTimestampMs()
-        local choice, options = Planner.decide(ctx)
+        local choice, options = decide()
         choice.why = string.format("%s, %d options, %d ms", choice.why, #options, getTimestampMs() - t0)
         logOffers(ctl, options)
         return choice
     end
-    ctl.planning = { co = coroutine.create(function() return Planner.decide(ctx) end), ms = 0, most = 0, slices = 0, t0 = 0, budget = 0 }
+    ctl.planning = { co = coroutine.create(decide), ms = 0, most = 0, slices = 0, t0 = 0, budget = 0 }
     return Tactics.planStep(ctl)
 end
 
@@ -232,13 +257,67 @@ local function windowSteps(player, window, budget, emergencyOk)
     return steps, time
 end
 
+-- First arrival of any zombie on floor `z` at (x, y), from the raw snapshot (other floors
+-- are not in the threat summary).
+local function arrivalOnFloor(snap, model, x, y, z)
+    local best = 1e9
+    for _, zed in ipairs(snap.allZeds or snap.zeds) do
+        if zed.z == z and not zed.down then
+            local tz = Threat.NOTICE + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
+            if tz < best then best = tz end
+        end
+    end
+    return best
+end
+
+-- The middle of the square on the far side of window `w` from (x, y): a window lies on the north or west edge of its own
+-- square. Worked out, not looked up: above the ground the square of open air beyond a window may not exist at all, and
+-- so a window the building's entries pair with no outside square (Sense.entries) is found from the object itself.
+local function otherSide(w, x, y)
+    local sq = w:getSquare()
+    local wx, wy = sq:getX(), sq:getY()
+    local bx, by = wx, wy - 1
+    if not w:getNorth() then bx, by = wx - 1, wy end
+    if math.floor(x) == wx and math.floor(y) == wy then return bx + 0.5, by + 0.5 end
+    return wx + 0.5, wy + 0.5
+end
+
+-- The floor (z) one falls to from (x, y) on floor `z`: the first solid one below, as the engine finds it.
+local function groundBelow(x, y, z)
+    local cell = getCell()
+    local bottom = z - 1
+    while bottom > 0 do
+        local below = cell:getGridSquare(math.floor(x), math.floor(y), bottom)
+        if not below or below:TreatAsSolidFloor() then break end
+        bottom = bottom - 1
+    end
+    return math.max(0, bottom)
+end
+
 -- The windows here as options for the planner: gone to, worked at standing still for as long as their steps take, and
--- on the far side then whatever could be there by then.
+-- on the far side then whatever could be there by then. From an upper floor a window whose far side has no floor is a
+-- drop to the floor below (FallingConstants): what the landing does is counted (Rules.fall, for this survivor as it is
+-- now: Sense.faller), one that could kill it at the worst is no way at all, and on landing what could be at the foot by
+-- then is what counts, with those on this floor after it through the window in their own time.
 local function windowOffers(ctl, player, snap, s, t, out)
     local me = snap.me
     local mySpeed = ctl.model:playerSpeed("run")
+    -- (The building's entries, and on an upper floor its windows over open air too.)
+    local list, seen = {}, {}
     for _, e in ipairs(Tactics.entries(ctl, player, t)) do
-        if e.kind == "window" and (ctl.badWindows[e.obj] or -1) < t then
+        if e.kind == "window" then list[#list + 1] = e; seen[e.obj] = true end
+    end
+    if me.z > 0 and me.indoors then
+        for _, e in ipairs(Tactics.upperWindows(player, me, 6)) do
+            if not seen[e.obj] then
+                local ox, oy = otherSide(e.obj, e.x, e.y)
+                list[#list + 1] = { kind = "window", obj = e.obj, x = e.x, y = e.y, outX = ox, outY = oy }
+                seen[e.obj] = true
+            end
+        end
+    end
+    for _, e in ipairs(list) do
+        if (ctl.badWindows[e.obj] or -1) < t then
             local nearX, nearY, farX, farY = e.outX, e.outY, e.x, e.y
             if me.indoors then nearX, nearY, farX, farY = e.x, e.y, e.outX, e.outY end
             -- (Shut in a room, a window beyond its doors is got to only through what is behind them.)
@@ -247,9 +326,27 @@ local function windowOffers(ctl, player, snap, s, t, out)
             local steps, time
             if nearX then steps, time = windowSteps(player, e.obj, arrival(s, nearX, nearY) - walk, ctl.opts.glassEmergency) end
             if steps then
-                out[#out + 1] = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
+                local x = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
                     window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
                     act = { seconds = time, landing = arrival(s, farX, farY) } }
+                local far = me.z > 0 and Sense.squareAt(farX, farY, me.z)
+                if me.z > 0 and not (far and far:TreatAsSolidFloor()) then
+                    local bottom = groundBelow(farX, farY, me.z)
+                    local floors = me.z - bottom
+                    local faller = Sense.faller(player, Sense.squareAt(farX, farY, bottom))
+                    local worst, kills, knees = Rules.fall(floors, faller, Rules.doom)
+                    local health = player:getBodyDamage():getOverallBodyHealth()
+                    x.name = string.format("%s, down %d floor(s)", x.name, floors)
+                    x.deadly = kills or worst >= health
+                    x.hurt = (Rules.fall(floors, faller, Rules.normal))
+                    -- (Down on its knees after more than a light landing, as long as a fall keeps it down.)
+                    if knees then x.act.seconds = x.act.seconds + Rules.doom.fallTime end
+                    -- Out of this floor's reach, until one of them is through the window after it.
+                    local follow = arrival(s, nearX, nearY) + math.max(0, Rules.climbing({ kind = "window" }, 0, Rules.doom).over)
+                    local ground = arrivalOnFloor(snap, ctl.model, farX, farY, bottom)
+                    x.act.away, x.act.holds, x.act.landing = true, follow, math.min(ground, follow)
+                end
+                out[#out + 1] = x
             end
         end
     end
@@ -341,19 +438,6 @@ function Tactics.climbs(ctl, player, t)
     return ctl.climbOptions or {}
 end
 
--- First arrival of any zombie on floor `z` at (x, y), from the raw snapshot (other floors
--- are not in the threat summary).
-local function arrivalOnFloor(snap, model, x, y, z)
-    local best = 1e9
-    for _, zed in ipairs(snap.allZeds or snap.zeds) do
-        if zed.z == z and not zed.down then
-            local tz = Threat.NOTICE + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
-            if tz < best then best = tz end
-        end
-    end
-    return best
-end
-
 -- The ropes and ladders here as options for the planner (zombies climb neither): gone to; going up, out of reach once
 -- the first moments at the foot are over; going down, away from this floor once past the sill; and at the far end
 -- then whatever could be there by then. Each with its chance to end in a fall (a ladder has none).
@@ -377,9 +461,11 @@ local function climbOffers(ctl, player, snap, s, t, out)
             local exposed = up and Climb.exposedSeconds(climber) or (opt.exposed or 0)
             -- Zombies waiting at the far end, on the floor the climb ends on (up or down).
             local landing = arrivalOnFloor(snap, ctl.model, opt.bottomX or opt.x, opt.bottomY or opt.y, opt.toZ)
+            local fall = opt.kind == "ladder" and 0 or Climb.fallRisk(climber, opt.floors or 1, up)
+            -- (A fall off a rope is a landing from as high as it goes: what that usually costs, by its chance.)
+            local hurt = fall > 0 and fall * Rules.fall(opt.floors or 1, Sense.faller(player, nil), Rules.normal) or 0
             out[#out + 1] = { name = string.format("%s %s, %d floor(s)", opt.kind, up and "up" or "down", opt.floors or 1), kind = "climb",
-                x = opt.x, y = opt.y, z = opt.z, climb = opt, key = key,
-                fall = opt.kind == "ladder" and 0 or Climb.fallRisk(climber, opt.floors or 1, up),
+                x = opt.x, y = opt.y, z = opt.z, climb = opt, key = key, fall = fall, hurt = hurt,
                 act = { seconds = exposed, away = true, landing = landing < 1e9 and landing - (seconds - exposed) or nil } }
         end
     end
@@ -493,12 +579,14 @@ function Tactics.upperWindows(player, me, radius)
                     local w = objects:get(i)
                     if instanceof(w, "IsoWindow") and not seen[w] then
                         seen[w] = true
-                        -- The window lies on the north or west edge of its square.
-                        local other = w:getNorth() and cell:getGridSquare(sq:getX(), sq:getY() - 1, me.z)
-                            or cell:getGridSquare(sq:getX() - 1, sq:getY(), me.z)
-                        local inside = sq
-                        if not (sq:getBuilding() and sq:getBuilding() == me.building) then inside = other end
-                        if inside and inside:getBuilding() == me.building and inside:isFree(false) then
+                        -- Where the game itself would stand the survivor to use it (as its context menu does): a bed
+                        -- or shelves under a window are stood on, not in the way.
+                        local inside = AdjacentFreeTileFinder.FindWindowOrDoor(sq, w, player)
+                        -- (From either side of its own edge only: the finder may give a square diagonal to it, from which
+                        -- no way lies straight through it.)
+                        local across = inside and (inside == sq or (w:getNorth() and inside:getX() == sq:getX() and inside:getY() == sq:getY() - 1)
+                            or (not w:getNorth() and inside:getY() == sq:getY() and inside:getX() == sq:getX() - 1))
+                        if across and inside:getZ() == me.z and inside:getBuilding() == me.building then
                             out[#out + 1] = { kind = "window", obj = w, x = inside:getX() + 0.5, y = inside:getY() + 0.5, z = me.z }
                         end
                     end
@@ -509,42 +597,69 @@ function Tactics.upperWindows(player, me, radius)
     return out
 end
 
--- On an upper floor with pursuers inside: tie our own sheet rope (or rope) to a window and
--- climb down, the vanilla way (ISAddSheetRope). Needs enough rope, and nails and a hammer
--- unless the window has somewhere to tie it.
-function Tactics.tieRope(ctl, player, snap, s, t)
+-- Tying a rope of its own to a window and going down it, the game's own way (ISAddSheetRope, then out through the
+-- window and down the rope): from an upper floor, at a window of its building (in the room it is shut in, if it is)
+-- that a rope can go on (open, broken, or one it can open; somewhere to tie it, or a hammer and nails), with rope
+-- enough. An option for the planner, played as a climb is: gone to, then the window opened if it is shut, the rope and
+-- the nails moved into the main inventory, the rope tied and the climb out (the game's own actions, timed:
+-- Motor.seconds), then down out of this floor's reach; at the foot whatever could be there by then. The rope's chance
+-- to drop the survivor (Climb.fallRisk) counts against it, with what that landing costs (Rules.fall).
+local function tieOffers(ctl, player, snap, s, t, out)
     local me = snap.me
-    if me.z < 1 or s.nearest < 3 or t < (ctl.tieRetryT or 0) then return false end
-    ctl.tieRetryT = t + 10
+    if me.z < 1 then return end
     local inv = player:getInventory()
-    -- Rope anywhere we carry it, bags included (moved to hand when tying, as vanilla does).
-    local ropes = math.max(inv:getCountTypeRecurse("Base.SheetRope"), inv:getCountTypeRecurse("Base.Rope"))
-    if ropes < 1 then return false end
-    local canNail = inv:containsTypeRecurse("Nails") and inv:getFirstTagEvalRecurse(ItemTag.HAMMER, function(i) return not i:isBroken() end) ~= nil
-    local runSpeed = ctl.model:playerSpeed("run")
-    local best, bestMargin
+    local sheets, ropes = inv:getCountTypeRecurse("Base.SheetRope"), inv:getCountTypeRecurse("Base.Rope")
+    if math.max(sheets, ropes) < 1 then return end
+    local hammer = inv:getFirstTagEvalRecurse(ItemTag.HAMMER, function(i) return not i:isBroken() end)
+    local nails = inv:getFirstTypeRecurse("Nails")
+    local climber = Sense.climber(player)
+    local cell = getCell()
+    local function moving(item)
+        if not item or item:getContainer() == inv then return 0 end
+        return Motor.seconds(ISInventoryTransferAction:new(player, item, item:getContainer(), inv)) + Tactics.STEP_GAP
+    end
     for _, e in ipairs(Tactics.upperWindows(player, me, 6)) do
         local w = e.obj
-        -- A rope goes only on an open or broken window; a closed, unlocked one is opened first.
-        local usable = instanceof(w, "IsoWindow") and not w:isBarricaded() and not w:haveSheetRope()
+        local key = string.format("tie %d,%d,%d", math.floor(e.x), math.floor(e.y), me.z)
+        local usable = not w:isBarricaded() and not w:haveSheetRope()
             and (w:IsOpen() or w:isSmashed() or (ctl.opts.windows and not w:isLocked() and not w:isPermaLocked()))
         local need = usable and IsoWindow.countAddSheetRope(w:getSquare(), w:getNorth()) or 0
-        if usable and need > 0 and need <= ropes
-            and (canNail or w:getSprite():getProperties():has("TieSheetRope")) then
-            local walk = Planner.dist(me.x, me.y, e.x, e.y) / runSpeed
-            -- Tying takes about a second, the climb down a few more.
-            local margin = arrival(s, e.x, e.y) - walk - 1.5
-            if margin > 2 and walk < 5 and (not bestMargin or margin > bestMargin) then best, bestMargin = e, margin end
+        local tied = w:getSprite():getProperties():has("TieSheetRope")
+        if usable and need > 0 and need <= math.max(sheets, ropes) and (tied or (hammer and nails))
+            and (ctl.badClimbs[key] or -1) < t and not (me.shut and not me.shut.inside(e.x, e.y)) then
+            local useSheets = sheets >= need
+            local seconds = 0
+            local some = inv:getSomeTypeRecurse(useSheets and "SheetRope" or "Rope", need)
+            for i = 0, some:size() - 1 do seconds = seconds + moving(some:get(i)) end
+            if not tied then seconds = seconds + moving(hammer) + moving(nails) end
+            if not w:IsOpen() and not w:isSmashed() then
+                seconds = seconds + Motor.seconds(ISOpenCloseWindow:new(player, w)) + Rules.facts.windows.open + Tactics.STEP_GAP
+            end
+            seconds = seconds + Motor.seconds(ISAddSheetRope:new(player, w, useSheets)) + Tactics.STEP_GAP
+            -- Outside the window, and the floor below it the rope goes down to.
+            do
+                local ox, oy = otherSide(w, e.x, e.y)
+                local bottom = groundBelow(ox, oy, me.z)
+                local floors = math.max(1, me.z - bottom)
+                local exposed = Rules.facts.windows.climb + Tactics.STEP_GAP
+                local down = Climb.seconds(climber, floors, false)
+                local landing = arrivalOnFloor(snap, ctl.model, ox, oy, bottom)
+                local fall = Climb.fallRisk(climber, floors, false)
+                out[#out + 1] = { name = string.format("tie a rope, down %d floor(s)", floors), kind = "tie", x = e.x, y = e.y, z = me.z,
+                    tie = e, key = key, fall = fall, hurt = fall * Rules.fall(floors, Sense.faller(player, cell:getGridSquare(math.floor(ox), math.floor(oy), bottom)), Rules.normal),
+                    act = { seconds = seconds + exposed, away = true, landing = landing < 1e9 and landing - down or nil } }
+            end
         end
     end
-    if not best then return false end
-    ctl.tie = { entry = best, started = t }
+end
+
+local function takeTie(ctl, player, snap, x, t)
+    ctl.tie = { entry = x.tie, started = t, key = x.key }
     ctl.tactic = "climb"
     ctl.gait = "run"
-    Motor.goTo(ctl.motor, player, best.x, best.y, me.z, t, 0.6)
+    Motor.goTo(ctl.motor, player, x.x, x.y, snap.me.z, t, 0.6)
     ctl.moving = true
-    log(string.format("tying an escape rope (margin %.1fs)", math.min(bestMargin, 999)))
-    return true
+    log(x.name)
 end
 
 function Tactics.tieStep(ctl, player, snap, s, t)
@@ -554,6 +669,7 @@ function Tactics.tieStep(ctl, player, snap, s, t)
     if t - tie.started > 12 or s.nearest < 1.2 then
         ctl.tie = nil
         Motor.cancelAction(ctl.motor, player)
+        if tie.key then ctl.badClimbs[tie.key] = t + 20 end
         log("rope tying abandoned")
         return false
     end
@@ -598,6 +714,86 @@ function Tactics.tieStep(ctl, player, snap, s, t)
         ctl.moving = true
     end
     return true
+end
+
+-- Throwing ---------------------------------------------------------------------------------
+
+-- What the survivor carries to throw (Sense.throwables), with what getting each into the hands takes (Motor.fetchSeconds:
+-- none for one in them), getting the weapon back after (the same of the one in the hands now, from the inventory it
+-- goes to: as long as getting the thrown one took from there), and how fast a zombie burns (read live).
+function Tactics.throwables(ctl, player, snap)
+    local list = Sense.throwables(player)
+    local held = player:getPrimaryHandItem()
+    for _, tw in ipairs(list) do
+        tw.fetch = tw.item == held and 0 or Motor.fetchSeconds(player, tw.item)
+        tw.back = (held and held ~= tw.item and Sense.usable(held)) and Motor.fetchSeconds(player, tw.item) or 0
+        tw.burn = snap.fireKillRate
+    end
+    return list
+end
+
+-- A throw (the planner's): the throwable into the hands, the game's own way (Motor.equip), then thrown as the attack
+-- button throws it, at the square the plan aims at (ZedWatch_Main sets it as it leaves the hand: OnWeaponSwingHitPoint),
+-- and the weapon back in the hands after.
+local function takeThrow(ctl, player, snap, plan, t)
+    local th = plan.throw
+    local held = player:getPrimaryHandItem()
+    ctl.throw = { plan = th, started = t, stage = "equip", held = held ~= th.item and held or nil }
+    stopMoving(ctl, player)
+    if held ~= th.item and not Motor.equip(ctl.motor, player, th.item, false) then
+        ctl.throw = nil
+        log("throw abandoned: it could not be got into the hands")
+        return
+    end
+    -- (A throw under way only once it is being got into the hands: one abandoned before is no throw.)
+    ctl.tactic = "throw"
+    log(string.format("throwing %s at %d,%d (%s)", tostring(th.name), th.x, th.y, plan.why or ""))
+end
+
+Tactics.THROW_PATIENCE = 2   -- s beyond the throw's own time and the fetch that a throw is waited for
+
+function Tactics.throwStep(ctl, player, snap, s, t)
+    local th = ctl.throw
+    if not th then return false end
+    local item = th.plan.item
+    if th.stage == "equip" then
+        if Motor.actionBusy(ctl.motor, player) then
+            if t - th.started > Motor.fetchSeconds(player, item) + Tactics.THROW_PATIENCE then
+                Motor.cancelAction(ctl.motor, player)
+                ctl.throw = nil
+                log("throw abandoned: getting it took too long")
+                return false
+            end
+            return true
+        end
+        if player:getPrimaryHandItem() ~= item then
+            ctl.throw = nil
+            log("throw abandoned: it is not in the hands")
+            return false
+        end
+        ctl.throwAt = { x = th.plan.x, y = th.plan.y, z = th.plan.z, item = item }
+        player:faceLocation(th.plan.x + 0.5, th.plan.y + 0.5)
+        -- (Its own swing, not the player's: ZedWatch_Main's OnWeaponSwing tells them apart by this.)
+        ctl.fight.lastStrikeT = Sense.now()
+        player:setDoShove(false)
+        player:DoAttack(0)
+        th.stage, th.thrown = "throwing", t
+        return true
+    end
+    -- Thrown once it has left the hands; then the weapon back.
+    if player:getPrimaryHandItem() == item and t - th.thrown < Rules.engine.throwTime + Tactics.THROW_PATIENCE then return true end
+    ctl.throwAt = nil
+    ctl.throw = nil
+    if player:getPrimaryHandItem() == item then
+        log("throw abandoned: it was never thrown")
+        return false
+    end
+    log("thrown")
+    if th.held and th.held:getContainer() == player:getInventory() and Sense.usable(th.held) then
+        Motor.equip(ctl.motor, player, th.held, false)
+        ctl.tactic = "arm"
+    end
+    return false
 end
 
 -- Shelter ----------------------------------------------------------------------------------
@@ -690,7 +886,18 @@ end
 -- What the game offers here, as options for the planner (Planner.decide's extras).
 function Tactics.offers(ctl, player, snap, s, t)
     local out = {}
-    if ctl.opts.climb then climbOffers(ctl, player, snap, s, t, out) end
+    -- In a car, staying in it is what it offers (Threat's carFor: Rules.carHolds); every other option is played from
+    -- where getting out leaves the survivor, once it is out (Fight.view).
+    local car = snap.me.vehicle
+    if car then
+        out[1] = { name = "stay in the car", kind = "shelter", x = car.exitX or snap.me.x, y = car.exitY or snap.me.y,
+            z = snap.me.z, act = { seconds = 0, away = true, stays = true, holds = s.carFor or math.huge } }
+        return out
+    end
+    if ctl.opts.climb then
+        climbOffers(ctl, player, snap, s, t, out)
+        tieOffers(ctl, player, snap, s, t, out)
+    end
     if ctl.opts.windows then windowOffers(ctl, player, snap, s, t, out) end
     if ctl.opts.closeDoors then shelterOffers(ctl, player, snap, s, t, out) end
     return out
@@ -1001,7 +1208,60 @@ local function exposedTo(s, snap)
     return false
 end
 
+-- In a car: stay in it, or get out (the planner's choice: Tactics.choose, with staying the one thing it offers and every
+-- other option played from where getting out leaves the survivor). Nothing else is done from a seat: a move would drive
+-- the car, and no blow is struck from one. Getting out is the game's own (ISVehicleMenu.onExit: another seat first where
+-- this one's way out is blocked, the door unlocked and opened, out, the door shut behind), and once out what comes after
+-- is planned afresh.
+function Tactics.carStep(ctl, player, snap, s, t)
+    stopMoving(ctl, player)
+    ctl.tactic = "car"
+    -- (Getting out under way: the game's actions are carried out; were they called off, it is planned anew.)
+    if ctl.leavingCar then
+        if ISTimedActionQueue.isPlayerDoingAction(player)
+            or t - ctl.leavingCar < Rules.engine.carSwitch + Rules.engine.carExit + Tactics.STEP_GAP then
+            return
+        end
+        ctl.leavingCar = nil
+    end
+    -- (With nothing after it, it stays where it is: there is nothing to get out for.)
+    if s.level < Threat.THREAT then
+        ctl.plan, ctl.planning = nil, nil
+        return
+    end
+    if not ctl.plan or ctl.planning or needsReplan(ctl, t) then
+        local choice = Tactics.choose(ctl, player, snap, s, t)
+        if choice then ctl.plan = choice end
+    end
+    local plan = ctl.plan
+    if plan and plan.kind ~= "hold" and not (plan.kind == "extra" and plan.extra.kind == "shelter") then
+        local exit = plan.carExit
+        if not exit then return end
+        ctl.leavingCar = t
+        log("getting out of the car" .. (exit.switch and " by seat " .. exit.seat or "") .. ":", plan.why)
+        if exit.switch then
+            -- (As the game itself does where a seat's way out is blocked: change seats, shut that seat's door if it is
+            -- open, and out by it.)
+            local car = player:getVehicle()
+            ISTimedActionQueue.add(ISSwitchVehicleSeat:new(player, exit.seat))
+            local door = car:getPassengerDoor(exit.seat)
+            if door and door:getDoor() and door:getDoor():isOpen() then
+                ISTimedActionQueue.add(ISCloseVehicleDoor:new(player, car, door))
+            end
+            ISVehicleMenu.onExitAux(player, exit.seat)
+        else
+            ISVehicleMenu.onExit(player)
+        end
+    end
+end
+
 function Tactics.decide(ctl, player, snap, s, t)
+    -- In a car (Sense.vehicle): its own step, until the survivor is out of it.
+    if snap.me.vehicle then
+        Tactics.carStep(ctl, player, snap, s, t)
+        return
+    end
+    ctl.leavingCar = nil
     -- On the floor (a failed vault, a knock-down): nothing works until we are up again.
     if snap.me.down then
         if ctl.tactic ~= "recover" then
@@ -1032,6 +1292,13 @@ function Tactics.decide(ctl, player, snap, s, t)
         elseif ctl.climb then
             Tactics.climbStep(ctl, player, snap, s, t)
             return
+        elseif ctl.tie then
+            -- (Its own steps watch their actions, and give up on one that takes too long: so does a throw's.)
+            Tactics.tieStep(ctl, player, snap, s, t)
+            return
+        elseif ctl.throw then
+            Tactics.throwStep(ctl, player, snap, s, t)
+            return
         else
             return
         end
@@ -1039,6 +1306,7 @@ function Tactics.decide(ctl, player, snap, s, t)
     if ctl.window and Tactics.windowStep(ctl, player, snap, s, t) then return end
     if ctl.climb and Tactics.climbStep(ctl, player, snap, s, t) then return end
     if ctl.tie and Tactics.tieStep(ctl, player, snap, s, t) then return end
+    if ctl.throw and Tactics.throwStep(ctl, player, snap, s, t) then return end
     -- A strike under way keeps the survivor where it is, looking where it strikes: it cannot move until the strike is
     -- over, and going on with an escape would only turn it away before the blow lands.
     if ctl.fight.swingStart then return end
@@ -1078,10 +1346,14 @@ function Tactics.decide(ctl, player, snap, s, t)
             if x.kind == "shelter" then Tactics.shelter(ctl, player, snap, s, t); return end
             ctl.plan = nil
             if x.kind == "climb" then takeClimb(ctl, player, snap, x, t); return end
+            if x.kind == "tie" then takeTie(ctl, player, snap, x, t); return end
             if x.kind == "window" then takeWindow(ctl, player, snap, x, t); return end
         end
-        -- With nothing safe, on an upper floor: our own rope out of a window.
-        if not plan.safe and ctl.opts.climb and Tactics.tieRope(ctl, player, snap, s, t) then return end
+        if plan.kind == "throw" then
+            ctl.plan = nil
+            takeThrow(ctl, player, snap, plan, t)
+            return
+        end
         -- The way out: the plan's own, or the best there is while a fight is on (close combat weighs its moves against it).
         local route = plan.kind == "go" and plan or plan.route
         ctl.routeGoal, ctl.routeGoalT, ctl.routeGait = route, t, route and route.gait or nil

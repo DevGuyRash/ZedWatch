@@ -54,6 +54,19 @@ Events.OnWeaponSwing.Add(function(character)
     end
 end)
 
+-- A throw of ZedWatch's own goes where it aims (Tactics.throwStep): the game takes the square aimed at from the mouse as
+-- a throw begins, and throws at whatever square is set when the thing leaves the hand, right after this event
+-- (CombatManager.attackCollisionCheck, IsoGameCharacter.Throw).
+Events.OnWeaponSwingHitPoint.Add(function(character, weapon)
+    if not (instanceof(character, "IsoPlayer") and character:isLocalPlayer()) then return end
+    local ctl = ZedWatch.controllers[character:getPlayerNum()]
+    local at = ctl and ctl.throwAt
+    if at and weapon == at.item then
+        local sq = getCell():getGridSquare(at.x, at.y, at.z)
+        if sq then character:setAttackTargetSquare(sq) end
+    end
+end)
+
 Events.OnHitZombie.Add(function(zombie, wielder)
     if not (wielder and instanceof(wielder, "IsoPlayer") and wielder:isLocalPlayer()) then return end
     local ctl = ZedWatch.controllers[wielder:getPlayerNum()]

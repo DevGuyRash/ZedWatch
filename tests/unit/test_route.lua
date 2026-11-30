@@ -139,3 +139,27 @@ T.case("zombies go round a tall fence they cannot climb: the ground as they walk
     T.near(Route.walkFrom(g, 0.5, 0.5), 7, 1e-9, "round the fence")
     T.near(Route.walkFrom(g, 1.5, 3.5), 3, 1e-9, "one on the far side walks straight")
 end)
+
+T.case("the way over a low fence is known as one: Route.hops", function()
+    local w = { }
+    function w:walkable() return true end
+    function w:step(x0, y0, x1, y1)
+        if (x0 < 3) ~= (x1 < 3) then return 1.48, "hop" end
+        return 0
+    end
+    local g = Route.flood({ x = 0.5, y = 0.5, z = 0 }, w, 2)
+    T.truthy(Route.hops(g, { x = 6.5, y = 0.5 }), "east of the fence: over it")
+    T.truthy(not Route.hops(g, { x = -4.5, y = 0.5 }), "west of it: not")
+end)
+
+T.case("the way to one beyond the flood goes over a low fence where the straight line to it does", function()
+    local w = { }
+    function w:walkable() return true end
+    function w:step(x0, y0, x1, y1)
+        if (x0 < 3) ~= (x1 < 3) then return 1.48, "hop" end
+        return 0
+    end
+    local g = Route.flood({ x = 0.5, y = 0.5, z = 0 }, w, 2)
+    T.truthy(Route.hops(g, { x = 30.5, y = 0.5 }), "thirty tiles east, beyond the flood: over the fence")
+    T.truthy(not Route.hops(g, { x = -30.5, y = 0.5 }), "thirty tiles west: not")
+end)

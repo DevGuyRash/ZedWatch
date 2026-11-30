@@ -71,6 +71,8 @@ local closeDoors = tick("closeDoors", "Close and lock doors behind me", true,
     "Close doors between you and pursuers, and lock them from inside when hiding in a building.")
 local climb = tick("climb", "Use sheet ropes and ladders", true,
     "Climb a sheet rope or ladder out of reach (zombies cannot follow), or down one to get away, when the climb is fast enough and the fall risk low. Upstairs with enough sheet rope or rope, it ties its own escape rope to a window; windows with nothing to tie to also need a hammer and nails.")
+local throw = tick("throw", "Throw explosives I carry", true,
+    "Throw a pipe bomb, or another explosive you carry that goes off by itself, where the zombies after you will be when it goes off. It throws only when that removes more of them than fighting or getting away would, never where the blast could reach you, and only as Fight back allows. Fire burns a zombie too slowly to stop it, so a molotov is almost never worth a throw; smoke bombs and noise makers are never thrown.")
 local windows = tick("windows", "Use windows as exits", true,
     "Open, or if necessary break, a window to escape. Broken glass is cleared first when there is time.")
 local glassEmergency = tick("glassEmergency", "Climb through broken glass in emergencies", true,
@@ -120,6 +122,7 @@ function Options.values()
         closeDoors = closeDoors:getValue() == true,
         windows = windows:getValue() == true,
         climb = climb:getValue() == true,
+        throw = throw:getValue() == true,
         glassEmergency = glassEmergency:getValue() == true,
         organize = organize:getValue() == true,
         afkSeconds = num(afk, 60),

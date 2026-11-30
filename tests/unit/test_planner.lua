@@ -279,3 +279,128 @@ T.case("with nothing after the survivor, a weapon got now beats bare hands again
     T.truthy(slow.play.safe and slow.play.kills == 1, "the axe kills it unbitten")
     T.truthy(Planner.betterWeapon(slow, bare), "the axe, four seconds away in a bag in a bag")
 end)
+
+T.case("where every fight is hopeless the weapon in the hands is kept: endurance counts only of kills", function()
+    -- Two weapons, each bitten at 2 s at the worst and killing nothing: the one found on the floor, 1.5 s away, swings
+    -- less in the play for that time and so spends less. That is no reason to take it (run p38: the axe for a pen and
+    -- back, every think step).
+    local hopeless = function(spent) return { safe = false, breaks = false, kills = 0, dealt = 0, at = 2, cleared = math.huge, spent = spent } end
+    local held = { play = hopeless(0.05), seconds = 0, source = 1 }
+    local found = { play = hopeless(0.01), seconds = 1.5, source = 6 }
+    T.truthy(not Planner.betterWeapon(found, held), "the one found is no better")
+    T.truthy(Planner.betterWeapon(held, found), "the one in the hands is")
+end)
+
+-- Twelve shamblers in a bunch 11 to 14 tiles off, more than a fight removes before they are on the survivor.
+local function bunch()
+    local zeds = {}
+    for i = 1, 12 do zeds[i] = pursuer(i, 11.5 + (i % 4), 0.5 + (i % 3) - 1, Model.SHAMBLER) end
+    return zeds
+end
+-- A pipe bomb as Sense describes one from its item: power 90, range 7, aimed up to 10 tiles along an axis, going off as it
+-- lands; a second to get it into the hands and one to get the axe back.
+local bomb = { item = "bomb", name = "Pipe Bomb", power = 90, extra = 0, range = 7, fire = 0, chance = 0, reach = 10, timer = 0, fetch = 1, back = 1 }
+
+T.case("a horde is thrown a pipe bomb at, where it will be as it goes off, never within its reach", function()
+    local c = decide(T.world(), bunch(), { throwables = { bomb } })
+    T.eq(c.kind, "throw", "kind (" .. tostring(c.why) .. ")")
+    T.truthy(c.safe, "safe at the worst")
+    -- Its square's middle no nearer the survivor than the blast's 7 tiles, the scatter's 2.7 x 0.2 on each axis and half
+    -- a square's diagonal.
+    local cx, cy = math.floor(c.throw.land.x) + 0.5, math.floor(c.throw.land.y) + 0.5
+    T.truthy(Planner.dist(me.x, me.y, cx, cy) >= 7 + 0.54 * math.sqrt(2) + math.sqrt(0.5) - 0.01, "out of its reach")
+    T.truthy(c.normal.kills >= 6, "it takes many of them as a rule: " .. c.normal.kills)
+    -- Without it, it does not stand and fight them all.
+    local without = decide(T.world(), bunch())
+    T.truthy(without.kind ~= "throw", "nothing to throw")
+end)
+
+T.case("a molotov is not thrown: its fire kills none before they are on the survivor", function()
+    local molotov = { item = "molotov", name = "Molotov", power = 0, extra = 0, range = 0, fire = 4, chance = 30, reach = 8, timer = 0, fetch = 1, back = 1, burn = 0.0038 }
+    local c, options = decide(T.world(), bunch(), { throwables = { molotov }, explain = true })
+    T.truthy(c.kind ~= "throw", "kind " .. c.kind)
+    -- (Not even an option: what it removes itself within the play is nothing, so it would spend it on a stand.)
+    for _, o in ipairs(options or {}) do T.truthy(o.kind ~= "throw", "offered: " .. tostring(o.name)) end
+end)
+
+T.case("three an axe kills keep the pipe bomb in the bag", function()
+    local three = { pursuer(1, 6.5, 0.5, Model.SHAMBLER), pursuer(2, 7.5, 1.5, Model.SHAMBLER), pursuer(3, 8.5, -0.5, Model.SHAMBLER) }
+    local c = decide(T.world(), three, { throwables = { bomb } })
+    T.eq(c.kind, "fight", "kind (" .. tostring(c.why) .. ")")
+end)
+
+T.case("with fighting off nothing is thrown either: a throw is a fight", function()
+    local c = decide(T.world(), bunch(), { throwables = { bomb } }, leaving)
+    T.truthy(c.kind ~= "throw", "kind " .. c.kind)
+end)
+
+-- In a car: staying is what it offers (Tactics.offers), every other option played from its seat's outside place with the
+-- survivor busy getting out first (Fight.view: Rules.engine.carExit).
+local Rules = require "ZedWatch/Rules"
+local function car(holds) return { name = "stay in the car", kind = "shelter", x = me.x, y = me.y, z = 0,
+    act = { seconds = 0, away = true, stays = true, holds = holds } } end
+local out = { busy = Rules.engine.carExit, strikeIn = Rules.engine.carExit, shoveIn = Rules.engine.carExit }
+
+T.case("in a car, pursuers at its door keep the survivor in while the seat holds: out, it would be bitten", function()
+    -- Three fast shamblers at the door, under a tile from where getting out leaves the survivor: on it as it gets out.
+    -- (One alone, an axe in the hands, is got out to and killed: the game's exit is 0.6 s.)
+    local c = decide(T.world(), { pursuer(1, 1.3, 0.5, Model.FAST), pursuer(2, 0.5, 1.4, Model.FAST), pursuer(3, -0.3, 0.5, Model.FAST) },
+        { extras = { car(20) } }, out)
+    T.eq(c.kind, "extra", "kind " .. c.kind .. " (" .. tostring(c.why) .. ")")
+    T.eq(c.extra.name, "stay in the car", "stays")
+end)
+
+T.case("in a car whose door is open, it gets out while getting out is safe", function()
+    -- Nothing holds at the seat (its door open); two shamblers twelve tiles off: out, and away from them.
+    local c = decide(T.world(), { pursuer(1, 12.5, 0.5, Model.SHAMBLER), pursuer(2, 13.5, 1.5, Model.SHAMBLER) }, { extras = { car(0) } }, out)
+    T.truthy(c.safe, "safe at the worst (" .. tostring(c.why) .. ")")
+    T.truthy(not (c.kind == "extra" and c.extra.name == "stay in the car"), "gets out: " .. c.kind)
+end)
+
+T.case("in a car whose seat holds for good, bare-handed among fast ones it stays; with what kills them it gets out", function()
+    -- Four fast shamblers four to six tiles off: bare hands remove none of them, and no way out is safe once they are on
+    -- the survivor; the seat holds for good. With an axe that kills two coming at it, getting out and fighting removes
+    -- them, which staying never does (the objective: docs/direction.md).
+    local hands = { unarmed = true, range = 1.1, minRange = 0, angle = 0.5, hits = 1, damage = 0, endurance = 0.006 }
+    local four = { pursuer(1, 4.5, 0.5, Model.FAST), pursuer(2, 5.5, 1.5, Model.FAST), pursuer(3, 5.5, -0.5, Model.FAST),
+        pursuer(4, 6.5, 0.5, Model.FAST) }
+    local bareOut = { busy = out.busy, strikeIn = out.strikeIn, shoveIn = out.shoveIn, prof = hands }
+    local c = decide(T.world(), four, { extras = { car(math.huge) } }, bareOut)
+    T.eq(c.kind, "extra", "kind " .. c.kind .. " (" .. tostring(c.why) .. ")")
+    T.eq(c.extra.name, "stay in the car", "stays")
+    local two = decide(T.world(), { pursuer(1, 6.5, 0.5, Model.FAST), pursuer(2, 7.5, 1.5, Model.FAST) }, { extras = { car(math.huge) } }, out)
+    T.eq(two.kind, "fight", "gets out to fight two an axe kills (" .. tostring(two.why) .. ")")
+end)
+
+T.case("hiding is getting out of sight soonest, not walking in full view to the nearest hiding place", function()
+    -- An idle zombie watching from 21 tiles west. A pocket 4 tiles east (a doorway, a point of interest) is out of its
+    -- sight, but the way there is in it all along (some 1.6 s at a walk); north of y = 3 all is out of sight, which the way
+    -- north reaches after some 0.8 s. It goes north.
+    local watcher = T.zed(1, -20.5, 0.5, Model.SHAMBLER, { seen = 0 })
+    local wall = function(_, _, x, y) return y >= 3 or (x >= 4 and math.abs(y - 0.5) < 1.5) end
+    local v = { me = me, summary = summaryFor({ watcher }), prof = axe, level = Combat.WINNABLE, walk = 1.9, run = 3.7, sprint = 4.6 }
+    local c = Planner.hide({ view = v, world = T.world({ wall = wall }), pois = { { x = 4.5, y = 0.5, kind = "door" } },
+        watchers = { watcher }, gait = "walk" })
+    T.truthy(c, "hides")
+    T.truthy(c.y >= 3, "north, out of sight soonest: " .. c.x .. "," .. c.y .. " (" .. c.why .. ")")
+end)
+
+T.case("one beyond a low fence is never walked up to over it: on this side it comes over to the survivor", function()
+    -- A low fence (a hop of 1.48 s: the game's walk vault) along x = 3, the survivor west of it; a shambler east of it, 8
+    -- tiles off, past the few tiles Sense looks for fences in (so no `fence` of its own). Meeting it would mean hopping
+    -- the fence into its hands; whatever the plan, it does not take the survivor over the fence.
+    local Rules = require "ZedWatch/Rules"
+    local w = T.world()
+    function w:step(x0, y0, x1, y1)
+        if (x0 < 3) ~= (x1 < 3) then return Rules.facts.vaults.walk, "hop" end
+        return 0
+    end
+    local z = pursuer(1, 8.5, 0.5, Model.SHAMBLER)
+    local c = decide(w, { z })
+    T.truthy(z.across, "the way to it goes over the fence")
+    if c.kind == "fight" then
+        T.truthy(not c.meet, "not walked up to: " .. tostring(c.why))
+    elseif c.kind == "go" then
+        T.truthy(c.x < 3, "not over the fence to it: to=(" .. c.x .. "," .. c.y .. ")")
+    end
+end)

@@ -254,3 +254,108 @@ T.case("going out of the room opens its door to those behind it", function()
     local out = Rollout.play(cast(outside(), D, { shut = room }), { path = path(5, 0, 3.7, 5), gait = "run", speed = 3.7, horizon = 11 })
     T.truthy(out.bites >= 1 and out.at < 12, "they bite it as it goes out, long before the door would have given: " .. tostring(out.at))
 end)
+
+T.case("a throw comes down 1.08 times as far as it was aimed, 77 thirtieths of a second after it leaves the hand", function()
+    -- By hand from the engine's flight (IsoGameCharacter.Throw, IsoMolotovCocktail, IsoPhysicsObject.update): it starts at
+    -- 0.4 of the aim a tick, loses a tenth of its speed a tick and goes 3 times 0.9 of what it lost, so 2.7 x 0.4 = 1.08
+    -- of the aim in all; from 0.6 up it falls 0.005 a tick more to 0.02, at 0.4 of that (0.002, 0.004, 0.006, then
+    -- 0.008 a tick), and is under the floor in the 77th tick.
+    local dx, dy, ticks, scatter = Rules.flight(8, 0, 10)
+    T.near(dx, 8.64, 0.01, "how far")
+    T.eq(dy, 0, "straight on")
+    T.eq(ticks, 77, "ticks in the air")
+    T.near(scatter, 0.54, 0.01, "its scatter, 2.7 x 0.2 either way")
+    local fx, fy = Rules.flight(14, 3, 10)
+    T.near(fx, 10.8, 0.01, "no farther than its reach along an axis")
+    T.near(fy, 3.24, 0.01, "the other axis as aimed")
+end)
+
+T.case("a pipe bomb's blast does its power over 20 to twice that: 4.5 at the worst, 6.75 as a rule", function()
+    T.near(Rules.blastDamage(90, 0, D), 4.5, 1e-9, "at the worst")
+    T.near(Rules.blastDamage(90, 0, Rules.normal), 6.75, 1e-9, "as a rule")
+    T.near(Rules.blastDamage(150, 0, D), 5, 1e-9, "power counts up to 100")
+    T.eq(Rules.blastReach(20), 15, "a blast reaches 15 tiles at most")
+end)
+
+T.case("a landing from one floor with a third of a load costs 28 health as a rule, 38 at the worst", function()
+    -- By hand (handleLandingImpact): its speed, sqrt(2 x 5.0010414 x 1), over a hard fall's, sqrt(2 x 5.0010414 x 1.5), is
+    -- 0.8165; eased, 1 - 0.1835^2 = 0.9663; times 115, 111.1; times the load 0.34, 37.8 at the worst roll (1); at the usual
+    -- roll (0.75), and spared one time in 80, 27.98 (run p36's drop cost 28).
+    local f = { load = 0.34 }
+    T.near((Rules.fall(1, f, D)), 37.78, 0.01, "at the worst")
+    T.near((Rules.fall(1, f, Rules.normal)), 27.98, 0.01, "as a rule")
+    local _, kills, knees = Rules.fall(1, f, D)
+    T.truthy(not kills and not knees, "a light landing: on its feet")
+    local _, _, hard = Rules.fall(2, f, D)
+    T.truthy(hard, "two floors land it on its knees")
+    local _, dies = Rules.fall(4, f, D)
+    T.truthy(dies, "four floors kill it at the worst")
+    T.eq((Rules.fall(0.4, f, D)), 0, "under half a floor does nothing")
+end)
+
+T.case("a blast kills what is within its reach as it goes off, and hurts a survivor within it", function()
+    -- Three shamblers (0.6 tiles/s) 10 to 11 tiles off, a blast at 9.5 tiles at 3 s: by then they have come 1.8 tiles, all
+    -- within 5.5 of it, and the survivor is 9.5 off it, outside the 8.3 that would hurt it.
+    local out = Rollout.play(cast({ zed(1, 10, 0, 0.6), zed(2, 10.5, 0.5, 0.6), zed(3, 11, -0.5, 0.6) }, D),
+        { fight = true, hold = 2, blast = { at = 3, x = 9.5, y = 0, kill = 5.5, reach = 8.3, damage = 4.5 } })
+    T.eq(out.kills, 3, "all three")
+    T.eq(out.blastKills, 3, "all by the blast")
+    T.eq(out.bites, 0, "the survivor outside its reach")
+    T.truthy(out.cleared and out.cleared <= 3.5 + 1e-9, "nothing left to fight once it has gone off: " .. tostring(out.cleared))
+    local near = Rollout.play(cast({ zed(1, 10, 0, 0.6) }, D), { fight = true, blast = { at = 3, x = 5, y = 0, kill = 5.5, reach = 8.3, damage = 4.5 } })
+    T.truthy(near.blasted and near.bites == 1, "within its reach the survivor is hurt, as bad as a bite")
+    -- (The survivor only standing four seconds, so that what the blast leaves is not fought.)
+    -- A wall between it and the second (its line from the blast not clear): that one lives.
+    local walled = Rollout.play(cast({ zed(1, 10, 0, 0.6), zed(2, 10.5, 0.5, 0.6) }, D), { act = { seconds = 4 },
+        blast = { at = 3, x = 9.5, y = 0, kill = 5.5, reach = 8.3, damage = 4.5, clear = { true, false } } })
+    T.eq(walled.kills, 1, "the one behind the wall lives")
+    -- Less damage than its health (5): hurt by 4.5 of it, not killed.
+    local tough = Rollout.play(cast({ zed(1, 10, 0, 0.6, { health = 5 }) }, D), { act = { seconds = 4 },
+        blast = { at = 3, x = 9.5, y = 0, kill = 5.5, reach = 8.3, damage = 4.5 } })
+    T.eq(tough.kills, 0, "a zombie with more health than the blast does lives")
+    T.near(tough.dealt, 0.9, 1e-9, "what the blast did of a kill")
+end)
+
+T.case("fire kills a zombie only in the minutes the engine's burn rate gives it", function()
+    -- 0.0038 over 20 a tick, 48 ticks a second: 1.95 health in 213.8 s.
+    T.near(Rules.burnSeconds(1.95, 0.0038), 213.8, 0.1, "burn time")
+    local out = Rollout.play(cast({ zed(1, 10, 0, 0.6) }, D), { act = { seconds = 10 },
+        blast = { at = 3, x = 9.5, y = 0, kill = 4, reach = 5, burn = 0.0038 } })
+    T.eq(out.kills, 0, "none burns to death within the play")
+    T.eq(out.blastKills, 0, "the fire it set made no kill of it")
+end)
+
+T.case("through a door that gives they come one body's width apart, at their pace", function()
+    -- The engine keeps two zombies 0.6 tiles apart (two widths of 0.3: IsoMovingObject.separate); at 1.9 tiles/s one
+    -- comes through 0.6 / 1.9 = 0.316 s after the one before.
+    local c = cast(outside(), D, { shut = room })
+    T.near(c.zw[2] - c.zw[1], 0.6 / 1.9, 1e-6, "the second after the first")
+    T.near(c.zw[3] - c.zw[2], 0.6 / 1.9, 1e-6, "the third after the second")
+end)
+
+T.case("a car's seat holds by its window, a blow of each zombie's strength at the car thumps' pace", function()
+    -- AttackVehicleState: open or broken, nothing holds; no window in a shut door, it holds for good; else the window's
+    -- health over the blows of all at the seat (the worst: the quickest thump, GameFacts.carThumps, and the lore's
+    -- strongest, 3 for normal strength).
+    T.eq(Rules.carHolds({ exposed = true }, 2, {}, D), 0, "an open door or a broken window holds nothing")
+    T.eq(Rules.carHolds({}, 2, {}, D), math.huge, "a door with no window holds for good")
+    local most = 0
+    for _, k in pairs(require("ZedWatch/GameFacts").carThumps) do most = math.max(most, k.hits / k.seconds) end
+    T.near(Rules.carHolds({ health = 100 }, 2, { strength = 2 }, D), 100 / (2 * most * 3), 1e-9, "health over their blows")
+end)
+
+T.case("getting up takes the game's own get-up, slowest at the worst, quick only when it panics", function()
+    local g = require("ZedWatch/GameFacts").getUp
+    T.near(Rules.getUpTime(false, false, D), g.ground[2], 1e-9, "from the ground, at its pace")
+    T.near(Rules.getUpTime(true, true, D), g.furnitureQuick[2], 1e-9, "from furniture, quick")
+    T.truthy(g.groundQuick[2] < g.ground[2], "quick is quicker")
+end)
+
+T.case("a bite that lands before a blast in the same step stands: the blast does not undo it", function()
+    -- A zombie at hand, its bite under way and landing 0.05 s from now (the engine's bite lands biteLand after it
+    -- starts); a blast that would kill it goes off at 0.1 s, away from the survivor. The bite comes first.
+    local z = zed(1, 0.6, 0, 0.6, { biting = true, stateFor = D.biteLand - 0.05 })
+    local out = Rollout.play(cast({ z }, D), { act = { seconds = 1 },
+        blast = { at = 0.1, x = 0.6, y = 0, kill = 5, reach = 0.1, damage = 100 } })
+    T.eq(out.bites, 1, "bitten before the blast")
+end)

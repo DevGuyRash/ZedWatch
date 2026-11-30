@@ -80,7 +80,8 @@ function Ground.new(spec)
         if rule == nil then return 0 end
         if rule == false then return nil end
         if rule == "wall" then return Rules.facts.vaults.wall, "wall" end
-        return rule
+        -- (A number is a low fence's vault: a hop, as the game's world tells it.)
+        return rule, "hop"
     end
 
     -- Can a zombie go from one square to the one beside it, and is a low fence in the way (which it climbs)?

@@ -43,7 +43,7 @@ Controller.log = log
 -- Per-engagement state that must never leak into the next engagement.
 local function clearTransient(ctl)
     ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
-    ctl.climb, ctl.tie, ctl.wall = nil, nil, nil
+    ctl.climb, ctl.tie, ctl.wall, ctl.throw, ctl.throwAt = nil, nil, nil, nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.plan, ctl.planning = nil, nil, nil
@@ -54,7 +54,9 @@ end
 
 function Controller.engage(ctl, player, reason)
     if ctl.mode == "engaged" then return end
-    if player:getVehicle() then return end
+    -- (Never while the car the survivor is in is driven: that is the player's; a seat in a car at rest is not.)
+    local car = player:getVehicle()
+    if car and not car:isStopped() then return end
     ctl.mode, ctl.engageReason = "engaged", reason
     clearTransient(ctl)
     ctl.fight.killsAtEngage = ctl.fight.kills or 0
@@ -76,6 +78,9 @@ function Controller.release(ctl, player, reason)
     Motor.stop(ctl.motor, player)
     Motor.cancelAction(ctl.motor, player)
     Motor.releaseGait(player)
+    -- (Getting out of a car is the game's own actions, queued as they are: Tactics.carStep. Given back, they go too.)
+    if ctl.leavingCar then ISTimedActionQueue.clear(player) end
+    ctl.leavingCar = nil
     ctl.mode = "armed"
     clearTransient(ctl)
     ctl.reclaimT = Sense.now()
@@ -94,8 +99,9 @@ end
 -- Movement or aiming held long enough is an explicit request for control.
 local function checkReclaim(ctl, player, t)
     local moving, aiming = player:pressedMovement(false), player:isAiming()
-    -- Our own attacks can raise the aiming flag; they are not the player's input.
-    if ctl.mode == "engaged" and t - (ctl.fight.lastStrikeT or -1e9) < 1.5 then aiming = false end
+    -- Our own attacks can raise the aiming flag; they are not the player's input. So does a throw of its own, for as long
+    -- as it is under way (the game aims for one as it begins: CombatManager.pressedAttack).
+    if ctl.mode == "engaged" and (t - (ctl.fight.lastStrikeT or -1e9) < 1.5 or ctl.throw) then aiming = false end
     -- Movement and aiming are player input on keyboard and gamepad alike.
     if moving or aiming then ctl.lastInputT = t end
     if not moving then ctl.needFreshMove = false end
@@ -221,9 +227,13 @@ local function think(ctl, player, t)
             ctl.adviceT = t
         end
     end
-    if ctl.mode == "engaged" and player:getVehicle() then
-        Controller.release(ctl, player, "entered a vehicle")
+    -- Getting into a car, or driving the one it is in, is the player's: control goes back to them. (Taken while seated in
+    -- one at rest, it stays: Tactics.carStep.)
+    local car = player:getVehicle()
+    if ctl.mode == "engaged" and car and (ctl.outOfCar or not car:isStopped()) then
+        Controller.release(ctl, player, ctl.outOfCar and "entered a vehicle" or "driving")
     end
+    ctl.outOfCar = car == nil
     if ctl.mode == "engaged" then
         Tactics.decide(ctl, player, snap, s, t)
         ctl.used = ctl.used or {}
@@ -272,7 +282,13 @@ function Controller.update(ctl, player)
             end
         end
     end
-    if ctl.mode == "engaged" then
+    if ctl.mode == "engaged" and player:getVehicle() then
+        -- In a car (Tactics.carStep) a plan is still made a slice a frame, but nothing moves, runs or strikes from a seat.
+        if ctl.planning then
+            local choice = Tactics.planStep(ctl)
+            if choice then ctl.plan = choice end
+        end
+    elseif ctl.mode == "engaged" then
         -- A plan being made goes on a slice a frame, and takes over when it is done.
         if ctl.planning then
             local choice = Tactics.planStep(ctl)

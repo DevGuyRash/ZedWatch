@@ -88,9 +88,12 @@ function Sense.floor(x, y, z)
     return sq ~= nil and sq:TreatAsSolidFloor()
 end
 
--- A square nothing stands in the way on: open ground, and no car on it (a car's squares count as free).
+-- A square nothing stands in the way on: open ground, and no car on it (a car's squares count as free). Furniture under a
+-- window or by a low fence is stood on, as the engine has it (IsoGridSquare.canStand: one climbs out over the bed under a
+-- window), though it stands in the way anywhere else.
 function Sense.open(sq)
-    return sq:isFree(false) and not sq:isVehicleIntersecting()
+    if sq:isFree(false) then return not sq:isVehicleIntersecting() end
+    return sq:getProperties():has(IsoFlagType.solidtrans) and sq:canStand() and not sq:isVehicleIntersecting()
 end
 
 -- Is there a tall fence between two squares beside one another that can be climbed from `a` (IsoPlayer.canClimbOverWall,
@@ -117,13 +120,13 @@ function Sense.wallSeconds(player)
 end
 
 -- What getting across the edge between two squares beside one another takes the survivor on top of its walk (s; nil: no
--- way; "wall": a tall fence): a fence's vault, an open or broken window's climb, a shut door's opening (the path finder sees
--- to all three; not a door that is locked or barred, unless it is locked from within).
+-- way; "wall": a tall fence; "hop": a low one, its vault): a fence's vault, an open or broken window's climb, a shut door's
+-- opening (the path finder sees to all three; not a door that is locked or barred, unless it is locked from within).
 Sense.DOOR = 0.05    -- it is opened as it is walked into: next to nothing, but no corner is cut through one
 local function edge(player, a, b)
     local hop = a:getHoppableTo(b)
     if hop then
-        if not instanceof(hop, "IsoWindow") then return Rules.facts.vaults.walk end
+        if not instanceof(hop, "IsoWindow") then return "hop" end
         return hop:canClimbThrough(player) and Rules.facts.windows.climb or nil
     end
     if a:isBlockedTo(b) then
@@ -212,6 +215,7 @@ function Sense.world(player, climbs)
         function w:step(x0, y0, x1, y1, z)
             local v = edgeAt(player, x0, y0, x1, y1, z)
             if v == "wall" then return wall, "wall" end
+            if v == "hop" then return Rules.facts.vaults.walk, "hop" end
             return v
         end
     end
@@ -659,11 +663,71 @@ function Sense.hitsLeft(player, item)
     return math.max(0, item:getCondition() or 0) * math.max(1, per)
 end
 
+-- In a car (nil outside one): its seat, whether the survivor drives it and it is moving or its engine running, and what
+-- holds between the seat and what is outside, as the engine has it (AttackVehicleState.isPassengerExposed): a zombie can
+-- get at the survivor only standing in its seat's area, through its seat's door when that is open or gone, or through
+-- the door's window when that is open, broken or gone (`exposed`); a shut window there is thumped until its health
+-- (`health`) is gone; a seat with no door, or a door with no window, holds for good. Where getting out leaves it: a
+-- seat's outside place (as ISVehicleMenu finds it), for its own seat and the free ones it could change to (`exits`).
+function Sense.vehicle(player)
+    local car = player:getVehicle()
+    if not car then return nil end
+    local seat = car:getSeat(player)
+    local out = { obj = car, seat = seat, driver = car:isDriver(player), stopped = car:isStopped(),
+        engine = car:isEngineRunning(), area = car:getPassengerArea(seat), blocked = car:isExitBlocked(player, seat),
+        lore = Sense.lore() }
+    local door = car:getPassengerDoor(seat)
+    if door and door:getDoor() then
+        if not door:getInventoryItem() or door:getDoor():isOpen() then
+            out.exposed = true
+        else
+            out.locked = door:getDoor():isLocked()
+            local window = door:findWindow()
+            if window then
+                if window:isHittable() then out.health = window:getHealth() else out.exposed = true end
+            end
+        end
+    end
+    out.door = door
+    -- Each way out (`exits`): its own seat's, and any free seat's it can change to first (ISSwitchVehicleSeat), where
+    -- that seat's way out is not blocked; each from where the game puts one that gets out there.
+    out.exits = {}
+    for to = 0, car:getMaxPassengers() - 1 do
+        local free = to == seat or (car:canSwitchSeat(seat, to) and not car:isSeatOccupied(to))
+        local outside = free and not car:isExitBlocked(player, to) and car:getPassengerPosition(to, "outside")
+        if outside then
+            -- (Where the engine puts one that gets out there, BaseVehicle.setCharacterPosition: its area's place to stand
+            -- where the position names an area, else the position itself.)
+            local areaId = outside:getArea()
+            local area = areaId and car:getScript():getAreaById(areaId)
+            local x, y
+            if area then
+                local at = car:areaPositionWorld4PlayerInteract(area)
+                x, y = at:getX(), at:getY()
+            else
+                local at = car:getWorldPos(outside:getOffset(), Vector3f.new())
+                x, y = at:x(), at:y()
+            end
+            out.exits[#out.exits + 1] = { seat = to, x = x, y = y, switch = to ~= seat }
+        end
+    end
+    if out.exits[1] then out.exitX, out.exitY = out.exits[1].x, out.exits[1].y end
+    return out
+end
+
 -- What the player is doing, detected generically: any timed action that is not movement is
 -- "busy", any seat is "sitting"; no mod or action names are involved.
 function Sense.activity(player, ctl, t)
-    if player:getVehicle() then return "vehicle" end
+    -- In a car: driving it while it moves, and at its controls with the engine running (about to drive off, which beats
+    -- anything ZedWatch could do from the seat); else seated in it, as on a chair.
+    local car = player:getVehicle()
+    if car and not car:isStopped() then return "driving" end
     if player:isAsleep() then return "asleep" end
+    if car then
+        if (t - (ctl.lastInputT or t)) >= (ctl.opts.afkSeconds or 60) then return "afk" end
+        if car:isDriver(player) and car:isEngineRunning() then return "driving" end
+        return "seated"
+    end
     if player:isAiming() or (t - (ctl.lastAttackT or -1e9)) < 3 then return "fighting" end
     if player:pressedMovement(false) then return "moving" end
     if (t - (ctl.lastInputT or t)) >= (ctl.opts.afkSeconds or 60) then return "afk" end
@@ -721,7 +785,9 @@ function Sense.lore()
         strength = tonumber(lore.Strength), cognition = tonumber(lore.Cognition),
         -- (Zombies' speed by the sandbox: 1 sprinters, 2 fast shamblers, 3 shamblers, the engine's speed types as Model's
         -- classes are, 4 random.)
-        speed = tonumber(lore.Speed) }
+        speed = tonumber(lore.Speed),
+        -- (How long they remember the survivor out of sight: Rules.forget.)
+        memory = tonumber(lore.Memory) }
 end
 
 -- What a shut door or window has left to take before it gives: its own health and, ahead of it, its barricades' on
@@ -910,7 +976,9 @@ function Sense.snapshot(player, ctl)
         lx = lx, ly = ly,
         building = player:getCurrentBuilding(),
     }
-    me.shut = Sense.shutIn(ctl, player, t)
+    -- In a car the seat is what holds (Sense.vehicle), not a room.
+    me.vehicle = Sense.vehicle(player)
+    if not me.vehicle then me.shut = Sense.shutIn(ctl, player, t) end
     local prev = ctl.prevZeds or {}
     local nextPrev = {}
     ctl.watched = ctl.watched or {}
@@ -918,12 +986,17 @@ function Sense.snapshot(player, ctl)
     local zeds = {}
     local list = getCell():getZombieList()
     local cell = getCell()
+    -- (How fast a zombie burns, read live from one: Rules.burnSeconds.)
+    local burn
     for i = 0, list:size() - 1 do
         local z = list:get(i)
+        if not burn then burn = z:getFireKillRate() end
         local zx, zy = z:getX(), z:getY()
         local dx, dy = zx - me.x, zy - me.y
         local d = math.sqrt(dx * dx + dy * dy)
-        if d <= Threat.RELEVANT_RADIUS and not z:isDead() then
+        -- Every zombie this client knows of, whether or not the survivor could see it or has ever seen it: on every
+        -- floor and however far (Threat decides which matter).
+        if not z:isDead() then
             local zz = math.floor(z:getZ())
             local w, state, down, reeling = watched(ctl, z, t)
             seen[z] = w
@@ -984,6 +1057,9 @@ function Sense.snapshot(player, ctl)
             -- stagger or hit reaction lasts a known time, from the last blow).
             entry.stateFor = t - w.since
             entry.targetsMe = z:getTarget() == player
+            -- On its way to a noise a player made (IsoZombie.isMovingToPlayerSound: its path's goal is the sound): coming,
+            -- though it has no target yet.
+            entry.hears = z:isMovingToPlayerSound()
             entry.remote = z:isRemoteZombie()
             -- One on the floor: whether anyone stands on it, and, where this client runs it, what its reanimate timer
             -- has left (it gets up when that is out, unless it is stood on then: Rules.pinReach). In the lab's game the
@@ -1009,7 +1085,8 @@ function Sense.snapshot(player, ctl)
         end
     end
     ctl.prevZeds, ctl.watched = nextPrev, seen
-    return { t = t, me = me, zeds = zeds }
+    -- (How long a zombie goes on after the survivor out of sight, by the sandbox's lore: Rules.forget.)
+    return { t = t, me = me, zeds = zeds, forget = Rules.forget(Sense.lore()), fireKillRate = burn }
 end
 
 -- Building entries near the player: doors and windows between an outside square and a
@@ -1106,6 +1183,62 @@ function Sense.character(player, item, both)
     return c
 end
 
+-- What a landing on `square` does to the survivor depends on (Rules.fall): how loaded it is (what it carries over what it
+-- can, as handleLandingImpact has it), the ground (earth and grass: the floor's sprite is one of the natural blends), its
+-- body (obese or emaciated, overweight or very underweight) and its Fitness and Nimble.
+function Sense.faller(player, square)
+    local inv = player:getInventory()
+    local ok, load = pcall(function() return inv:getCapacityWeight() / math.max(1e-6, inv:getMaxWeight()) end)
+    if not ok then load = player:getInventoryWeight() / math.max(1e-6, player:getMaxWeight()) end
+    local function trait(t) return t ~= nil and player:hasTrait(t) end
+    local floor = square and square:getFloor()
+    local name = floor and floor:getSprite() and floor:getSprite():getName()
+    return { load = load, natural = name ~= nil and name:sub(1, 14) == "blends_natural",
+        obese = trait(CharacterTrait.OBESE) or trait(CharacterTrait.EMACIATED),
+        overweight = trait(CharacterTrait.OVERWEIGHT) or trait(CharacterTrait.VERY_UNDERWEIGHT),
+        fitness = player:getPerkLevel(Perks.Fitness), nimble = player:getPerkLevel(Perks.Nimble) }
+end
+
+-- Something to throw, described by its item, never by its name (so a mod's works): a weapon thrown as it is swung (it
+-- has a physics object) that goes off on its own (isInstantExplosion: no sensor, no remote, no placed timer), as it lands
+-- or at its own trigger timer (ticks of the thirty-FPS clock from the throw), with a blast (its explosion power, the
+-- item's extra damage and explosion range: Rules.blast) or a fire (its range and the chance a square catches); how far it
+-- can be aimed (MaxRange, along either axis). Nil for anything else (smoke and noise make no zombie after the survivor
+-- give up: one that sees it pays a noise no heed, and one in smoke is after it again once out of it).
+function Sense.throwable(item)
+    if not item or not instanceof(item, "HandWeapon") or item:getPhysicsObject() == nil or not item:isInstantExplosion() then return nil end
+    local power, range, fire = item:getExplosionPower() or 0, item:getExplosionRange() or 0, item:getFireRange() or 0
+    if (power <= 0 or range <= 0) and fire <= 0 then return nil end
+    return { item = item, name = item:getDisplayName(), power = power, extra = item:getExtraDamage() or 0,
+        range = power > 0 and range or 0, fire = fire, chance = item:getFireStartingChance() or 0,
+        reach = item:getMaxRange() or 0, timer = item:getTriggerExplosionTimer() or 0 }
+end
+
+-- The throwables the survivor carries (hands, main inventory, the bags it wears or holds, at any depth), one of each
+-- kind (what it does: Sense.throwable), the nearest to hand.
+function Sense.throwables(player)
+    local out, kinds = {}, {}
+    local function add(item)
+        local tw = Sense.throwable(item)
+        if not tw then return end
+        local key = string.format("%d/%d/%d/%d/%g/%d", tw.power, tw.range, tw.fire, tw.timer, tw.reach, tw.chance)
+        if kinds[key] then return end
+        kinds[key] = true
+        out[#out + 1] = tw
+    end
+    local function within(container, depth)
+        local items = container:getItems()
+        for i = 0, items:size() - 1 do
+            local item = items:get(i)
+            add(item)
+            if instanceof(item, "InventoryContainer") and depth < 8 then within(item:getInventory(), depth + 1) end
+        end
+    end
+    add(player:getPrimaryHandItem())
+    within(player:getInventory(), 0)
+    return out
+end
+
 -- Climb reads the same character table.
 function Sense.climber(player)
     return Sense.character(player, player:getPrimaryHandItem())
@@ -1146,7 +1279,8 @@ function Sense.climbs(player, radius)
                         for _, dir in ipairs({ IsoDirections.N, IsoDirections.S, IsoDirections.E, IsoDirections.W }) do
                             local inside = sq:getAdjacentSquare(dir)
                             local window = inside and inside:getWindowTo(sq)
-                            if window and inside:isFree(false) then
+                            -- (Where the game would stand the survivor to use the window: furniture under it is stood on.)
+                            if window and AdjacentFreeTileFinder.FindWindowOrDoor(window:getSquare(), window, player) == inside then
                                 out[#out + 1] = { kind = "rope", down = true, x = inside:getX() + 0.5, y = inside:getY() + 0.5,
                                     z = pz, toZ = bottom, floors = math.max(1, pz - bottom), window = window,
                                     bottomX = cx, bottomY = cy }

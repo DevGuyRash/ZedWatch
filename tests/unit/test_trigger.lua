@@ -46,7 +46,14 @@ T.case("overwhelmed fighter is pulled out when allowed", function()
 end)
 
 T.case("never while driving", function()
-    T.eq(Trigger.evaluate(input("vehicle", { level = Threat.CRITICAL, minTtc = 0 }), opts(3)).engage, false, "engage")
+    T.eq(Trigger.evaluate(input("driving", { level = Threat.CRITICAL, minTtc = 0 }), opts(3)).engage, false, "engage")
+end)
+
+T.case("seated in a car at rest it takes over as on a chair, by what the seat holds", function()
+    -- Fourteen seconds of lead, as sitting has: a pursuer 10 s off takes it over, one 20 s off does not.
+    T.eq(Trigger.evaluate(input("seated", { level = Threat.THREAT, minTtc = 10 }), opts(2)).engage, true, "near")
+    T.eq(Trigger.evaluate(input("seated", { level = Threat.THREAT, minTtc = 20 }), opts(2)).engage, false, "far")
+    T.eq(Trigger.evaluate(input("seated", { level = Threat.THREAT, minTtc = 10 }), opts(1)).engage, false, "level 1: only asleep or away")
 end)
 
 T.case("recent reclaim is respected unless away", function()

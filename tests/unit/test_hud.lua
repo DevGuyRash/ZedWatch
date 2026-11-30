@@ -80,10 +80,12 @@ T.case("every tactic has a word; the climb label follows its phase", function()
         return Hud.parts(ctl, player)[1]
     end
     for _, tactic in ipairs({ "evade", "hide", "lurk", "standby", "window", "organize", "shelter", "fight",
-        "rest", "recover", "arm", "treat", "climb" }) do
+        "rest", "recover", "arm", "treat", "climb", "throw", "car" }) do
         T.truthy(headline(tactic) ~= "ZedWatch: " .. tactic, "raw tactic name for " .. tactic)
     end
     T.eq(headline("climb"), "ZedWatch: climbing", "on the rope")
+    T.eq(headline("car"), "ZedWatch: in the car", "seated in a car")
+    T.eq(headline("throw"), "ZedWatch: throwing", "throwing")
     T.eq(headline("climb", { tie = {} }), "ZedWatch: tying an escape rope", "tying")
     T.eq(headline("climb", { climb = { stage = "approach", opt = { kind = "ladder" } } }), "ZedWatch: heading for a ladder", "approach")
 end)
