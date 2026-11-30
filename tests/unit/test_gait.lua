@@ -15,6 +15,7 @@ end)
 
 T.case("a vault trips more often tired, loaded and at a sprint", function()
     -- Build 42: 10 for a sprint, 10 per endurance moodle level, 13 per heavy-load level; walking never trips.
+    T.eq(Gait.vaultRisk({ endurance = 0, heavyLoad = 4 }, "sprint"), 100, "102 on a roll out of 100 is certain")
     T.eq(Gait.vaultRisk({ endurance = 1 }, "walk"), 0, "walking")
     T.eq(Gait.vaultRisk({ endurance = 1 }, "run"), 0, "fresh, at a jog")
     T.eq(Gait.vaultRisk({ endurance = 1 }, "sprint"), 10, "fresh, at a sprint")
