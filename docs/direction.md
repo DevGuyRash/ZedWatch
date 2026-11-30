@@ -40,6 +40,17 @@ Each level is a question every design of this kind answers, knowingly or not, wi
 
 **8. How is the work done?** One loss at a time, or measures first and then the decider. *Taken:* measures first.
 
+## What winning is
+
+An encounter is won when it is over and the survivor was never bitten. It is over when nothing is after the survivor any more: every zombie that came is dead, or none of those left is after it or could see it, and none has been for as long as the game's zombies remember it out of sight (the sandbox's Memory: 26 s long, 16.7 s normal, 10.4 s short, half a second with none; past it `IsoZombie.updateInternal` drops the target). That span is the game's, not a number chosen here: a zombie that has gone it without sight of the survivor has dropped it and is no pursuer, and one that finds it again after that begins a new encounter. Holding out untouched while still hunted is not winning, and neither is a safe place they still know of: shut in a room with zombies at the door, or up on a roof they can see, they are still after the survivor. Within winning, the objective above ranks: the threat removed soonest, killed or left behind for good, at the least cost.
+
+Each measure judges it as far as it can see it:
+
+- The lab: a round is won "cleared" when, with no waves to come, no zombie is left within 60 tiles, or "got clear" when none within 60 has the survivor for its target or could see it (on its floor, within the game's view distance, its line clear: the worst case of its sight's roll) for the sandbox's memory span. A survival round passes only won; one untouched but still hunted at its end is "held out". After the start the lab sets on the survivor only zombies that could see it, as the worst of their sight's roll; one that has lost it is left to the game.
+- The planner: what it removes is what it kills. Its coarse world does not model a zombie's sight, so getting clear by breaking the line of sight is not foretold, only fled; up a rope or behind a fence they cannot cross, zombies that still see the survivor are still after it, and it counts them so (the lab's tie-rope round, p41: up its rope with three shamblers below hunting it to the end).
+- The arena: its worst world never loses the survivor, so a round there is won only by clearing it or holding out to its end.
+- Score: an encounter ends when Threat has nobody engaged, which is when the game's own memory has run out on every one of them or they are dead.
+
 ## The path
 
 One model, one objective, one planner; its numbers generated; its model held to the game by measurement.
@@ -80,7 +91,9 @@ Known gaps in the model, to be mended there and nowhere else:
 - What a play foretells of a fight's kills wavers from plan to plan, and fights that are won end a kill short of what the round asks.
 - How long a building holds is its weakest door's or window's time against all the pursuers at once (`Rules.doorHolds`, `windowHolds`); when they come, one after another, is not counted, nor the ground floor's entries while the survivor is upstairs.
 - A zombie that has not noticed the survivor comes after the notice delay at the worst and stays as a rule. What it hears and sees is not modelled.
-- Zombies do not open doors, and a room the survivor is shut in holds them as its weakest door does (`Sense.shutIn`, `Rules.shutHolds`); what is done with that time is not yet the planner's: tying a rope is a rule beside it (`Tactics.tieRope`), staying behind a door ranks above a rope that may drop the survivor until there is no time left to tie one, an upper floor's window is played as a way out on the same floor though its far side is the ground below (the engine's `FallDamage` not counted), and how fast zombies come through a broken door is not measured ([verification](verification.md), twentieth round).
+- Zombies do not open doors, and a room the survivor is shut in holds them as its weakest door does (`Sense.shutIn`, `Rules.shutHolds`). Tying a rope there is the planner's (an offer played like a climb), staying is safe only while a way out stays open past the next decision, and an upper window is a drop whose landing the engine's formula prices. How fast zombies come through a broken door is the engine's body widths at their pace, not a traced passage; what a following zombie does at an upper window (it climbs out and falls) is counted only as its time to the window and through it.
+- Something to throw is played where it removes more than anything else safe: explosives by their blast. What its noise calls in (a pipe bomb is heard 50 tiles round) is beyond the play. Fire kills a zombie only after minutes, so a molotov is never worth a throw; smoke and noise makers are not played at all, since neither stops a zombie that is after the survivor. Placed traps (sensor, timer, remote) are not used.
+- The planner does not model a zombie's sight: getting clear by breaking its line of sight is not foretold, though the lab judges a round by it and hiding (`Planner.hide`) seeks it.
 - The coarse world takes a one-on-one exchange as won (close combat plays it move by move under the worst, and the arena's worst world has not shown it lost but in one arrangement of a crawler at the feet, recorded as an open target).
 
 ## What is known and what is not
