@@ -40,3 +40,12 @@ Frontend code (the HUD and any UI) must be written and reviewed by a Claude mode
 ## Commit
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary` in the imperative, at most 100 characters, with types such as `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `style` and `revert`. Scopes name the module or area: `combat`, `fight`, `brain`, `sim`, `rules`, `planner`, `gait`, `tactics`, `climb`, `motor`, `threat`, `sense`, `hud`, `options`, `lab`, `arena`, `workshop`, `debug`.
+
+## Release
+
+Every change that ships goes out three ways at once, never one alone: installed here, pushed to GitHub, and published to the Steam Workshop.
+
+1. `cargo run -p zedwatch-lab --bin zw-lab -- build --out dist/ZedWatch` builds a Workshop folder: `Contents/mods/ZedWatch`, `preview.png` and `workshop.txt` (the item's listing, from `workshop/`).
+2. Install it: `rsync -a --delete dist/ZedWatch/Contents/mods/ZedWatch/ ~/Zomboid/mods/ZedWatch/`. A running game is no reason to wait; it loads the mod at its next launch.
+3. Push `main` to `origin`.
+4. Publish it with the shared [Steam Workshop publisher](https://github.com/DevGuyRash/steam-workshop-publisher), from its checkout, through the signed-in desktop Steam client: `python3 folder.py <this repo>/dist/ZedWatch --dry-run`, `python3 desktop.py probe --app-id 108600`, then `python3 folder.py <this repo>/dist/ZedWatch --publish --backend desktop --notes-file <the release's notes>`. It updates the item whose `id=` `workshop/workshop.txt` holds and keeps its listing; when the listing changes, add `--description-file` with the text of the `description=` lines. The item is created once, with the game's own uploader (main menu, Workshop), which writes its `id=` into `~/Zomboid/Workshop/ZedWatch/workshop.txt`; copy it into `workshop/workshop.txt`, and never create another.

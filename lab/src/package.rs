@@ -83,7 +83,8 @@ fn validate(source: &Path, files: &[PathBuf]) -> Result<()> {
     }
 }
 
-/// Build `<out>/Contents/mods/ZedWatch` plus Workshop preview assets. Returns the mod root.
+/// Build `<out>/Contents/mods/ZedWatch` plus the Workshop item's preview and `workshop.txt`, so that `<out>` is a
+/// Workshop folder the game's uploader and the shared publisher both take. Returns the mod root.
 pub fn build(out: &Path) -> Result<PathBuf> {
     let source = mod_source();
     let inputs = files(&source)?;
@@ -98,9 +99,11 @@ pub fn build(out: &Path) -> Result<PathBuf> {
         std::fs::copy(path, &target)?;
     }
     std::fs::copy(repo_root().join("LICENSE"), mod_root.join("LICENSE"))?;
-    let preview = repo_root().join("workshop/preview.png");
-    if preview.is_file() {
-        std::fs::copy(&preview, out.join("preview.png"))?;
+    for name in ["preview.png", "workshop.txt"] {
+        let asset = repo_root().join("workshop").join(name);
+        if asset.is_file() {
+            std::fs::copy(&asset, out.join(name))?;
+        }
     }
     Ok(mod_root)
 }
