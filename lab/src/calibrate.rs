@@ -1369,10 +1369,10 @@ fn build(text: &str) -> Option<String> {
 }
 
 /// `Measured.lua` from the client logs of the given evidence directories: only those written
-/// by the game build of the newest one, so a run in an updated game starts the record afresh.
+/// by the requested build, or by the newest log's build for calibration. Returns the Lua and its game build.
 /// `facts` is GameFacts.lua (the sides of a bite, what a blow does); `weapon_table` is the
 /// generated weapons.lua (what each weapon rolls).
-fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String> {
+fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str, required_build: Option<&str>) -> Result<(String, String)> {
     let sides = Sides::read(facts)?;
     let paces = lunge_paces(facts)?;
     let clips = attack_clips(facts);
@@ -1394,15 +1394,15 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
         let text = String::from_utf8_lossy(&bytes).into_owned();
         logs.push((modified, build(&text), dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), text));
     }
-    let Some(newest) = logs.iter().filter(|l| l.1.is_some()).max_by_key(|l| l.0).and_then(|l| l.1.clone()) else {
-        bail!("no traced runs (client.log naming the game build) in the evidence directories");
-    };
+    let selected = required_build.or_else(|| {
+        logs.iter().filter(|l| l.1.is_some()).max_by_key(|l| l.0).and_then(|l| l.1.as_deref())
+    }).context("no traced runs (client.log naming the game build) in the evidence directories")?;
     let mut values: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
     let (mut runs, mut starved) = (Vec::new(), Vec::new());
     let mut traced = Vec::new();
     let mut wounded = Wounds::default();
     for (_, b, name, text) in &logs {
-        if b.as_deref() == Some(newest.as_str()) {
+        if b.as_deref() == Some(selected) {
             // A run whose game was starved of the machine is left out (and named).
             if fps(text).is_some_and(|f| f < MIN_FPS) {
                 starved.push(name.clone());
@@ -1496,12 +1496,12 @@ fn measured(dirs: &[PathBuf], facts: &str, weapon_table: &str) -> Result<String>
         "    crawlerWound = {{ took = {}, hurt = {} }}, -- a crawler's attacks that put the survivor into its reaction, and those of them that also hurt it",
         wounded.took, wounded.hurt
     )?;
-    writeln!(out, "    build = \"{newest}\",")?;
+    writeln!(out, "    build = \"{selected}\",")?;
     writeln!(out, "    runs = {{ {} }},", runs.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", "))?;
     // Runs left out because the game ran under MIN_FPS frames a second.
     writeln!(out, "    starved = {{ {} }},", starved.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", "))?;
     out.push_str("}\n");
-    Ok(out)
+    Ok((out, selected.to_owned()))
 }
 
 /// The evidence directories to read: those given, or every one under `.lab/`.
@@ -1565,14 +1565,20 @@ pub fn conform(given: &[PathBuf], all: bool) -> Result<()> {
         if others.is_empty() {
             bail!("conformance needs another run to make the model from");
         }
-        let model = ranges(&measured(&others, &facts, &weapons)?);
-        let own = ranges(&measured(std::slice::from_ref(run), &facts, &weapons)?);
+        let (own, game_build) = measured(std::slice::from_ref(run), &facts, &weapons, None)?;
+        let own = ranges(&own);
         if own.is_empty() {
             println!("CONFORM {name}: nothing measured (no stretch at speed, or no combat)");
             continue;
         }
+        let (model, _) = measured(&others, &facts, &weapons, Some(&game_build))?;
+        let model = ranges(&model);
+        if model.is_empty() {
+            println!("CONFORM {name}: no reference measurements for game build {game_build}");
+            continue;
+        }
         let (mut inside, mut kinds) = (0, 0);
-        println!("CONFORM {name}: held out of {} other runs", others.len());
+        println!("CONFORM {name}: held out, comparing game build {game_build}");
         println!("  {:<18} {:>5} {:>19} {:>19}  verdict", "kind", "n", "this run", "the model");
         for (kind, (n, least, _, most)) in &own {
             let Some((_, lo, _, hi)) = model.get(kind) else {
@@ -1609,7 +1615,7 @@ pub fn run(given: &[PathBuf], check: bool) -> Result<()> {
     let path = root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/Measured.lua");
     let facts = std::fs::read_to_string(root.join("mod/ZedWatch/common/media/lua/client/ZedWatch/GameFacts.lua")).context("read GameFacts.lua")?;
     let weapons = std::fs::read_to_string(root.join("tests/arena/weapons.lua")).context("read weapons.lua")?;
-    let text = measured(&evidence(&root, given)?, &facts, &weapons)?;
+    let (text, _) = measured(&evidence(&root, given)?, &facts, &weapons, None)?;
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     if check {
         if current != text {
