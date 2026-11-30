@@ -1359,6 +1359,12 @@ T.case("the engine's count of blows: from the fourth, each does (how many less t
     T.eq(Rules.blowsToKill(1.9, 0.25), 5, "fresh")
     T.eq(Rules.blowsToKill(1.9, 0.25, 2), 3, "two taken")
     T.eq(Rules.blowsToKill(1.9, 0), 1e9, "never")
+    T.eq(Rules.blowsToKill(0, 0), 0, "already dead")
+    -- Three plain hits, then 1.5 times the integers 2 through 999.
+    local damage = 1 / 1048576
+    local total = (3 + 1.5 * (999 * 1000 / 2 - 1)) * damage
+    T.eq(Rules.blowsToKill(total, damage), 1001, "last hit meets health")
+    T.eq(Rules.blowsToKill(total + damage, damage), 1002, "one further hit")
 end)
 
 T.case("standing blows on one zombie add up as the engine counts them", function()

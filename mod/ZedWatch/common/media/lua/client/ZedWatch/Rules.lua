@@ -912,13 +912,21 @@ end
 -- How many blows, each doing `perBlow` but for that, take `health` off a zombie that has taken
 -- `taken` before (a whole number; a huge one if they never do).
 function Rules.blowsToKill(health, perBlow, taken, R)
+    if health <= 0 then return 0 end
     if (perBlow or 0) <= 0 then return 1e9 end
-    local n, sum = 0, 0
-    repeat
-        n = n + 1
-        sum = sum + perBlow * Rules.hitWeight((taken or 0) + n, R)
-    until sum >= health - 1e-9 or n >= 1000
-    return n
+    R, taken = R or Rules.engine, taken or 0
+    local target = health - 1e-9
+    local plain = math.max(0, R.repeatFrom - 1 - taken)
+    if target <= plain * perBlow then return math.max(1, math.ceil(target / perBlow)) end
+    local left = target - plain * perBlow
+    -- The next n weights sum to repeatTimes * n * (offset + n/2).
+    local offset = taken + plain - R.repeatLess + 0.5
+    -- Scale before squaring so a tiny per-blow damage can still give a finite count.
+    local span = math.sqrt(left) / math.sqrt(perBlow) * math.sqrt(2 / R.repeatTimes)
+    local ratio = offset / span
+    local n = math.floor(span / (math.sqrt(1 + ratio * ratio) + ratio) + 0.5)
+    if perBlow * n * R.repeatTimes * (offset + n * 0.5) < left then n = n + 1 end
+    return plain + n
 end
 
 -- The health of a zombie of the sandbox's `toughness` (default: normal) when its own is not known.
