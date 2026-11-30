@@ -1917,21 +1917,12 @@ end
 -- on it, going on as it goes, before it could have an answer to them (answerIn) are the plan's too. Nothing else of
 -- it counts.
 Sim.AFTER = 1.5 -- (s: no longer)
-local function after(w, opts)
+local function after(w, opts, till)
     local me, out = w.me, w.out
-    local from, till = w.t, nil
-    for _, z in ipairs(w.zs) do
-        if not z.dead then
-            local eta, answer = Sim.eta(w, z, me.x, me.y), answerIn(w, z)
-            z.due = from + answer
-            if eta < answer and (not till or from + eta > till) then till = from + eta end
-        end
-    end
-    if not till then return end
     local kept = {}
     for k, v in pairs(out) do kept[k] = v end
     if me.moving and not me.engage then me.stopAt = math.huge end
-    till = math.min(till, from + Sim.AFTER) + Sim.DT
+    till = math.min(till, w.t + Sim.AFTER) + Sim.DT
     while w.t < till and out.bites == 0 do
         Sim.step(w)
         if opts.watch then opts.watch(w) end
@@ -1945,12 +1936,20 @@ end
 -- most urgent one counts `answered` of its weight when we are free in time to answer it),
 -- `overload` (zombies coming too fast to answer one at a time) and `progress` toward
 -- opts.goal.
-function Sim.result(w, opts)
+function Sim.result(w, opts, playAfter)
     opts = opts or {}
     local out = w.out
-    local etas = {}
+    local etas, till = {}, nil
     for _, z in ipairs(w.zs) do
-        if not z.dead then etas[#etas + 1] = Sim.eta(w, z, w.me.x, w.me.y) end
+        if not z.dead then
+            local eta = Sim.eta(w, z, w.me.x, w.me.y)
+            etas[#etas + 1] = eta
+            if playAfter then
+                local answer = answerIn(w, z)
+                z.due = w.t + answer
+                if eta < answer and (not till or w.t + eta > till) then till = w.t + eta end
+            end
+        end
     end
     table.sort(etas)
     local freeIn = math.max(0, math.max(w.me.free, w.me.shoveFrom) - w.t)
@@ -1984,6 +1983,7 @@ function Sim.result(w, opts)
         if gl > 1e-6 then out.progress = ((w.me.x - w.x0) * gx + (w.me.y - w.y0) * gy) / gl end
     end
     out.x, out.y = w.me.x, w.me.y
+    if till then after(w, opts, till) end
     return out
 end
 
@@ -2039,9 +2039,7 @@ function Sim.play(state, plan, opts)
         if opts.watch then opts.watch(w) end
         if stopOnBite and out.bites > 0 then break end
     end
-    local result = Sim.result(w, opts)
-    if out.bites == 0 then after(w, opts) end
-    return result
+    return Sim.result(w, opts, out.bites == 0)
 end
 
 -- What a sensor sees of the world: entries shaped like Sense's snapshot entries, so decision
