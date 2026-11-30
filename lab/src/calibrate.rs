@@ -1325,7 +1325,8 @@ fn quick(text: &str) -> Vec<String> {
             let back = last.is_some_and(|l| now.0 < l.0 || now.1 < l.1);
             if back || now.1 - from.1 >= WINDOW_MS {
                 finish(&mut lines, first, if back { last } else { Some(now) }, &mut joined);
-                if back {
+                // A late command acknowledgement can take the stamp back within the same game.
+                if last.is_some_and(|l| now.0 < l.0) {
                     joined = false;
                 }
                 first = Some(now);
@@ -1343,16 +1344,16 @@ fn quick(text: &str) -> Vec<String> {
 fn fps(text: &str) -> Option<f64> {
     let mut rates = Vec::new();
     let mut first = None;
-    let mut last: Option<(u64, u64)> = None;
+    let mut last = None;
     for (frame, stamp) in text.lines().filter_map(frame_and_stamp) {
         let (f0, t0) = *first.get_or_insert((frame, stamp));
-        if last.is_some_and(|(f, t)| frame < f || stamp < t) {
+        if last.is_some_and(|f| frame < f) {
             first = Some((frame, stamp));
-        } else if stamp - t0 >= 30_000 {
+        } else if stamp.saturating_sub(t0) >= 30_000 {
             rates.push((frame - f0) as f64 * 1000.0 / (stamp - t0) as f64);
             first = Some((frame, stamp));
         }
-        last = Some((frame, stamp));
+        last = Some(frame);
     }
     if rates.is_empty() {
         return None;
@@ -1923,6 +1924,15 @@ x [ZWLAB] PSTATE 6000 IdleState - face=1.00,0.00
         let log = before.clone() + &after;
         assert_eq!(quick(&log), vec![before, after]);
         assert_eq!(fps(&log), Some(25.0)); // Only the second session lasted 30 seconds.
+    }
+
+    #[test]
+    fn a_late_acknowledgement_belongs_to_the_same_trace() {
+        let log = "LOG : Lua f:1 st:1> [ZWLAB] PSTATE 1795000001000 IdleState -\n\
+                   LOG : Lua f:26 st:2> [ZWLAB] ACK 1795000000000 ok\n\
+                   LOG : Lua f:751 st:3> [ZWLAB] PSTATE 1795000031000 IdleState -\n";
+        assert_eq!(quick(log), [log]);
+        assert_eq!(fps(log), Some(25.0)); // 750 frames in 30 s.
     }
 
     #[test]
