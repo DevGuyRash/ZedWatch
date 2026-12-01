@@ -47,6 +47,7 @@ local function clearTransient(ctl)
     ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
     ctl.climb, ctl.tie, ctl.wall, ctl.throw, ctl.throwAt = nil, nil, nil, nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
+    ctl.hideFailed = nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.plan, ctl.planning = nil, nil, nil
     ctl.watch, ctl.blockedT, ctl.motor.noSteerUntil = nil, nil, nil

@@ -12,6 +12,7 @@
 //   formula <class>.<variable> <c1> <c2> ...     the same of the callback a class registers for an
 //                                                animation variable (a lambda, whose own compiled
 //                                                name changes; its variable's does not)
+//   cover <sprite> <percent> <direction>         paired close-sneak bonuses from IsoZombie.<clinit>
 //   moodle <NAME> <t1> <t2> <t3> <t4> <t5>       every moodle's level thresholds
 //                                                (zombie.characters.Moodles.MoodleStat: minimum,
 //                                                lowest, moderate, highest, maximum)
@@ -32,6 +33,7 @@ import java.lang.classfile.CodeElement;
 import java.lang.classfile.Instruction;
 import java.lang.classfile.Label;
 import java.lang.classfile.MethodModel;
+import java.lang.classfile.Opcode;
 import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.FieldInstruction;
@@ -93,6 +95,10 @@ public final class FactsProbe {
         { "zombie.GameTime", "getThirtyFPSMultiplier", "0", "float" },
         { "zombie.characters.IsoGameCharacter", "attackFromWindowsLunge", "1", "all" },
         { "zombie.characters.IsoZombie", "shouldDoFenceLunge", "0", "all" },
+        { "zombie.characters.IsoZombie", "isVehicleBetween", "3", "float" },
+        { "zombie.popman.NetworkZombieManager", "canSpotted", "1", "float" },
+        { "zombie.characters.IsoZombie", "spottedNew", "2", "all" },
+        { "zombie.characters.IsoGameCharacter", "getSneakSpotMod", "0", "float" },
         { "zombie.characters.IsoZombie", "updateVisionRadius", "0", "float" },
         { "zombie.characters.IsoZombie", "getVisionRadiusAdjusted", "3", "float" },
         { "zombie.characters.IsoPlayer", "DoFootstepSound", "1", "all" },
@@ -133,7 +139,7 @@ public final class FactsProbe {
         { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
         { "zombie.ai.states.ThumpState", "*", "a thump lands a blow on the door at its clip's ThumpFrame event, one kind of thump picked as it starts (GameFacts.thumps, Rules.doorHolds)" },
         { "zombie.iso.objects.IsoDoor", "Thump", "a blow does the zombie's strength off the door's health only with two or more zombies within 1.5 tiles of the thumper, and twice their number more under superhuman strength; a smart zombie opens a door that is not locked (Rules.doorHolds)" },
-        { "zombie.characters.IsoZombie", "DoZombieStats", "a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength); its memory: long 1250, normal 800, short 500, none 25 ticks, random any of them, random but long the last three (Rules.engine.memory)" },
+        { "zombie.characters.IsoZombie", "DoZombieStats", "a zombie's strength by the sandbox's lore: superhuman 5, normal 3, weak 1, random 1 to 4 (Rules.engine.zombieStrength); its memory: long 1250, normal 800, short 500, none 25 ticks, random any of them, random but long the last three (Rules.engine.memory); random sight draws 1 to 3 or 2 to 3 (Rules.sightClasses)" },
         { "zombie.iso.objects.IsoWindow", "Thump", "each blow takes the zombie's strength off the window's health, one zombie alone or not, and it breaks when that is gone; a smart zombie opens one that is not locked (Rules.windowHolds)" },
         { "zombie.iso.IsoMovingObject", "getSurroundingThumpers", "the zombies within 1.5 tiles of the thumper, itself among them (Rules.doorHolds)" },
         { "zombie.ai.states.ZombieOnGroundState", "*", "a downed zombie lies until its reanimate timer runs out, and one stood on has it started again whenever it is all but out (Rules.pin, Sim, Sense.lieLeft)" },
@@ -198,7 +204,14 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "getVisionRadiusAdjusted", "... by the sandbox's or its own sight: eagle eyes 1.75 times, poor 0.35 (GameFacts.formulas, Rules.visionRadius)" },
         { "zombie.characters.IsoPlayer", "DoFootstepSound", "how loud the survivor's footsteps are at each gait (GameFacts.formulas, Rules.footstepRadius)" },
         { "zombie.characters.IsoGameCharacter", "DoFootstepSound", "how far footsteps carry: their loudness, traits, shoes, Lightfoot and Nimble, ten tiles a unit, half in a room (GameFacts.formulas, Rules.footstepRadius)" },
-        { "zombie.characters.IsoZombie", "spottedNew", "one that has spotted its target finds it again every update for a while, through walls, unless beyond its vision radius, facing away, or the target sneaks behind cover (Rules.visionRadius, Rollout)" },
+        { "zombie.popman.NetworkZombieManager", "canSpotted", "network acquisition states and competing target distance (Sense, Rules.spotScore)" },
+        { "zombie.characters.IsoZombie", "isVehicleBetween", "segment for vehicle concealment (Sense, Rules.spotScore)" },
+        { "zombie.characters.IsoPlayer", "updateLOS", "ordinary local sight opportunities (Sense, Rules.spotScore)" },
+        { "zombie.characters.IsoZombie", "closeSneakBonusCoeff", "first matching cover sprite (Sense, Rules.spotScore)" },
+        { "zombie.characters.IsoZombie", "getObstacleMod", "direction and adjacent square for sneak cover (Sense, Rules.spotScore)" },
+        { "zombie.characters.IsoZombie", "spottedNew", "ordinary sight score and timed draw (Rules.spotScore, Rules.spotChance); forced checks override facing and the Manhattan cutoff before cover (Rollout approximates pursuit with radius and memory)" },
+        { "zombie.characters.IsoGameCharacter", "getSneakSpotMod", "spotting multiplier by Sneak level (GameFacts.formulas, Rules.spotScore)" },
+        { "zombie.characters.IsoZombie", "<clinit>", "cover sprites, their directions and spotting bonuses (GameFacts.cover, Rules.spotScore)" },
         { "zombie.characters.IsoZombie", "checkClimbOverFenceHit", "a blow on one that has come over the top, not on the floor yet, puts it there (Sim)" },
         { "zombie.characters.IsoZombie", "checkClimbThroughWindowHit", "the same through a window (Sim)" },
         { "zombie.characters.IsoZombie", "climbFenceWindowHit", "... on its front (Sim)" },
@@ -242,6 +255,18 @@ public final class FactsProbe {
             for (String name : fields(f[0], f[1], Integer.parseInt(f[2]), f[3])) line.append(' ').append(name);
             System.out.println(line);
         }
+        StringBuilder states = new StringBuilder("fields NetworkZombieManager.canSpotted State");
+        for (MethodModel m : load("zombie.popman.NetworkZombieManager").methods()) {
+            if (!m.methodName().stringValue().equals("canSpotted")) continue;
+            for (CodeElement e : m.code().orElseThrow()) {
+                if (e instanceof InvokeInstruction call && call.name().stringValue().equals("instance")) {
+                    String owner = call.owner().asInternalName();
+                    states.append(' ').append(owner.substring(owner.lastIndexOf('/') + 1));
+                }
+            }
+        }
+        System.out.println(states);
+        cover();
         for (String[] f : FINGERPRINTS) {
             System.out.println("fingerprint " + shortName(f[0]) + "." + f[1] + " " + fingerprint(f[0], f[1]) + " " + f[2]);
         }
@@ -276,6 +301,47 @@ public final class FactsProbe {
         }
         if (!found) throw new IllegalStateException("no method " + className + "." + method + " with " + params + " parameters");
         return out;
+    }
+
+    private static boolean calls(Instruction instruction, String owner, String name) {
+        return instruction instanceof InvokeInstruction call && call.opcode() == Opcode.INVOKESTATIC
+                && call.owner().asInternalName().equals(owner) && call.name().stringValue().equals(name);
+    }
+
+    // Work back from the named putstatic through Map.ofEntries' literal entry array.
+    private static <T> Map<String, T> coverMap(List<Instruction> ops, String field, Class<T> type) {
+        for (int i = 0; i < ops.size(); i++) {
+            if (!(ops.get(i) instanceof FieldInstruction f) || f.opcode() != Opcode.PUTSTATIC
+                    || !f.owner().asInternalName().equals("zombie/characters/IsoZombie") || !f.name().stringValue().equals(field)) continue;
+            int pos = i - 1;
+            if (!calls(ops.get(pos--), "java/util/Map", "ofEntries")) break;
+            Map<String, T> entries = new HashMap<>();
+            while (ops.get(pos).opcode() == Opcode.AASTORE) {
+                pos--;
+                if (!calls(ops.get(pos--), "java/util/Map", "entry")) break;
+                if (type == Float.class && !calls(ops.get(pos--), "java/lang/Float", "valueOf")) break;
+                if (!(ops.get(pos--) instanceof ConstantInstruction value) || !type.isInstance(value.constantValue())
+                        || !(ops.get(pos--) instanceof ConstantInstruction key) || !(key.constantValue() instanceof String sprite)
+                        || !(ops.get(pos--) instanceof ConstantInstruction index) || !(index.constantValue() instanceof Integer)
+                        || ops.get(pos--).opcode() != Opcode.DUP) break;
+                if (entries.put(sprite, type.cast(value.constantValue())) != null) throw new IllegalStateException("duplicate " + sprite + " in " + field);
+            }
+            if (ops.get(pos) instanceof NewReferenceArrayInstruction array && array.componentType().asInternalName().equals("java/util/Map$Entry")
+                    && ops.get(pos - 1) instanceof ConstantInstruction count && Integer.valueOf(entries.size()).equals(count.constantValue())) return entries;
+            break;
+        }
+        throw new IllegalStateException("cannot read IsoZombie." + field + " from its static initializer");
+    }
+
+    private static void cover() throws Exception {
+        MethodModel init = load("zombie.characters.IsoZombie").methods().stream().filter(m -> m.methodName().stringValue().equals("<clinit>")).findFirst().orElseThrow();
+        List<Instruction> ops = init.code().orElseThrow().elementList().stream().filter(Instruction.class::isInstance).map(Instruction.class::cast).toList();
+        var directions = coverMap(ops, "temporaryMapCloseSneakBonusDir", String.class);
+        var percents = coverMap(ops, "temporaryMapCloseSneakBonusValue", Float.class);
+        if (!directions.keySet().equals(percents.keySet())) throw new IllegalStateException("IsoZombie's cover maps name different sprites");
+        for (String sprite : directions.keySet()) {
+            System.out.println("cover " + sprite + " " + percents.get(sprite) + " " + directions.get(sprite));
+        }
     }
 
     // The constants a method's bytecode loads, in order: the float literals (ldc), or with `all`

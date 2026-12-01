@@ -24,8 +24,8 @@ end
 -- LosUtil.TestResults is an inner enum Lua cannot index, so results are compared by name.
 -- Sight passes through open doors and windows (zombies see through glass) but not walls or
 -- closed doors.
-function Sense.sightClear(cell, x0, y0, x1, y1, z)
-    local r = tostring(LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z, false))
+function Sense.sightClear(cell, x0, y0, x1, y1, z, z1)
+    local r = tostring(LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z1 or z, false))
     return r ~= "Blocked" and r ~= "ClearThroughClosedDoor"
 end
 
@@ -195,6 +195,32 @@ function Sense.world(player, climbs)
         return v
     end
 
+    -- Cache RGB and the first matching cover sprite for each face in object-list order for this plan.
+    local tiles = {}
+    function w:spotTile(x, y, z)
+        local k = key(x, y, z)
+        if tiles[k] then return tiles[k] end
+        local tile = { light = 1 }
+        tiles[k] = tile
+        local sq = squareAt(x, y, z)
+        if not sq then return tile end
+        tile.indoors = sq:getRoom() ~= nil
+        sq:cacheLightInfo()
+        local rgb = sq:getLightInfo(player:getPlayerNum())
+        if rgb then tile.light = (rgb:getR() + rgb:getG() + rgb:getB()) / Rules.facts.formulas["IsoZombie.spottedNew"][3] end
+        local objects = sq:getObjects()
+        for i = 0, objects:size() - 1 do
+            local sprite = objects:get(i):getSprite()
+            local cover = sprite and Rules.facts.cover[sprite:getName()]
+            if cover then
+                for _, dir in ipairs({ "N", "S", "W", "E" }) do
+                    if not tile[dir] and (cover[2] == "all" or cover[2]:find(dir, 1, true)) then tile[dir] = cover[1] end
+                end
+            end
+        end
+        return tile
+    end
+
     function w:indoors(x, y, z)
         local k = key(x, y, z)
         local v = self.ind[k]
@@ -206,8 +232,26 @@ function Sense.world(player, climbs)
         return v
     end
 
-    function w:losClear(x0, y0, x1, y1, z)
-        return Sense.sightClear(cell, x0, y0, x1, y1, z)
+    local vehicles, start, finish, hit
+    function w:vehicleBetween(watcher, x, y, z, pause)
+        if not vehicles then
+            vehicles = ArrayList.new()
+            vehicles:addAll(cell:getVehicles())
+            start, finish, hit = Vector3f.new(), Vector3f.new(), Vector3f.new()
+        end
+        if vehicles:isEmpty() then return false end
+        local lift = Rules.facts.formulas["IsoZombie.isVehicleBetween"][1]
+        start:set(x, y, z + lift)
+        finish:set(watcher.x, watcher.y, watcher.z + lift)
+        for i = 0, vehicles:size() - 1 do
+            if pause then pause() end
+            if vehicles:get(i):getIntersectPoint(start, finish, hit) then return true end
+        end
+        return false
+    end
+
+    function w:losClear(x0, y0, x1, y1, z, z1)
+        return Sense.sightClear(cell, x0, y0, x1, y1, z, z1)
     end
 
     -- (`climbs`: over tall fences too.)
@@ -222,6 +266,57 @@ function Sense.world(player, climbs)
     end
 
     return w
+end
+
+-- Ordinary sight opportunities for one hide plan. A remote zombie can still acquire the survivor on its owner.
+local acquisitionStates = { [""] = true }
+for _, state in ipairs(Rules.facts.fields["NetworkZombieManager.canSpotted"]) do acquisitionStates[state] = true end
+function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon)
+    local lore = SandboxVars and SandboxVars.ZombieLore or {}
+    local climate, time = getClimateManager(), getGameTime()
+    local p = { view = time:getViewDist(), viewMax = time:getViewDistMax(), legacy = lore.SpottedLogic == false,
+        multiplier = time:getMultiplier(), frameSeconds = time:getRealworldSecondsSinceLastUpdate(),
+        inactive = time:isZombieInactivityPhase(),
+        aiming = player:isAiming(), sneakMod = player:getSneakSpotMod(),
+        conspicuous = player:hasTrait(CharacterTrait.CONSPICUOUS), inconspicuous = player:hasTrait(CharacterTrait.INCONSPICUOUS) }
+    local doomSight, sight = Rules.sightClasses(tonumber(lore.Sight))
+    local daylight = math.min(climate:getDayLightStrength(), climate:getAmbient())
+    local rain, fog = climate:getRainIntensity(), climate:getFogIntensity()
+    local watchers, index = {}, player:getPlayerNum()
+    if player:isGhostMode() then return p, watchers end
+    local range = reach + math.max(p.view, hearing or 0)
+    for _, entry in ipairs(entries) do
+        if pause then pause() end
+        local speed = entry.speed or model:zombieSpeed(entry.class, entry.walk)
+        if entry.hunting or entry.targetsMe or entry.dist <= range + speed * (horizon or 0) + Rules.engine.lungeRange then
+            local z = entry.id
+            local sq = z:getCurrentSquare()
+            if sq then
+                entry.speed = speed
+                entry.lunge = entry.lunge or model:lungeSpeed(entry.class, entry.walk)
+                local worn, eating = z:getWornItemsVisionModifier(), z:getEatBodyTarget() ~= nil
+                local target = z:getTarget()
+                local targetSquare = target and target:getCurrentSquare()
+                local light = targetSquare and instanceof(target, "IsoPlayer") and targetSquare:getLightLevel(target:getPlayerNum()) or daylight
+                local w = { entry = entry, x = entry.x, y = entry.y, z = entry.z, worn = worn, eating = eating, sight = sight,
+                    doomSight = doomSight, doomRadius = Rules.visionRadius(light, rain, fog, doomSight, worn, false),
+                    here = sq:isCouldSee(index) or z:couldSeeHeadSquare(player) or (not player:isAsleep() and
+                        (sq:isCanSee(index) or z:canSeeHeadSquare(player))),
+                    radius = Rules.visionRadius(light, rain, fog, sight, worn, eating) }
+                w.lx, w.ly = Sense.look(z)
+                if target and target ~= player then w.targetDistance = math.abs(target:getX() - w.x) + math.abs(target:getY() - w.y) end
+                local eligible = not z:isUseless() and not z:isReanimatedForGrappleOnly() and not sq:has(IsoFlagType.smoke)
+                if isClient() and not entry.remote and target ~= player then
+                    eligible = eligible and acquisitionStates[entry.state] and (not target or
+                        (target:getX()-w.x)^2 + (target:getY()-w.y)^2 >= Rules.facts.formulas["NetworkZombieManager.canSpotted"][1])
+                end
+                w.eligible = eligible == true
+                w.recent = target and z:isTargetLocationKnown()
+                watchers[#watchers + 1] = w
+            end
+        end
+    end
+    return p, watchers
 end
 
 -- Zombie speed class from the replicated walk type, using the game's own classifier.
@@ -991,10 +1086,9 @@ function Sense.snapshot(player, ctl)
         local climate = getClimateManager()
         local rain, fog = climate and climate:getRainIntensity() or 0, climate and climate:getFogIntensity() or 0
         local lore = Sense.lore()
-        local sight = lore.sight or 2
-        local keenest = (sight == 1 or sight == 4) and 1 or (sight == 3 and 3 or 2)
+        local keenest, sight = Rules.sightClasses(lore.sight)
         me.seeRadius = { doom = Rules.visionRadius(light, rain, fog, keenest),
-            normal = Rules.visionRadius(light, rain, fog, (sight == 1 or sight == 3) and sight or 2) }
+            normal = Rules.visionRadius(light, rain, fog, sight) }
         me.forget = Rules.forget(lore)
         -- How loud its steps are (Rules.footstepRadius): the engine's own Lightfoot, Nimble and sneak shares, its traits, its
         -- shoes, and whether it is in a room.
@@ -1118,12 +1212,13 @@ end
 
 -- Building entries near the player: doors and windows between an outside square and a
 -- building square. Used as planner points of interest and as targets for securing.
-function Sense.entries(player, radius)
+function Sense.entries(player, radius, pause)
     local out = {}
     local px, py, pz = math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ())
     local seen = {}
     for dy = -radius, radius do
         for dx = -radius, radius do
+            if pause then pause() end
             local sq = getCell():getGridSquare(px + dx, py + dy, pz)
             if sq and sq:getBuilding() then
                 for _, dir in ipairs({ IsoDirections.N, IsoDirections.S, IsoDirections.E, IsoDirections.W }) do

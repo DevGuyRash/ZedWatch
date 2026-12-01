@@ -1065,18 +1065,86 @@ end
 -- How far a zombie sees its target (IsoZombie.updateVisionRadius and getVisionRadiusAdjusted): 20 tiles, less the larger
 -- of the darkness on the target's square (5 tiles for no light at all) and the weather's (2.5 for full rain, 7 for full
 -- fog), times 1.75 for eagle eyes and 0.35 for poor ones (`sight`: the sandbox's Sight, 1 eagle, 3 poor), never under 10
--- nor over 20 tiles. Within it one that has spotted the survivor finds it again every update while it remembers it,
--- walls or not (IsoZombie.spottedNew: no line of sight is asked); out of it, it loses it. `light`: the square's light
--- level for the player, 0 to 1; `rain`, `fog`: their intensities, 0 to 1.
+-- nor over 20 tiles. First acquisition uses ambient daylight unless the zombie already targets a player. Rollout
+-- uses the target-lit radius and memory span as its coarse forecast of losing a pursuer. A forced engine check
+-- can override the ordinary score beyond this radius.
 local vision = Facts.formulas["IsoZombie.updateVisionRadius"]
 local visionBy = Facts.formulas["IsoZombie.getVisionRadiusAdjusted"]
-function Rules.visionRadius(light, rain, fog, sight)
+function Rules.sightClasses(sight)
+    if sight == 4 then return 1, 2 end
+    if sight == 1 or sight == 3 then return sight, sight end
+    return 2, 2
+end
+
+function Rules.visionRadius(light, rain, fog, sight, worn, eating)
     -- (updateVisionRadius loads 2.5 and 7 for rain and fog, 5 for darkness twice, then 10 and 20 for the clamp;
     -- getVisionRadiusAdjusted 20, then 1.75 and 0.35 for eagle and poor eyes.)
     local dark = (1 - math.max(0, math.min(1, light or 1))) * vision[3]
     local r = visionBy[1] - math.max(dark, vision[1] * (rain or 0) + vision[2] * (fog or 0))
     if sight == 1 then r = r * visionBy[2] elseif sight == 3 then r = r * visionBy[3] end
+    r = r / (worn or 1)
+    if eating then r = r * visionBy[4] end
     return math.max(vision[5], math.min(vision[6], r))
+end
+
+-- Base probability per engine tick of an ordinary acquisition, conditional on an eligible LOS update.
+-- f indexes the loads of spottedNew in execution order. Forced memory calls belong to pursuers.
+local f = Facts.formulas["IsoZombie.spottedNew"]
+local sneak = Facts.formulas["IsoGameCharacter.getSneakSpotMod"]
+Rules.spotWalk = f[32]
+Rules.spotMovingWorst = f[36]
+function Rules.spotScore(w, p, x, y, z, light, cover, sneaking, movement, doom, vehicle)
+    local dx, dy = x - w.x, y - w.y
+    local manhattan = math.abs(dx) + math.abs(dy)
+    if manhattan > (doom and w.doomRadius or w.radius) or (not doom and w.targetDistance and manhattan > w.targetDistance) then return 0 end
+    local d = math.sqrt(dx * dx + dy * dy)
+    if d > p.view then return 0 end
+    local a = math.min(f[9] * d, p.viewMax)
+    local score = f[1] * math.min(1, math.max(0, light)) / (1 + f[6] * math.abs(z - w.z))
+    if a > f[11] then
+        local dot = doom and 1 or (dx * w.lx + dy * w.ly) / d
+        if dot < f[12] then return 0
+        elseif dot < f[14] then score = score / f[15]
+        elseif dot < f[16] then score = score / f[17]
+        elseif dot < f[18] then score = score / f[19]
+        elseif dot <= f[20] then score = score * f[21]
+        elseif dot <= f[22] then score = score * f[23]
+        elseif dot <= f[24] then score = score * f[25]
+        else score = score * f[26] end
+    end
+    score = score * (movement == f[32] and f[33] or movement == f[34] and f[35] or movement == f[36] and f[37] or f[31])
+    if a < f[38] and not sneaking and (doom or not p.aiming) then score = score * f[39] end
+    if sneaking then score = score * (p.sneakMod or sneak[1] * sneak[12]) end
+    if doom or w.recent then score = score * f[44] end
+    local sight = doom and w.doomSight or w.sight
+    if sight == f[45] then score = score * f[46] elseif sight == f[47] then score = score * f[48] end
+    if p.inactive and not doom then score = score * f[49] end
+    if p.conspicuous then score = score * f[52] elseif p.inconspicuous then score = score * f[51] end
+    if sneaking then score = score * (1 - cover / f[1]) end
+    if vehicle then score = score * (d < f[54] and f[55] or 0) end
+    score = score / (w.worn or 1)
+    if w.eating and not doom then score = score * f[59] end
+    return math.min(f[61], math.floor(score)) / f[62]
+end
+
+-- Round to a Java float at the discrete draw boundaries. Called once per distinct score in a plan.
+local function float(x)
+    if x == 0 then return 0 end
+    local power = 2 ^ math.floor(math.log(x) / math.log(2))
+    if power > x then power = power / 2 end
+    -- Adding a double 29 exponent bits higher leaves 24 significant bits of x, rounded to nearest even.
+    local shift = power * 2^29
+    return (shift + x) - shift
+end
+
+function Rules.spotChance(base, multiplier)
+    if base == 0 or multiplier <= 0 then return 0 end
+    local threshold = float(float(1 - float(1 - float(base)) ^ multiplier) * f[67])
+    -- k / 100 is rounded to float before the strict comparison. Only the integer nearest the boundary
+    -- needs checking; every smaller k wins and every larger one loses.
+    local k = math.floor(threshold * f[69] + 0.5)
+    if float(k / f[69]) < threshold then k = k + 1 end
+    return math.min(k, f[68]) / f[68]
 end
 
 -- How far the survivor's footsteps carry, in tiles (IsoPlayer.DoFootstepSound, IsoGameCharacter.DoFootstepSound): a

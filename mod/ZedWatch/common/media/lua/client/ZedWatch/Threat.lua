@@ -20,7 +20,7 @@ local Threat = {}
 Threat.CALM, Threat.AWARE, Threat.THREAT, Threat.DANGER, Threat.CRITICAL = 0, 1, 2, 3, 4
 Threat.LEVEL_NAME = { [0] = "calm", "aware", "threat", "danger", "critical" }
 
-Threat.AWARE_RADIUS = 18       -- idle zombies inside this radius make the area "aware"
+local maxSight = Rules.visionRadius(1, 0, 0, 1)
 Threat.MAX_CONSIDERED = 60     -- planning looks at the nearest zombies only (big hordes)
 Threat.STAIRS_DETOUR = 6       -- extra tiles for a pursuer one floor away (find the stairs)
 Threat.WATCH_GAP = 1           -- seconds a zombie may go unwatched and still be timed from when it was last seen
@@ -138,7 +138,9 @@ function Threat.assess(snap, model, memory)
         carFor = Rules.carHolds(me.vehicle, k, me.vehicle.lore, Rules.doom)
         s.carFor = carFor
     end
+    local sightNearby = false
     for _, z in ipairs(snap.zeds) do
+        if z.dist <= maxSight then sightNearby = true end
         -- A pursuer one floor up or down is still coming, by way of the stairs.
         if z.z ~= nil and z.z ~= me.z and math.abs(z.z - me.z) == 1 and z.targetsMe and not z.down then
             z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
@@ -208,7 +210,7 @@ function Threat.assess(snap, model, memory)
         s.level = Threat.DANGER
     elseif #s.engaged > 0 then
         s.level = Threat.THREAT
-    elseif s.nearest < Threat.AWARE_RADIUS then
+    elseif sightNearby then
         s.level = Threat.AWARE
     end
     s.sinceSeen = now - memory.lastSeenT

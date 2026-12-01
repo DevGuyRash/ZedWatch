@@ -74,7 +74,7 @@ end
 
 -- The moment as a coarse world. `v` is a view (Brain's: me, summary, prof, character, learned, toughness, walk, run,
 -- sprint, busy).
-function Rollout.cast(v, R)
+function Rollout.cast(v, R, watchers, pause)
     local me, prof = v.me, v.prof
     local tm = Rules.timed(prof, v.character, R)
     local doom = R.name == "doom"
@@ -127,22 +127,24 @@ function Rollout.cast(v, R)
     if shut then
         local k = 0
         for _, z in ipairs(v.summary.all) do
-            if z.shutOut and not z.dead and not z.down then k = k + 1 end
+            if z.shutOut and not z.dead and not z.down and (not watchers or not z.z or z.z == me.z) then k = k + 1 end
         end
-        opens, gate = Rules.shutHolds(shut, k, R)
+        opens, gate = Rules.shutHolds(shut, v.outsideCount or k, R)
         c.inside = shut.inside
     end
     local list, key = {}, {}
+    local sort = not watchers or gate or #v.summary.all > Rollout.ZEDS
     for _, z in ipairs(v.summary.all) do
-        if not z.otherFloor and not z.dead and not (z.shutOut and not gate) then
+        if (watchers or not z.otherFloor) and not z.dead and (watchers or not z.shutOut or gate) then
             list[#list + 1] = z
-            key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0)
+            if sort then key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0) end
         end
     end
-    Order.sort(list, function(a, b) return key[a] < key[b] end)
+    if sort then Order.sort(list, function(a, b) return key[a] < key[b] end) end
     local n = min(#list, Rollout.ZEDS)
     local queued = -huge   -- (when the last one came in through the gate)
     for i = 1, n do
+        if pause then pause() end
         local z = list[i]
         local held = z.stateFor or 0
         local wait, floor, stays = 0, false, false
@@ -162,20 +164,30 @@ function Rollout.cast(v, R)
         -- One that has not noticed the survivor, or stands off: at the worst it comes in the moment noticing takes; as
         -- likely as not it stays where it is until the survivor is on it.
         -- (A pursuer knocked down is still one: it comes again once it is up.)
-        local after = z.engaged or z.hunting
+        local after = z.engaged or z.hunting or (watchers and z.targetsMe)
         if not after then
-            if doom then wait = wait + Threat.NOTICE else stays = true end
-        elseif not doom and not z.down and not z.staggered and Combat.staying(z) then
+            if doom then
+                -- A wander can close the distance and acquire on the way, even out of sight now.
+                -- Give it the entire approach in the adverse play; ordinary acquisition ranks cover.
+                if not watchers then wait = wait + Threat.NOTICE end
+            else
+                stays = true
+            end
+        elseif not watchers and not doom and not z.down and not z.staggered and Combat.staying(z) then
             stays = true
         end
         c.zx[i], c.zy[i], c.zv[i] = z.x, z.y, max(z.speed or 0.6, 0.05)
-        if z.shutOut then
+        if z.shutOut and (not watchers or not z.z or z.z == me.z) then
             -- (At the gate once it has walked there and those before it are through, and in when the gate gives. The
             -- survivor going out of the room opens the door on it where it is: `zg`, the wait it has of its own.)
-            local through = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
-            queued = through
-            c.zx[i], c.zy[i], c.zd[i], c.zg[i] = gate.x, gate.y, true, wait
-            wait = through
+            c.zd[i], c.zg[i] = true, wait
+            if gate then
+                wait = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
+                queued = wait
+                c.zx[i], c.zy[i] = gate.x, gate.y
+            else
+                wait = huge
+            end
         end
         c.zl[i] = z.crawling and 0 or max(z.speed or 0, z.lunge and z.lunge * R.lungeShare or R.lungeSpeed or 0)
         if z.fence and not z.climbing then c.zcr[i] = z.fence end
@@ -208,9 +220,92 @@ local function along(path, pt, k)
     return x0 + (path.x[k] - x0) * f, y0 + (path.y[k] - y0) * f, k
 end
 
+-- First time a linear survivor segment meets an expanding circle. Squaring
+-- |offset + velocity*t| = radius + speed*t gives the smaller nonnegative root.
+local function intercept(dx, dy, vx, vy, radius, speed)
+    local c = dx*dx + dy*dy - radius*radius
+    if c <= 0 then return 0 end
+    local b = dx*vx + dy*vy - radius*speed
+    local disc = b*b - (vx*vx + vy*vy - speed*speed)*c
+    if disc < 0 then return huge end
+    local denom = sqrt(disc) - b
+    return denom > 0 and c/denom or huge
+end
+
+local function moveDelay(R, dot)
+    return dot < 0.7 and R.moveTurn or R.moveStart
+end
+
+-- An unnoticed walker may head for any point on the route. On open ground its
+-- reachable distance grows at walking pace until it can first enter lunge range.
+-- From then on allow lunge pace in any direction, even if sight breaks. A contact
+-- may land its bite. The normal play tests acquisition and the actual landing.
+local function hideDoom(c, opt, H)
+    local path, R = opt.path, c.R
+    if not path then return nil end
+    local first, complete = huge, true
+    for i = 1, c.n do
+        if opt.pause then opt.pause() end
+        if c.zd[i] or c.zw[i] > 0 or c.zb[i] or c.zcr[i] or c.zfa[i] then
+            complete = false
+        elseif not c.ref[i].z or c.ref[i].z == opt.floor then
+            local t, walked, speed = 0, 0, c.zv[i]
+            local reach = c.zc[i] and R.crawlerReach or R.biteReach
+            local lead = R.biteNear + (c.zc[i] and R.crawlerReact or R.biteLand)
+            local x, y = c.x, c.y
+            local function leg(nx, ny, seconds)
+                local dt = min(seconds, H - t, first - t)
+                if dt <= 0 then return end
+                local vx, vy = (nx-x)/seconds, (ny-y)/seconds
+                local dx, dy = x-c.zx[i], y-c.zy[i]
+                if c.zl[i] > speed then
+                    local lunge = intercept(dx, dy, vx, vy, walked + R.lungeRange, speed)
+                    if lunge <= dt then
+                        walked, speed = walked + speed*lunge, c.zl[i]
+                        dx, dy, t, dt = dx + vx*lunge, dy + vy*lunge, t+lunge, dt-lunge
+                    end
+                end
+                local touch = intercept(dx, dy, vx, vy, walked+reach, speed)
+                if touch <= dt then first = min(first, t + touch + lead) end
+                walked, t, x, y = walked + speed*dt, t+dt, nx, ny
+            end
+            local dx, dy = path.x[1]-x, path.y[1]-y
+            local len = sqrt(dx*dx+dy*dy)
+            local turn = len > 0 and moveDelay(R, (c.fx*dx + c.fy*dy)/len) or R.moveStart
+            leg(x,y,c.busy + turn)
+            -- Once across an impassable wall, a watcher still on the near side
+            -- cannot intercept any later leg. A failed climb never reaches that leg.
+            local cut
+            for _, bar in ipairs(path.bars or {}) do
+                local wall = bar.wall
+                if wall and bar.leg <= path.n and bar.holds == huge and
+                    (c.zx[i] - wall.x)*wall.dx + (c.zy[i] - wall.y)*wall.dy < 0.5 then
+                    cut = bar.leg
+                    break
+                end
+            end
+            local last = 0
+            for k = 1, cut or path.n do
+                if t >= min(H, first) then break end
+                leg(path.x[k],path.y[k],path.t[k]-last)
+                last = path.t[k]
+            end
+            if not cut and t < min(H, first) then leg(x,y,H-t) end
+        end
+    end
+    return {at=first <= H and first or nil, bites=first <= H and 1 or 0, noticed=0, exposure=0}, complete
+end
+
 function Rollout.play(c, opt)
     local R = c.R
     local H = opt.horizon or Rollout.HORIZON
+    local open
+    if opt.notice and R == Rules.doom then
+        local complete
+        open, complete = hideDoom(c, opt, H)
+        if complete then return open end
+        if open and open.at then H = open.at end
+    end
     local H0 = H
     local n = c.n
     local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
@@ -244,7 +339,8 @@ function Rollout.play(c, opt)
     local biteLead, crawlLead = R.biteNear + R.biteLand, R.biteNear + R.crawlerReact
     local shoveIn = R.shoveAfter / R.delayRate + c.shoveHitAt + R.timing
     local gaitCost = Model.enduranceCost[opt.gait or "walk"] or 0
-    local out = { bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0, blastKills = 0 }
+    local hazard = opt.notice and {}
+    local out = { noticed = 0, exposure = 0, bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0, blastKills = 0 }
     local close = huge
     local burnAt = {}
     local blast, blastDone = opt.blast, false
@@ -252,12 +348,13 @@ function Rollout.play(c, opt)
 
     local function setOff(ux, uy, t0)
         if going and gvx * ux + gvy * uy > 0 then gvx, gvy = ux, uy; return end
-        local turn = going and R.moveBack or ((fx * ux + fy * uy) < 0.7 and R.moveTurn or R.moveStart)
+        local turn = going and R.moveBack or moveDelay(R, fx * ux + fy * uy)
         going, goFrom, gvx, gvy = true, t0 + turn, ux, uy
     end
 
     local leave = opt.leave
     while t < H - 1e-9 do
+        if opt.pause then opt.pause() end
         -- Out of the room, its door is open to those behind it: they come on from where they are.
         if inRoom and not c.inside(x, y) then
             inRoom = false
@@ -288,7 +385,8 @@ function Rollout.play(c, opt)
         local near, nearD, urgent, urgentAt, lying, lyingD, stayer, stayerD
         local first, firstIn, nearest = nil, huge, huge
         local coming = 0
-        for i = 1, n do
+        -- Hide plays always step at DT and have no combat target to select.
+        for i = 1, opt.notice and 0 or n do
             if not dead[i] then
                 local dx, dy = zx[i] - x, zy[i] - y
                 local d = sqrt(dx * dx + dy * dy)
@@ -327,6 +425,48 @@ function Rollout.play(c, opt)
         if fight and out.swings == 0 and H < t + H0 then H = math.min(t + H0, H0 + Rollout.APPROACH) end
 
         local dt = (nearest < lungeRange + 2 or blowAt or urgent) and Rollout.DT or Rollout.FAR_DT
+        if opt.notice then
+            dt = min(dt, Rollout.DT, H - t)
+            -- After arrival the segment, light and footsteps are constant. On open ground a
+            -- pursuer walks to lunge range, lunges to bite reach and lands its bite. Solve this
+            -- tail once. Leave a fence crossing and a bite already in flight to the stepper.
+            if pt >= pathEnd or delay >= H then
+                local simple = true
+                for i = 1, n do
+                    if not dead[i] and (zcr[i] or bite[i] or zfa[i] or door[i]) then simple = false; break end
+                end
+                if simple then
+                    for i = 1, n do
+                        if not dead[i] then
+                            local d = dist(x, y, zx[i], zy[i])
+                            local reach = zc[i] and R.crawlerReach or R.biteReach
+                            local start = 0
+                            if c.zs[i] and (zs[i] or (R == Rules.normal and not opt.biteOnly)) then
+                                local rate = opt.notice(c.ref[i], x, y, false, R)
+                                local accumulated = hazard[i] or 0
+                                if zs[i] then
+                                    local touches = c.ref[i].z == opt.floor and d <= R.biteReach
+                                    if not touches then
+                                        start = rate == 0 and huge or R == Rules.doom and 0 or max(0, (math.log(2) - accumulated) / rate)
+                                    end
+                                    if start < H - t then
+                                        zs[i] = false
+                                        out.noticed = out.noticed + 1
+                                    end
+                                end
+                                hazard[i] = accumulated + rate * (H - t)
+                            end
+                            local arrival = max(0, d - max(lungeRange, reach)) / zv[i]
+                                + max(0, min(d, lungeRange) - reach) / max(zv[i], zl[i])
+                            local at = t + max(start, zw[i], 0) + arrival + (zc[i] and crawlLead or biteLead)
+                            if (not c.ref[i].z or c.ref[i].z == opt.floor) and at <= H and (not out.at or at < out.at) then out.at, out.bites = at, 1 end
+                        end
+                    end
+                    t = out.at or H
+                    break
+                end
+            end
+        end
         if path and not fight and pt < pathEnd and pathEnd - pt < dt then dt = max(0.05, pathEnd - pt) end
         -- (The survivor acts the moment it is free, not a step later.)
         if fight and free > t + 0.05 and free < t + dt then dt = free - t end
@@ -418,7 +558,7 @@ function Rollout.play(c, opt)
         elseif act and not actTill then
             actTill = t + act.seconds
             going = false
-        elseif not act or t >= actTill - 1e-9 then
+        elseif not opt.notice and (not act or t >= actTill - 1e-9) then
             break
         end
 
@@ -431,10 +571,16 @@ function Rollout.play(c, opt)
             if len > 1e-6 then
                 if fight or not going then
                     setOff(ux / len, uy / len, t)
+                    if opt.notice and goFrom > t and goFrom < t1 then t1, dt = goFrom, goFrom - t end
                     if t1 > goFrom then pt = pt + (t1 - max(t, goFrom)) end
                 else
                     gvx, gvy = ux / len, uy / len
-                    pt = pt + dt
+                    if opt.notice and t < goFrom then
+                        t1 = min(t1, goFrom)
+                        dt = t1 - t
+                    else
+                        pt = pt + dt
+                    end
                 end
                 x, y, pk = along(path, pt, pk)
                 fx, fy = gvx, gvy
@@ -444,8 +590,9 @@ function Rollout.play(c, opt)
             e, out.spent = e - gaitCost * dt, out.spent + max(0, gaitCost * dt)
             while bars and bars[bar] and bars[bar].t <= pt do
                 local holds, round, fence = bars[bar].holds, bars[bar].round, bars[bar].fence
+                local wall = opt.notice and bars[bar].wall
                 for i = 1, n do
-                    if not dead[i] then
+                    if not dead[i] and (not wall or (zx[i]-wall.x)*wall.dx + (zy[i]-wall.y)*wall.dy < 0.5) then
                         -- (One a tall fence cuts off is out of the play, as a dead one is, but no kill; one that goes
                         -- round it, `round` tiles more, is that much later at its own pace. A low fence, each on the side
                         -- the survivor came from climbs as it comes up to it.)
@@ -539,9 +686,26 @@ function Rollout.play(c, opt)
 
         -- The zombies come. (Those that stay where they are come once the survivor is on them, or its steps reach them.)
         local heard = (move == "path" and going and c.noise[opt.gait or "walk"]) or (move == "to" and c.noise.walk) or 0
+        local stepRadius = opt.noise and (x ~= sx or y ~= sy) and max(opt.noise(sx, sy), opt.noise(x, y)) or heard
         local running = move == "path" and going and t1 > goFrom and (opt.gait == "run" or opt.gait == "sprint")
         for i = 1, n do
-            if not dead[i] and not zs[i] then
+            if opt.notice and c.zs[i] and not dead[i] and (zs[i] or (R == Rules.normal and not opt.biteOnly and hazard[i] ~= huge)) then
+                local moving = sx ~= x or sy ~= y
+                local rate = opt.notice(c.ref[i], sx, sy, moving, c.R)
+                if moving then rate = max(rate, opt.notice(c.ref[i], x, y, true, c.R)) end
+                local ax, ay = sx - c.ref[i].x, sy - c.ref[i].y
+                local vx, vy = x - sx, y - sy
+                local f = moving and max(0, min(1, -(ax * vx + ay * vy) / (vx * vx + vy * vy))) or 0
+                local d2 = (ax + f * vx)^2 + (ay + f * vy)^2
+                local hears = moving and d2 <= stepRadius^2
+                hazard[i] = hears and huge or (hazard[i] or 0) + rate * dt
+                if hazard[i] > 0 and 1 - math.exp(-hazard[i]) == 1 then hazard[i] = huge end
+                if zs[i] and (hears or (c.ref[i].z == opt.floor and d2 <= R.biteReach^2) or (R == Rules.doom and rate > 0) or hazard[i] >= math.log(2)) then
+                    zs[i] = false
+                    out.noticed = out.noticed + 1
+                end
+            end
+            if not dead[i] and not zs[i] and (not opt.notice or not c.ref[i].z or c.ref[i].z == opt.floor) then
                 local dx, dy = x - zx[i], y - zy[i]
                 local d = sqrt(dx * dx + dy * dy)
                 if zw[i] > 0 then
@@ -570,7 +734,7 @@ function Rollout.play(c, opt)
                             fair[i] = nil
                         else
                             bite[i] = nil
-                            out.bites, out.at = 1, at
+                            out.bites, out.at = 1, opt.notice and min(at, out.at or huge) or at
                             if opt.say then opt.say(string.format("%.2f BITE by z%d d=%.2f free %.2f guard %.2f..%.2f fair=%s blowOn=%s", at, i, d, free, guardFrom, guardTill, tostring(fair[i]), tostring(blowAt and blowOn))) end
                         end
                     end
@@ -621,13 +785,22 @@ function Rollout.play(c, opt)
                         if opt.say then opt.say(string.format("%.2f z%d starts a bite at %.2f, lands %.2f fair=%s", t, i, comes, bite[i], tostring(fair[i]))) end
                     end
                 end
-            elseif zs[i] and not dead[i] then
+            elseif opt.notice and zs[i] and zw[i] > 0 then
+                zw[i] = max(0, zw[i] - dt)
+            elseif not opt.notice and zs[i] and not dead[i] then
                 local dx, dy = x - zx[i], y - zy[i]
                 if dx * dx + dy * dy <= lungeRange * lungeRange or dx * dx + dy * dy <= heard * heard then zs[i] = false end
             end
         end
         t = t1
         if out.bites > 0 then break end
+    end
+
+    if open and open.at and (not out.at or open.at < out.at) then out.at, out.bites = open.at, 1 end
+    if hazard then
+        for i = 1, n do
+            if hazard[i] then out.exposure = out.exposure + (1 - math.exp(-hazard[i])) end
+        end
     end
 
     -- Where the play leaves it: how soon anything could touch the survivor if it stayed.

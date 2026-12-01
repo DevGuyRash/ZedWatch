@@ -1165,21 +1165,9 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     let value = |k: &str| hands.fields.get(k).and_then(|v| v.parse::<f64>().ok()).with_context(|| format!("BareHands has no {k}"));
     writeln!(out, "    }},\n    bareHands = {{ range = {}, angle = {}, hits = {} }},", num(value("MaxRange")?), num(value("MinAngle")?), num(value("MaxHitcount")?))?;
     out.push_str("    formulas = {\n");
-    // The float constants of the engine formulas Rules mirrors, in bytecode order. Rules reads
-    // them by position, so a formula whose shape changed must be re-read by hand first.
-    for line in probe.lines() {
-        let mut f = line.split_whitespace();
-        if f.next() != Some("formula") {
-            continue;
-        }
-        let name = f.next().with_context(|| format!("unreadable probe line: {line}"))?;
-        let values: Vec<f64> = f.map(|v| v.parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("unreadable probe line: {line}"))?;
-        let expected = FORMULA_SHAPES.iter().find(|(n, _)| *n == name).map(|(_, k)| *k);
-        if expected != Some(values.len()) {
-            bail!("{name} now loads {} constants (Rules expects {expected:?}): re-read it and update Rules before regenerating", values.len());
-        }
-        writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "))?;
-    }
+    write_formulas(&mut out, probe)?;
+    out.push_str("    },\n    cover = {\n");
+    write_cover(&mut out, probe)?;
     out.push_str("    },\n    moodles = {\n");
     // Every moodle's level thresholds, from the first level to the last.
     let mut moodles = 0;
@@ -1215,8 +1203,60 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     Ok(out)
 }
 
+fn write_formulas(out: &mut String, probe: &str) -> Result<()> {
+    // The float constants of the engine formulas Rules mirrors, in bytecode order. Rules reads
+    // them by position, so a formula whose shape changed must be re-read by hand first.
+    let mut expected: BTreeMap<_, _> = FORMULA_SHAPES.iter().copied().collect();
+    for line in probe.lines() {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("formula") {
+            continue;
+        }
+        let name = f.next().with_context(|| format!("unreadable probe line: {line}"))?;
+        let values: Vec<f64> = f.map(|v| v.parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("unreadable probe line: {line}"))?;
+        let count = expected.remove(name).with_context(|| format!("unexpected or repeated formula {name}"))?;
+        if count != values.len() {
+            bail!("{name} now loads {} constants (Rules expects {count}): re-read it and update Rules before regenerating", values.len());
+        }
+        writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "))?;
+    }
+    if let Some(name) = expected.keys().next() {
+        bail!("the facts probe omitted formula {name}");
+    }
+    Ok(())
+}
+
+fn write_cover(out: &mut String, probe: &str) -> Result<()> {
+    let mut sprites = BTreeMap::new();
+    for line in probe.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("cover") {
+            continue;
+        }
+        let (Some(sprite), Some(percent), Some(direction), None) = (fields.next(), fields.next(), fields.next(), fields.next()) else {
+            bail!("unreadable probe line: {line}");
+        };
+        let percent: f64 = percent.parse().with_context(|| format!("unreadable probe line: {line}"))?;
+        let direction = match direction {
+            "NWSE" => "all",
+            "N" | "W" | "NW" | "all" => direction,
+            _ => bail!("unknown cover direction: {line}"),
+        };
+        if !percent.is_finite() || sprites.insert(sprite, (percent, direction)).is_some() {
+            bail!("invalid cover entry: {line}");
+        }
+    }
+    if sprites.is_empty() {
+        bail!("the facts probe listed no cover sprites");
+    }
+    for (sprite, (percent, direction)) in sprites {
+        writeln!(out, "        [{sprite:?}] = {{ {}, \"{direction}\" }},", num(percent))?;
+    }
+    Ok(())
+}
+
 /// The engine rules that name constants of another class, and how many each loads.
-const FIELD_SHAPES: &[(&str, usize)] = &[("CombatManager.getDamage", 4), ("IsoMovingObject.separate", 6)];
+const FIELD_SHAPES: &[(&str, usize)] = &[("CombatManager.getDamage", 4), ("IsoMovingObject.separate", 6), ("NetworkZombieManager.canSpotted", 5)];
 
 /// The engine formulas Rules mirrors and how many constants each loads: the float ones, or for
 /// a rule written with small literals (testDotSideEnum, triggerPlayerReaction) every numeric one.
@@ -1253,6 +1293,10 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("GameTime.getThirtyFPSMultiplier", 1),
     ("IsoGameCharacter.attackFromWindowsLunge", 20),
     ("IsoZombie.shouldDoFenceLunge", 8),
+    ("IsoZombie.isVehicleBetween", 2),
+    ("NetworkZombieManager.canSpotted", 1),
+    ("IsoZombie.spottedNew", 99),
+    ("IsoGameCharacter.getSneakSpotMod", 12),
     ("IsoZombie.updateVisionRadius", 6),
     ("IsoZombie.getVisionRadiusAdjusted", 4),
     ("IsoPlayer.DoFootstepSound", 14),
@@ -1532,6 +1576,27 @@ mod tests {
         assert!(least.abs() < 1e-9 && (most - 0.3).abs() < 1e-9, "{least} {most}");
         // Half way, half of it.
         assert!((half - 0.15).abs() < 1e-9, "{half}");
+    }
+
+    #[test]
+    fn a_missing_spotting_formula_stops_generation() {
+        let probe: String = FORMULA_SHAPES.iter().filter(|(name, _)| *name != "IsoZombie.spottedNew")
+            .map(|(name, size)| format!("formula {name}{}\n", " 0".repeat(*size))).collect();
+        assert_eq!(write_formulas(&mut String::new(), &probe).unwrap_err().to_string(), "the facts probe omitted formula IsoZombie.spottedNew");
+    }
+
+    #[test]
+    fn cover_lists_each_sprite_in_order_with_its_percentage_and_direction() {
+        let mut out = String::new();
+        write_cover(&mut out, "cover trashcontainers_01_08 100.0 NWSE\ncover a_sprite 45.5 NW").unwrap();
+        assert_eq!(out, "        [\"a_sprite\"] = { 45.5, \"NW\" },\n        [\"trashcontainers_01_08\"] = { 100, \"all\" },\n");
+    }
+
+    #[test]
+    fn cover_requires_nonempty_complete_entries() {
+        for probe in ["formula IsoZombie.spottedNew 1", "cover sprite 100", "cover sprite N", "cover sprite 100 N\ncover sprite 10 W"] {
+            assert!(write_cover(&mut String::new(), probe).is_err(), "{probe}");
+        }
     }
 
     #[test]

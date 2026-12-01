@@ -79,9 +79,10 @@ end
 -- chance a vault at each gait trips: Gait.vaultRisk } }): a tall fence's first try fails where it can, a struggle's time
 -- lost on the near side, and the climb itself is struggled through; a vault that can trip does, and the survivor lies
 -- for as long as a fall takes on the far side. `risk` is the chance that any of it happens at all.
-function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
+function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks, pause)
     local px, py, pt, bars = {}, {}, {}, nil
     local n, t, lx, ly = 0, 0, me.x, me.y
+    local failedAt
     local sure = 1
     local trees = Rules.facts.trees
     local slow = (gait == "walk" or gait == "sneak") and trees.walk or trees.run
@@ -115,6 +116,7 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
                 t = t + seconds
                 n = n + 1
                 px[n], py[n], pt[n] = lx, ly, t
+                if wall and risks and (risks.wallFail or 0) > 0 then failedAt = n end
                 bars = bars or {}
                 -- (A tall fence holds back those behind it for as long as their way round it takes them, the extra
                 -- tiles over going straight across, from the near side to the far one by the ground as they walk it;
@@ -127,7 +129,7 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
                     rawset(world, "zwRounds", rounds)
                     local key = string.format("%d,%d,%d,%d", math.floor(lx), math.floor(ly), math.floor(x), math.floor(y))
                     if rounds[key] == nil then
-                        local g = Route.flood({ x = x, y = y, z = me.z }, Route.zombieWorld(world), 1)
+                        local g = Route.flood({ x = x, y = y, z = me.z }, Route.zombieWorld(world), 1, pause)
                         local walk = Route.walkFrom(g, lx, ly)
                         rounds[key] = walk and math.max(0, walk - dist(lx, ly, x, y)) or false
                     end
@@ -140,7 +142,7 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
                     fence = { kind = "fence", x = (lx + x) / 2, y = (ly + y) / 2, nx = (lx - x) / far, ny = (ly - y) / far,
                         lunges = world.fenceLunge }
                 end
-                bars[#bars + 1] = { t = t + far / speed, holds = (wall and not round) and huge or seconds, round = round, fence = fence }
+                bars[#bars + 1] = { leg = n + 1, wall = wall and way.wall or nil, t = t + far / speed, holds = (wall and not round) and huge or seconds, round = round, fence = fence }
             end
             leg(x, y)
             if trips > 0 then
@@ -157,7 +159,7 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
             leg(me.x + (c.x - me.x) * k / steps, me.y + (c.y - me.y) * k / steps)
         end
     end
-    return { n = n, x = px, y = py, t = pt, bars = bars, length = way and way.length or dist(me.x, me.y, c.x, c.y), risk = 1 - sure }
+    return { n = n, failedAt = failedAt, x = px, y = py, t = pt, bars = bars, length = way and way.length or dist(me.x, me.y, c.x, c.y), risk = 1 - sure }
 end
 
 -- Is option a better than b? Each carries: safe (unbitten under the worst), kills and cleared (what it usually
@@ -213,6 +215,252 @@ end
 
 local GAITS = { "walk", "run", "sprint" }
 
+local function coverToward(world, tile, x, y, z, w)
+    x, y = math.floor(x), math.floor(y)
+    local dx, dy = math.floor(w.x) - x, math.floor(w.y) - y
+    if dx == 0 and dy == 0 then return 0 end
+    local dir, adjacent
+    if math.abs(dx) > math.abs(dy) then
+        dir, adjacent = dx > 0 and "E" or "W", "W"
+        x = x + (dx > 0 and 1 or -1)
+    else
+        dir, adjacent = dy > 0 and "S" or "N", "N"
+        y = y + (dy > 0 and 1 or -1)
+    end
+    return tile[dir] or world:spotTile(x, y, z)[adjacent] or 0
+end
+
+-- Ordinary acquisition rate per second conditional on still being unseen. Geometry belongs to this plan:
+-- doors, cars and the observers themselves can move before the next one.
+local function sightRate(ctx, w, x, y, moving, doom, upright)
+    local p, me, world = ctx.spot, ctx.view.me, ctx.world
+    if ctx.pause then ctx.pause() end
+    if not doom and w.eligible == false then return 0 end
+    if math.abs(x - w.x) + math.abs(y - w.y) > (doom and w.doomRadius or w.radius) and not p.legacy then return 0 end
+    local key = math.floor(x) .. "," .. math.floor(y)
+    local lines = ctx.lines[w]
+    if not lines then lines = {}; ctx.lines[w] = lines end
+    local visible = lines[key]
+    if visible == nil then
+        visible = world:losClear(w.x, w.y, x, y, w.z, me.z)
+        lines[key] = visible
+    end
+    if x == me.x and y == me.y and w.here ~= nil then
+        visible = w.here or (doom and visible)
+    end
+    if not visible then return 0 end
+    if p.legacy then return huge end
+    local tile = world:spotTile(x, y, me.z)
+    local sneaking = ctx.gait == "sneak" and not upright
+    local cover = sneaking and coverToward(world, tile, x, y, me.z, w) or 0
+    local movement = moving and (doom and Rules.spotMovingWorst or Rules.spotWalk) or 0
+    local base = Rules.spotScore(w, p, x, y, me.z, tile.light, cover, sneaking, movement, doom)
+    if base > 0 and world.vehicleBetween and world:vehicleBetween(w, x, y, me.z, ctx.pause) then
+        base = Rules.spotScore(w, p, x, y, me.z, tile.light, cover, sneaking, movement, doom, true)
+    end
+    local rate = ctx.rates[base]
+    if rate == nil then
+        local chance = Rules.spotChance(base, p.multiplier or 1)
+        local dt = p.frameSeconds
+        rate = chance == 1 and huge or -math.log(1 - chance) * (dt and dt > 0 and 1 / dt or Rules.engine.ticks)
+        ctx.rates[base] = rate
+    end
+    return rate
+end
+
+Planner.HIDE_TRIED = 8
+local function hide(ctx)
+    local v, world, gait = ctx.view, ctx.world, ctx.gait
+    local me, batches, lookup = v.me, {}, {}
+    ctx.lines, ctx.rates = {}, {}
+    -- Independent pursuers in a non-fighting play can be played in batches. Keep even the last watcher.
+    local outsideCount = 0
+    if me.shut then
+        for _, w in ipairs(ctx.watchers) do
+            if ctx.pause then ctx.pause() end
+            local z = w.entry or w
+            if z.shutOut and not z.dead and not z.down and (not z.z or z.z == me.z) then outsideCount = outsideCount + 1 end
+        end
+    end
+    -- Probe small batches first: a single ordinary bite settles harm for an unsafe option.
+    local i, size = 1, 1
+    while i <= #ctx.watchers do
+        local entries = {}
+        for k = i, math.min(i + size - 1, #ctx.watchers) do
+            local w = ctx.watchers[k]
+            local z = w.entry or w
+            entries[#entries + 1], lookup[z] = z, w
+        end
+        local view = setmetatable({ summary = { all = entries }, outsideCount = outsideCount }, { __index = v })
+        batches[#batches + 1] = { view = view }
+        i, size = i + size, math.min(size * 2, Rollout.ZEDS)
+        if ctx.pause then ctx.pause() end
+    end
+    local steps = setmetatable({ indoors = false }, { __index = me.steps or {} })
+    local outdoors, indoors
+    local function footsteps()
+        steps.indoors = false
+        outdoors = Rules.footstepRadius(gait, steps)
+        steps.indoors = true
+        indoors = Rules.footstepRadius(gait, steps)
+    end
+    footsteps()
+    local function noise(x, y)
+        return world:spotTile(x, y, me.z).indoors and indoors or outdoors
+    end
+    local function play(path, profile, cutoff, firstBite, incumbent, horizon)
+        local out = { at = huge, noticed = 0, exposure = 0 }
+        local cache = {}
+        local function notice(entry, x, y, moving)
+            local last = cache[entry]
+            if last and last.x == x and last.y == y and last.moving == moving then return last.rate end
+            local rate = sightRate(ctx, lookup[entry], x, y, moving, profile == 1, gait == "walk" and moving)
+            if not last then last = {}; cache[entry] = last end
+            last.x, last.y, last.moving, last.rate = x, y, moving, rate
+            return rate
+        end
+        for _, batch in ipairs(batches) do
+            if ctx.pause then ctx.pause() end
+            if not batch[profile] then batch[profile] = Rollout.cast(batch.view, profile == 1 and Rules.doom or Rules.normal, true, ctx.pause) end
+            local result = Rollout.play(batch[profile], { horizon = profile == 1 and math.min(out.at, Rollout.HORIZON) or horizon, gait = gait, floor = me.z, path = path, biteOnly = firstBite, notice = notice, noise = noise, pause = ctx.pause })
+            out.at = math.min(out.at, result.at or huge)
+            out.noticed = out.noticed + result.noticed
+            out.exposure = out.exposure + result.exposure
+            if incumbent and (out.noticed > incumbent.noticed or
+                (out.noticed == incumbent.noticed and out.exposure >= incumbent.exposure)) then break end
+            if (cutoff and out.at < huge and step(out.at) <= step(cutoff)) or (firstBite and out.at < huge) then break end
+        end
+        return out
+    end
+    local bestD = play(nil, 1)
+    local best = { kind = "hold", safe = bestD.at == huge, doom = bestD, why = "hold hiding position" }
+    local bestN = play(nil, 2, nil, not best.safe)
+    if best.safe then
+        best.rest = true
+        if gait == "sneak" then
+            for _, w in ipairs(ctx.watchers) do
+                if sightRate(ctx, w, me.x, me.y, false, true, true) > 0 then best.rest = false; break end
+            end
+        end
+        -- Every route shares the hold until the earliest movement onset. If that prefix
+        -- already accounts for all the hold's acquisitions and exposure, no move can improve it.
+        local prefix
+        if bestN.exposure > 0 then
+            prefix = play(nil, 2, nil, false, nil, math.min(Rules.normal.moveStart, Rules.normal.moveTurn))
+        end
+        if #v.summary.engaged == 0 and (bestN.exposure == 0 or
+            (prefix and prefix.noticed == bestN.noticed and prefix.exposure == bestN.exposure)) then
+            best.normal = bestN
+            return best
+        end
+    end
+    local speed = ctx.speed or Model.playerPrior[gait]
+    local ground = world.step and Route.flood(me, world, speed, ctx.pause) or nil
+    local list = Planner.candidates(me, world, ctx.pois, ctx.current, Planner.RADII)
+    for dy = -Route.RADIUS, Route.RADIUS do
+        for dx = -Route.RADIUS, Route.RADIUS do
+            if ctx.pause then ctx.pause() end
+            local x, y = math.floor(me.x) + dx + 0.5, math.floor(me.y) + dy + 0.5
+            if (dx ~= 0 or dy ~= 0) and world:walkable(x, y, me.z) and (me.indoors or not world:indoors(x, y, me.z)) then
+                local tile = world:spotTile(x, y, me.z)
+                if (math.abs(dx) <= 1 and math.abs(dy) <= 1) or tile.N or tile.S or tile.E or tile.W then
+                    list[#list + 1] = { x = x, y = y, z = me.z }
+                end
+            end
+        end
+    end
+    -- Bound the endpoint shortlist's work. Full plays below still include every watcher.
+    local nearby = {}
+    for _, w in ipairs(ctx.watchers) do
+        local far = dist(me.x, me.y, w.x, w.y)
+        local j = #nearby
+        if j < Rollout.ZEDS or far < nearby[j].far then
+            j = math.min(j + 1, Rollout.ZEDS)
+            while j > 1 and far < nearby[j-1].far do nearby[j] = nearby[j-1]; j = j-1 end
+            nearby[j] = {far = far, watcher = w}
+        end
+        if ctx.pause then ctx.pause() end
+    end
+    local candidates, visited = {}, {}
+    local function precedes(a, b)
+        if a.risk ~= b.risk then return a.risk < b.risk end
+        if not best.safe and a.clearance ~= b.clearance then return a.clearance > b.clearance end
+        return a.far < b.far
+    end
+    for _, c in ipairs(list) do
+        local key = c.x .. "," .. c.y
+        local allowed = c.z == me.z and not visited[key]
+        for _, g in ipairs(ctx.avoid or {}) do
+            if dist(c.x, c.y, g.x, g.y) < Planner.NEAR_BAD then allowed = false; break end
+        end
+        if allowed then
+            visited[key] = true
+            c.risk, c.far, c.clearance = 0, dist(me.x, me.y, c.x, c.y), huge
+            for _, item in ipairs(nearby) do
+                local w = item.watcher
+                c.risk = c.risk + sightRate(ctx, w, c.x, c.y, false, false)
+                local z = w.entry or w
+                if z.z == nil or z.z == me.z then
+                    c.clearance = math.min(c.clearance, dist(w.x, w.y, c.x, c.y) / (z.speed or Model.zombiePrior[Model.FAST]))
+                end
+            end
+            local last = candidates[Planner.HIDE_TRIED]
+            if not last or precedes(c, last) then
+                if ground then c.way = Route.to(ground, c) end
+                if c.way ~= false and not (c.way and c.way.moreWalls) then
+                    local i = math.min(#candidates + 1, Planner.HIDE_TRIED)
+                    while i > 1 and precedes(c, candidates[i-1]) do
+                        candidates[i] = candidates[i-1]
+                        i = i - 1
+                    end
+                    candidates[i] = c
+                end
+            end
+        end
+    end
+    local function unsafe(worst, normal, order)
+        return {safe=false, harm=normal.at < huge and 1 or 0, at=worst.at, kills=0, order=order}
+    end
+    local floodSpeed = speed
+    local function consider(c)
+        local way = c.way
+        local path = Planner.path(me, c, way, speed, gait, world, floodSpeed, ctx.risks, ctx.pause)
+        local normal, cutoff
+        if best.safe then
+            cutoff = huge
+        else
+            normal = play(path, 2, nil, true)
+            if normal.at < huge or bestN.at == huge then cutoff = bestD.at end
+        end
+        local worst = play(path, 1, cutoff)
+        if path.failedAt and (not best.safe or worst.at == huge) then
+            -- A failed climb ends on its near side. No bar from that crossing has taken effect.
+            local failed = {n=path.failedAt, x=path.x, y=path.y, t=path.t, bars=path.bars}
+            worst.at = math.min(worst.at, play(failed, 1, cutoff).at)
+        end
+        local safe = worst.at == huge
+        if safe or not best.safe then
+            if safe or not normal then normal = play(path, 2, nil, not safe, best.safe and bestN or nil) end
+            local better = safe and (not best.safe or normal.noticed < bestN.noticed or
+                (normal.noticed == bestN.noticed and normal.exposure < bestN.exposure))
+            if not safe then better = Planner.better(unsafe(worst, normal, 2), unsafe(bestD, bestN, 1)) end
+            if better then
+                bestD, bestN = worst, normal
+                best = { kind = "go", x = c.x, y = c.y, z = c.z, way = way, gait = gait, speed = speed,
+                    safe = safe, why = "move to hiding place" }
+            end
+        end
+    end
+    for _, c in ipairs(candidates) do consider(c) end
+    if not best.safe and gait == "sneak" and ctx.walkSpeed then
+        gait, speed = "walk", ctx.walkSpeed
+        footsteps()
+        for k = 1, math.min(#candidates, Planner.REFINE) do consider(candidates[k]) end
+    end
+    best.doom, best.normal = bestD, bestN
+    return best
+end
+
 -- Decide. ctx: { view (Brain's view of the moment), world, pois, current (the choice under way), avoid (goals the path
 --   finder failed on: { x, y }), extras (what the game offers here, as options: { name, x, y, z, way, act = { seconds, away,
 --   landing }, fall (its chance to end in one), ... }), risks (what crossing fences may cost: Planner.path), interval (s
@@ -223,6 +471,13 @@ local GAITS = { "walk", "run", "sprint" }
 --   go:    x, y, z, way, gait, speed
 --   extra: extra (the one taken), gait, speed }, and with ctx.explain the list of everything played.
 function Planner.decide(ctx)
+    if ctx.spot then
+        local choice = hide(ctx)
+        local outcome = choice.safe and string.format("no same-floor bite within %ds", Rollout.HORIZON)
+            or string.format("nothing safe, worst-case bite at %.1fs", choice.doom.at)
+        choice.why = choice.why .. ", " .. outcome
+        return choice
+    end
     local v, world = ctx.view, ctx.world
     local me, s = v.me, v.summary
     local level = v.level or Combat.WINNABLE
@@ -642,63 +897,6 @@ function Planner.decide(ctx)
             c.way and string.format(", way=%.1f%s", c.way.length, c.way.wall and " over a fence" or "") or "")
     end
     return choice, options
-end
-
--- Out of sight: of the nearest squares no watcher sees that the worst lets the survivor walk to, the one whose way leaves
--- every watcher's sight soonest and keeps out of it: a way it walks along in their full view to a hiding place a few
--- tiles off is no hiding (seen so in the game). None where every way stays in sight to the end: standing still is then
--- the least that shows. ctx as for decide, with `watchers` (the zombies whose sight counts) and `gait`. Returns a go
--- choice, or nil.
-Planner.HIDE_TRIED = 8   -- the nearest such squares weighed: a search's breadth, not a judgement
-function Planner.hide(ctx)
-    local v, world = ctx.view, ctx.world
-    local me = v.me
-    local gait = ctx.gait or "walk"
-    local speed = gait == "sneak" and Model.playerPrior.sneak or v.walk or Model.playerPrior.walk
-    local doom = Rollout.cast(v, Rules.doom)
-    local ground = world.step and Route.flood(me, world, speed) or nil
-    local list = Planner.candidates(me, world, ctx.pois, nil, Planner.RADII)
-    for _, c in ipairs(list) do c.far = dist(me.x, me.y, c.x, c.y) end
-    Order.sort(list, function(a, b) return a.far < b.far end)
-    local watchers = ctx.watchers or {}
-    local function seen(x, y, z)
-        for _, w in ipairs(watchers) do
-            if world:losClear(w.x, w.y, x, y, z) then return true end
-        end
-        return false
-    end
-    local best, tried = nil, 0
-    for _, c in ipairs(list) do
-        if tried >= Planner.HIDE_TRIED then break end
-        local way
-        if ground then way = Route.to(ground, c) end
-        if not seen(c.x, c.y, c.z) and way ~= false then
-            tried = tried + 1
-            local path = Planner.path(me, c, way or nil, speed, gait, world, speed)
-            -- (How long it is in sight on the way: until the last place on it any watcher sees, looked at every half tile
-            -- between the path's points, which lie a tile and a half apart.)
-            local shown = 0
-            local px, py, pt = me.x, me.y, 0
-            for k = 1, path.n do
-                local x1, y1, t1 = path.x[k], path.y[k], path.t[k]
-                local steps = math.max(1, math.ceil(dist(px, py, x1, y1) / 0.5))
-                for j = 1, steps do
-                    local f = j / steps
-                    if seen(px + (x1 - px) * f, py + (y1 - py) * f, c.z) then shown = pt + (t1 - pt) * f end
-                end
-                px, py, pt = x1, y1, t1
-            end
-            if not best or shown < best.shown then
-                local out = Rollout.play(doom, { path = path, gait = gait })
-                if out.bites == 0 then best = { c = c, way = way, shown = shown, whole = path.t[path.n] or 0 } end
-            end
-        end
-    end
-    -- (One seen all the way to it hides nothing.)
-    if not best or (best.whole > 0 and best.shown >= best.whole) then return nil end
-    local c = best.c
-    return { kind = "go", x = c.x, y = c.y, z = c.z, way = best.way or nil, gait = gait, speed = speed, safe = true,
-        why = string.format("to=%.0f,%.0f out of sight in %.1fs", c.x, c.y, best.shown) }
 end
 
 -- Where to throw `tw` (Sense.throwable: { item, name, power, extra, range (its explosion's), fire, chance (its fire's

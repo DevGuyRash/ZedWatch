@@ -28,7 +28,7 @@ end
 
 -- The ground about `me` as it can be walked: each square's cost (tenths of a tile, what a step takes on top counted at
 -- `speed`) and the square before it on the way there.
-function Route.flood(me, world, speed)
+function Route.flood(me, world, speed, pause)
     local R = Route.RADIUS
     local w, z = 2 * R + 1, me.z
     local x0, y0 = floor(me.x) - R, floor(me.y) - R
@@ -79,6 +79,7 @@ function Route.flood(me, world, speed)
         local b = buckets[c]
         if b then
             for k = 1, #b do
+                if pause then pause() end
                 local i = b[k]
                 if cost[i] == c then
                     local cx = (i - 1) % w
@@ -157,6 +158,7 @@ local function way(g, i)
         local step = at - before
         if (step == 1 and g.east[before]) or (step == -1 and g.east[at]) or (step == g.w and g.south[before]) or (step == -g.w and g.south[at]) then
             local bx, by = g.x0 + (before - 1) % g.w + 0.5, g.y0 + floor((before - 1) / g.w) + 0.5
+            if out.wall then out.moreWalls = true end
             out.wall = { k = k, x = bx, y = by, dx = out.x[k] - bx, dy = out.y[k] - by }
         end
         at = before
