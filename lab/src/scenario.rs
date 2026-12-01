@@ -782,10 +782,12 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
     // (up to SPAWN_ATTEMPTS times) until it has all of it and no more. A round that never does
     // is a lab error, not a result.
     let expected: u32 = sc.spawns.iter().map(|sp| sp.count).sum();
-    let mut seen = 0;
+    let (mut seen, mut held) = (0, 0);
+    // (Each second of the last attempt, what the client saw and what the server held: where a group went.)
+    let mut trace = String::new();
     for attempt in 0..SPAWN_ATTEMPTS {
         if attempt > 0 {
-            println!("    note: the client saw {seen} of {expected} zombies; spawning again");
+            println!("    note: the client saw {seen} of {expected} zombies (the server holds {held}; seen/held each second:{trace}); spawning again");
             session.server("clear 150")?;
             session.client("cleanup 150")?;
             // The survivor may have met the first of them and gone: it starts where the scenario does, as it was.
@@ -808,9 +810,12 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         }
         // The server has them at once; they reach the client over the next seconds, a horde over more of them.
         let patience = Instant::now() + SPAWN_PATIENCE + SPAWN_PATIENCE_EACH * expected;
+        trace.clear();
         loop {
             std::thread::sleep(Duration::from_millis(1000));
             seen = zombies_near(session)?;
+            held = zombies_held(session)?;
+            let _ = write!(trace, " {seen}/{held}");
             if staged(seen, expected) || Instant::now() >= patience {
                 break;
             }
@@ -819,8 +824,11 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
             break;
         }
     }
+    if expected > 0 {
+        println!("    staged: the client saw {seen} of {expected} zombies (seen/held each second:{trace})");
+    }
     if !staged(seen, expected) {
-        out.verdict = format!("lab error: the client saw {seen} of the {expected} zombies set up");
+        out.verdict = format!("lab error: the client saw {seen} of the {expected} zombies set up (the server held {held}; seen/held each second:{trace})");
         session.server("clear 150").ok();
         session.client("cleanup 150").ok();
         return Ok(out);
@@ -1013,6 +1021,11 @@ fn zombies_near(session: &mut Session) -> Result<u32> {
     Ok(session.client("lua return #ZWLab.zombiesNear(45)")?.rsplit(' ').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
 }
 
+/// The zombies the server holds (its cell's list): what it made of a group, beside what reached the client.
+fn zombies_held(session: &mut Session) -> Result<u32> {
+    Ok(session.server("lua return getCell():getZombieList():size()")?.rsplit(' ').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
 /// Is a group of `expected` zombies staged when the client sees `seen`? A small group in full, and none
 /// besides; of a horde, nine in ten.
 fn staged(seen: u32, expected: u32) -> bool {
@@ -1049,10 +1062,18 @@ fn write_report(dir: &Path, outcomes: &[Outcome]) -> Result<()> {
     Ok(())
 }
 
-pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scenario], rounds: u32, start_round: u32) -> Result<()> {
-    let mut session = Session::start(game, evidence, fixtures)?;
+/// A session ready for scenarios: its server and client up, the client joined.
+fn open(game: &Path, dir: &Path, fixtures: &[PathBuf]) -> Result<Session> {
+    let mut session = Session::start(game, dir, fixtures)?;
     session.wait_ready(Duration::from_secs(900))?;
     session.server("lua SandboxOptions.instance:getOptionByName(\"Zombies\"):setValue(4); return 1").ok();
+    Ok(session)
+}
+
+pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scenario], rounds: u32, start_round: u32) -> Result<()> {
+    let mut session = open(game, evidence, fixtures)?;
+    let report = session.dir.clone();
+    let mut sessions = 1;
     let mut outcomes = Vec::new();
     for round in start_round..start_round + rounds {
         for sc in scenarios {
@@ -1066,12 +1087,22 @@ pub fn run(game: &Path, evidence: &Path, fixtures: &[PathBuf], scenarios: &[Scen
                     break;
                 }
                 println!("  {} round {round}: {}{}", sc.name, outcome.verdict, if attempt + 1 < ROUND_ATTEMPTS { "; playing it again" } else { "" });
+                // A group the server holds but the client never shows in full is a session gone stale (run m34: the
+                // server held all 150 of a horde, the client 32, deep in a catalog; a new session showed all of them
+                // at once): it is played again in a new session, beside the first in the evidence.
+                if attempt + 1 < ROUND_ATTEMPTS && outcome.verdict.contains("the client saw") {
+                    drop(session);
+                    sessions += 1;
+                    let dir = report.join(format!("session-{sessions}"));
+                    println!("    note: a new session for it ({})", dir.display());
+                    session = open(game, &dir, fixtures)?;
+                }
             }
             outcomes.push(outcome);
-            write_report(&session.dir, &outcomes)?;
+            write_report(&report, &outcomes)?;
         }
     }
     let passed = outcomes.iter().filter(|o| o.passed).count();
-    println!("{passed}/{} runs passed; report: {}", outcomes.len(), session.dir.join("report.md").display());
+    println!("{passed}/{} runs passed; report: {}", outcomes.len(), report.join("report.md").display());
     Ok(())
 }
