@@ -1062,6 +1062,48 @@ function Rules.critChance(crit, c, toughness)
     return math.floor(math.max(o[38], math.min(o[39], p))) / 100
 end
 
+-- How far a zombie sees its target (IsoZombie.updateVisionRadius and getVisionRadiusAdjusted): 20 tiles, less the larger
+-- of the darkness on the target's square (5 tiles for no light at all) and the weather's (2.5 for full rain, 7 for full
+-- fog), times 1.75 for eagle eyes and 0.35 for poor ones (`sight`: the sandbox's Sight, 1 eagle, 3 poor), never under 10
+-- nor over 20 tiles. Within it one that has spotted the survivor finds it again every update while it remembers it,
+-- walls or not (IsoZombie.spottedNew: no line of sight is asked); out of it, it loses it. `light`: the square's light
+-- level for the player, 0 to 1; `rain`, `fog`: their intensities, 0 to 1.
+local vision = Facts.formulas["IsoZombie.updateVisionRadius"]
+local visionBy = Facts.formulas["IsoZombie.getVisionRadiusAdjusted"]
+function Rules.visionRadius(light, rain, fog, sight)
+    -- (updateVisionRadius loads 2.5 and 7 for rain and fog, 5 for darkness twice, then 10 and 20 for the clamp;
+    -- getVisionRadiusAdjusted 20, then 1.75 and 0.35 for eagle and poor eyes.)
+    local dark = (1 - math.max(0, math.min(1, light or 1))) * vision[3]
+    local r = visionBy[1] - math.max(dark, vision[1] * (rain or 0) + vision[2] * (fog or 0))
+    if sight == 1 then r = r * visionBy[2] elseif sight == 3 then r = r * visionBy[3] end
+    return math.max(vision[5], math.min(vision[6], r))
+end
+
+-- How far the survivor's footsteps carry, in tiles (IsoPlayer.DoFootstepSound, IsoGameCharacter.DoFootstepSound): a
+-- gait's loudness (0.25 sneaking, 0.5 walking, 0.75 running, 1 sprinting), times 1.4, times 0.6 Graceful and 1.2 Clumsy,
+-- half barefoot, times its Lightfoot
+-- (getLightfootMod) and 2 less its Nimble (getNimbleMod), and sneaking its sneak's share (getSneakSpotMod): ten tiles
+-- to the unit, rounded up, half that in a room. `steps`: Sense's { lightfoot, nimble, sneakMod, graceful, clumsy,
+-- barefoot, indoors }, or nothing for a survivor of no traits in shoes outdoors. A zombie within it hears each step.
+local loudness = Facts.formulas["IsoPlayer.DoFootstepSound"]
+local footsteps = Facts.formulas["IsoGameCharacter.DoFootstepSound"]
+function Rules.footstepRadius(gait, steps)
+    -- (The player's loads, after its animations' switch, 0.25 sneaking at a walk and at a run, 0.5 strafing and walking,
+    -- 0.75 running and 1 sprinting; a character's, after another's loudness, 1.4, 0.6 Graceful, 1.2 Clumsy, 0.5
+    -- barefoot, 10 tiles a unit, 0.5 in a room.)
+    steps = steps or {}
+    local loud = gait == "sneak" and loudness[9] or gait == "run" and loudness[13] or gait == "sprint" and loudness[14] or loudness[12]
+    local f = loud * footsteps[7]
+    if steps.graceful then f = f * footsteps[8] end
+    if steps.clumsy then f = f * footsteps[9] end
+    if steps.barefoot then f = f * footsteps[10] end
+    f = f * (steps.lightfoot or 1) * (2 - (steps.nimble or 1))
+    if gait == "sneak" then f = f * (steps.sneakMod or 1) end
+    local r = math.ceil(footsteps[11] * f - 1e-9)
+    if steps.indoors then r = math.floor(r * footsteps[12]) end
+    return r
+end
+
 -- How long (s) a zombie of the sandbox's lore (Sense.lore: memory, the sandbox's Memory) goes on after the survivor once
 -- it has lost sight of it: its memory (Rules.engine.memory), the longest one of that lore may have.
 function Rules.forget(lore)

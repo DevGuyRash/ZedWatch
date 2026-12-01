@@ -45,6 +45,15 @@ T.case("with fighting off it leaves instead: away, and at no more than a walk", 
     T.truthy(c.x < me.x, "away from it, to=(" .. c.x .. "," .. c.y .. ")")
 end)
 
+T.case("a way that loses a pursuer beats one that only keeps ahead of it", function()
+    -- Walking at 1.25 tiles/s (a load), a fast shambler at 1.3 closes at 0.05 a second: 170 s to come the 8.5 tiles, safe
+    -- within the planner's 30 s horizon at the worst, but it is never shaken off. At a jog (3.7) it falls ever farther
+    -- behind and is lost (Rollout's `lost`): the jog is taken, though a walk costs less.
+    local c = decide(T.world(), { pursuer(1, 9.5, 0.5, Model.FAST) }, nil, { level = Combat.NEVER, walk = 1.25 })
+    T.eq(c.gait, "run", "gait (" .. tostring(c.why) .. ")")
+    T.truthy(c.safe, "safe")
+end)
+
 T.case("a fast shambler is outwalked too, a sprinter behind takes a sprint", function()
     -- (A walk at 1.9 leaves a fast one at 1.3 behind; nothing short of a sprint leaves a sprinter at 4.1.)
     local c = decide(T.world(), { pursuer(1, 9.5, 0.5, Model.FAST) }, nil, leaving)

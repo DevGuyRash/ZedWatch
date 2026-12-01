@@ -791,7 +791,9 @@ function Sense.lore()
         memory = tonumber(lore.Memory),
         -- (Whether a climber near the survivor may lunge as it comes over a fence or through a window: the engine's
         -- IsoZombie.shouldDoFenceLunge asks it first. On in every preset.)
-        fenceLunge = lore.ZombiesFenceLunge ~= false }
+        fenceLunge = lore.ZombiesFenceLunge ~= false,
+        -- (How keenly they see: 1 eagle eyes, 2 normal, 3 poor, 4 any of those at random, 5 normal or poor: Rules.visionRadius.)
+        sight = tonumber(lore.Sight) }
 end
 
 -- What a shut door or window has left to take before it gives: its own health and, ahead of it, its barricades' on
@@ -980,6 +982,26 @@ function Sense.snapshot(player, ctl)
         lx = lx, ly = ly,
         building = player:getCurrentBuilding(),
     }
+    -- How far the zombies find the survivor again once they have spotted it (Rules.visionRadius): by the light on its
+    -- square for this player and the weather, at the keenest sight the sandbox lets one have and at the usual; and how
+    -- long they remember it out of that (Rules.forget). Beyond the one for the whole of the other, they have lost it.
+    do
+        local sq = player:getCurrentSquare()
+        local light = sq and sq:getLightLevel(player:getPlayerNum()) or 1
+        local climate = getClimateManager()
+        local rain, fog = climate and climate:getRainIntensity() or 0, climate and climate:getFogIntensity() or 0
+        local lore = Sense.lore()
+        local sight = lore.sight or 2
+        local keenest = (sight == 1 or sight == 4) and 1 or (sight == 3 and 3 or 2)
+        me.seeRadius = { doom = Rules.visionRadius(light, rain, fog, keenest),
+            normal = Rules.visionRadius(light, rain, fog, (sight == 1 or sight == 3) and sight or 2) }
+        me.forget = Rules.forget(lore)
+        -- How loud its steps are (Rules.footstepRadius): the engine's own Lightfoot, Nimble and sneak shares, its traits, its
+        -- shoes, and whether it is in a room.
+        me.steps = { lightfoot = player:getLightfootMod(), nimble = player:getNimbleMod(), sneakMod = player:getSneakSpotMod(),
+            graceful = player:hasTrait(CharacterTrait.GRACEFUL), clumsy = player:hasTrait(CharacterTrait.CLUMSY),
+            barefoot = player:getWornItem(ItemBodyLocation.SHOES) == nil, indoors = sq ~= nil and sq:getRoom() ~= nil }
+    end
     -- In a car the seat is what holds (Sense.vehicle), not a room.
     me.vehicle = Sense.vehicle(player)
     if not me.vehicle then me.shut = Sense.shutIn(ctl, player, t) end

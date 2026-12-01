@@ -195,6 +195,10 @@ function Planner.better(a, b)
         if math.abs((a.hurt or 0) - (b.hurt or 0)) > 1e-6 then return (a.hurt or 0) < (b.hurt or 0) end
         if (a.fall or 0) ~= (b.fall or 0) then return (a.fall or 0) < (b.fall or 0) end
         if a.away ~= b.away then return a.away end
+        -- (Then, of two left in the open, the one that leaves more pursuers behind for good, even at the worst: kept out of
+        -- where they find it again for as long as they remember it, they have lost the survivor. A refuge that holds is
+        -- safe now; losing them hangs on keeping the pace.)
+        if a.lost ~= b.lost then return a.lost > b.lost end
         if a.rank ~= b.rank then return a.rank < b.rank end
         if a.close ~= b.close then return a.close > b.close end
         if a.slack ~= b.slack then return a.slack > b.slack end
@@ -266,6 +270,7 @@ function Planner.decide(ctx)
         order = order + 1
         o.order = order
         o.kills, o.cleared, o.spent, o.away, o.harm = o.kills or 0, o.cleared or huge, o.spent or 0, o.away or false, o.harm or 0
+        o.lost = o.lost or o.doom.lost or 0
         o.at, o.slack = o.at or o.doom.at or huge, math.min(o.doom.slack, Rollout.HORIZON)
         -- (How near the worst lets anything come, to the half tile.)
         o.close = math.floor(math.min(o.doom.close, 1e6) * 2 + 0.5)

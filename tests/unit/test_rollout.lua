@@ -106,6 +106,40 @@ T.case("a way across a low fence leaves those behind it its climb to get over fi
     T.near(fenced.slack - open.slack, 4.05, 0.01, "its climb")
 end)
 
+T.case("going on at a walk, what falls behind it or is left beyond where zombies find the survivor is lost, a sprinter never", function()
+    -- At the worst a zombie finds the survivor again within 20 tiles (Rules.visionRadius: 20, eagle eyes 1.75 times, never
+    -- over 20) and remembers it 1250 / 48 = 26.0 s (Rules.forget: the longest memory). Walking away to x = -3 at 1.9
+    -- tiles/s, a shambler from x = 21 at 0.6 is past 20 tiles when the way ends and falls behind: lost. A sprinter from
+    -- x = 25 at 4.6 closes the 5 tiles over 20 at 4.6 - 1.9 = 2.7 tiles/s in under 2 s, well within its memory: not lost.
+    local way = { n = 1, x = { -3 }, y = { 0 }, t = { 3 / 1.9 } }
+    local shambler = Rollout.play(cast({ zed(1, 21, 0, 0.6) }), { path = way, gait = "walk", speed = 1.9 })
+    T.eq(shambler.lost, 1, "the shambler")
+    local sprinter = Rollout.play(cast({ zed(1, 25, 0, 4.6) }), { path = way, gait = "walk", speed = 1.9 })
+    T.eq(sprinter.lost, 0, "the sprinter")
+    -- A shambler still within 20 tiles falls ever farther behind a walk, and is lost in time too; one faster than the
+    -- walk (2.5 tiles/s) and within 20 tiles never is.
+    local near = Rollout.play(cast({ zed(1, 12, 0, 0.6) }), { path = way, gait = "walk", speed = 1.9 })
+    T.eq(near.lost, 1, "a shambler still within 20 tiles")
+    local fast = Rollout.play(cast({ zed(1, 12, 0, 2.5) }), { path = way, gait = "walk", speed = 1.9 })
+    T.eq(fast.lost, 0, "one faster than the walk, within 20 tiles")
+end)
+
+T.case("one that has not noticed the survivor hears a run from farther than a walk", function()
+    -- The player's footsteps carry ceil(0.5 x 1.4 x 10) = 7 tiles walking and ceil(0.75 x 1.4 x 10) = 11 running, for a
+    -- survivor of no traits in shoes outdoors (Rules.footstepRadius; the wiki's noise table: walking 7). A shambler 9
+    -- tiles off that has not noticed it stays where it is as a rule; walking off, the survivor is never heard, running
+    -- off it is, and the shambler comes.
+    T.eq(Rules.footstepRadius("walk"), 7, "a walk carries")
+    T.eq(Rules.footstepRadius("run"), 11, "a run carries")
+    T.eq(Rules.footstepRadius("sprint"), 14, "a sprint carries")
+    local function unnoticed() return zed(1, 9, 0, 0.6, { engaged = false, targetsMe = false, seen = 0 }) end
+    local away = { n = 1, x = { -3 }, y = { 0 }, t = { 3 / 1.9 } }
+    local walked = Rollout.play(cast({ unnoticed() }, Rules.normal), { path = away, gait = "walk", speed = 1.9 })
+    T.eq(walked.slack, math.huge, "walking off, it stays where it is")
+    local ran = Rollout.play(cast({ unnoticed() }, Rules.normal), { path = away, gait = "run", speed = 3.7 })
+    T.truthy(ran.slack < math.huge, "running off, it comes: " .. tostring(ran.slack))
+end)
+
 T.case("a crawler is struck on the floor and gets no bite in", function()
     local out = Rollout.play(cast({ zed(1, 3, 0, 0.5, { crawling = true, lunge = 0.5 }) }), { fight = true })
     T.eq(out.bites, 0, "bites")

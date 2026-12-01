@@ -110,6 +110,15 @@ function Rollout.cast(v, R)
         -- out of reach of any blow until zno (still on its way over), and, for one that still has its fence ahead of it
         -- (Sense.fence), that fence: zcr.
         zfa = {}, zfb = {}, zno = {}, zcr = {},
+        -- How far a pursuer finds the survivor again (Rules.visionRadius), and how long it remembers it beyond that
+        -- (Rules.forget): Sense's, for the light, the weather and the sandbox, or at the worst the farthest any zombie sees
+        -- and the longest any remembers.
+        seeR = me.seeRadius and (doom and me.seeRadius.doom or me.seeRadius.normal) or Rules.visionRadius(1, 0, 0, doom and 1 or 2),
+        forget = me.forget or Rules.forget({ memory = doom and 1 or 2 }),
+        -- How far its steps carry at each gait (Rules.footstepRadius): one that has not noticed it and stays where it is comes
+        -- once it hears them.
+        noise = { sneak = Rules.footstepRadius("sneak", me.steps), walk = Rules.footstepRadius("walk", me.steps),
+            run = Rules.footstepRadius("run", me.steps), sprint = Rules.footstepRadius("sprint", me.steps) },
     }
     -- Shut in a room (Sense.shutIn), those outside it come in only once its weakest door or window gives to all of them
     -- (Rules.shutHolds), by that one, one body after another, and none before its own walk to it; none at all where the
@@ -528,7 +537,8 @@ function Rollout.play(c, opt)
             end
         end
 
-        -- The zombies come.
+        -- The zombies come. (Those that stay where they are come once the survivor is on them, or its steps reach them.)
+        local heard = (move == "path" and going and c.noise[opt.gait or "walk"]) or (move == "to" and c.noise.walk) or 0
         local running = move == "path" and going and t1 > goFrom and (opt.gait == "run" or opt.gait == "sprint")
         for i = 1, n do
             if not dead[i] and not zs[i] then
@@ -613,7 +623,7 @@ function Rollout.play(c, opt)
                 end
             elseif zs[i] and not dead[i] then
                 local dx, dy = x - zx[i], y - zy[i]
-                if dx * dx + dy * dy <= lungeRange * lungeRange then zs[i] = false end
+                if dx * dx + dy * dy <= lungeRange * lungeRange or dx * dx + dy * dy <= heard * heard then zs[i] = false end
             end
         end
         t = t1
@@ -623,7 +633,10 @@ function Rollout.play(c, opt)
     -- Where the play leaves it: how soon anything could touch the survivor if it stayed.
     -- And, going on as it went, when the first that is faster would have caught it up (`caught`, from the play's start):
     -- a way that only puts off being caught is no way out. A sprint lasts while there is endurance for it.
-    local slack, left, caught = huge, 0, huge
+    -- And, going on as it went, how many pursuers it leaves behind for good (`lost`): kept beyond where one finds it
+    -- again for as long as it remembers it, though it comes on meanwhile (for a while after it last spotted the survivor
+    -- a zombie walks to where it truly is: IsoZombie.isTargetLocationKnown), at the pace left once a sprint is spent.
+    local slack, left, caught, lost = huge, 0, huge, 0
     local pace = (not fight and path) and (opt.speed or 0) or 0
     local sprintEnds = (gaitCost > 0 and opt.gait == "sprint") and t + max(0, e - (opt.sprintLeast or 0)) / gaitCost or huge
     for i = 1, n do
@@ -649,11 +662,18 @@ function Rollout.play(c, opt)
                         at = sprintEnds + max(0, gap - Model.REACH) / (zv[i] - (opt.then_ or 0))
                     end
                     if at and at < caught then caught = at end
+                    -- (One slower than the pace it keeps falls ever farther behind, and is lost in time wherever it is now;
+                    -- one as fast or faster only from beyond where it finds the survivor, and only if closing that takes it
+                    -- longer than it remembers.)
+                    local keeps = sprintEnds < huge and (opt.then_ or 0) or pace
+                    if zv[i] < keeps or (d > c.seeR and (zv[i] <= keeps or (d - c.seeR) / (zv[i] - keeps) > c.forget)) then
+                        lost = lost + 1
+                    end
                 end
             end
         end
     end
-    out.time, out.endurance, out.left, out.x, out.y, out.caught, out.close = t, e, left, x, y, caught, close
+    out.time, out.endurance, out.left, out.x, out.y, out.caught, out.close, out.lost = t, e, left, x, y, caught, close, lost
     if act and out.bites == 0 then
         -- Out of every zombie's reach for as long as what it is behind holds (`holds`: a door's, from now), for the
         -- whole play when that is beyond its horizon.
