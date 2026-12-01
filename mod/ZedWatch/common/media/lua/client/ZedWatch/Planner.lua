@@ -133,7 +133,14 @@ function Planner.path(me, c, way, speed, gait, world, floodSpeed, risks)
                     end
                     round = rounds[key] or nil
                 end
-                bars[#bars + 1] = { t = t + far / speed, holds = (wall and not round) and huge or seconds, round = round }
+                -- (A low fence those behind climb as they come up to it, as close combat plays it: across it from where the
+                -- survivor was to where it lands, the side they come from along `nx, ny`.)
+                local fence
+                if not wall and far > 1e-6 then
+                    fence = { kind = "fence", x = (lx + x) / 2, y = (ly + y) / 2, nx = (lx - x) / far, ny = (ly - y) / far,
+                        lunges = world.fenceLunge }
+                end
+                bars[#bars + 1] = { t = t + far / speed, holds = (wall and not round) and huge or seconds, round = round, fence = fence }
             end
             leg(x, y)
             if trips > 0 then

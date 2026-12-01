@@ -13,7 +13,7 @@
 --
 -- An option: { fight (it strikes what comes into reach), meet (it walks up to what it means to strike), kite (it
 --   backs off along `path` while two would be on it at once), path = { n, x, y, t (s until it is at each point),
---   bars = { { t, holds } } }, gait, speed (its pace), then_ (the pace left once a sprint's endurance is spent, down to
+--   bars = { { t, holds, round, fence (a low one: Sense.fence's record, which those behind climb) } } }, gait, speed (its pace), then_ (the pace left once a sprint's endurance is spent, down to
 --   sprintLeast), delay (s it stays before it sets off), act = { seconds, away, landing, holds }, horizon, say (a function told what happens, for tracing a play), leave (s
 --   after which a fight is broken off, once the strike under way is over, and the path taken), hold (s its hands are
 --   busy from the start: a throw), blast = { at (s), x, y, kill (tiles from where it goes off that it kills or burns
@@ -56,6 +56,22 @@ local function rising(z)
     return (z.state or ""):find("GetUp", 1, true) ~= nil
 end
 
+-- A climb over a fence or through a window from `t` s into it (Rules.climbing), when what becomes of it is known
+-- (`outcome`); when it is not, over at the soonest any of its outcomes is, with no time on the floor counted on.
+local OUTCOMES = { "success", "lunge", "obstacle" }
+local function climbOf(climb, t, R)
+    local cl = Rules.climbing(climb, t, R)
+    if Rules.facts.climbs[climb.kind or "fence"] and Rules.facts.climbs[climb.kind or "fence"][climb.outcome or ""] then return cl end
+    for _, o in ipairs(OUTCOMES) do
+        if Rules.facts.climbs[climb.kind or "fence"][o] then
+            local each = Rules.climbing({ kind = climb.kind, outcome = o, started = climb.started }, t, R)
+            if each.over < cl.over then cl.over = each.over end
+        end
+    end
+    cl.flop, cl.up = cl.over, cl.over
+    return cl
+end
+
 -- The moment as a coarse world. `v` is a view (Brain's: me, summary, prof, character, learned, toughness, walk, run,
 -- sprint, busy).
 function Rollout.cast(v, R)
@@ -90,6 +106,10 @@ function Rollout.cast(v, R)
             heavy = me.heavyLoad, panic = me.panic }) * R.knockdown or (prof.crit or 0) * R.crits,
         zx = {}, zy = {}, zv = {}, zl = {}, zw = {}, zh = {}, zk = {}, zt = {}, zc = {}, zf = {}, zs = {}, zm = {}, zb = {}, ref = {},
         zd = {}, zg = {},
+        -- A climber over a fence or through a window: on the floor from zfa until zfb (s; where that can be counted on),
+        -- out of reach of any blow until zno (still on its way over), and, for one that still has its fence ahead of it
+        -- (Sense.fence), that fence: zcr.
+        zfa = {}, zfb = {}, zno = {}, zcr = {},
     }
     -- Shut in a room (Sense.shutIn), those outside it come in only once its weakest door or window gives to all of them
     -- (Rules.shutHolds), by that one, one body after another, and none before its own walk to it; none at all where the
@@ -118,7 +138,10 @@ function Rollout.cast(v, R)
         local held = z.stateFor or 0
         local wait, floor, stays = 0, false, false
         if z.climbing then
-            wait = max(0, Rules.climbing(z.climb or { kind = "window" }, held, R).over)
+            local cl = climbOf(z.climb or { kind = "window" }, held, R)
+            wait = max(0, cl.over)
+            if cl.up > cl.flop and cl.up > 0 then c.zfa[i], c.zfb[i] = max(0, cl.flop), cl.up end
+            c.zno[i] = cl.up > cl.flop and max(0, cl.flop) or wait
         elseif not z.crawling and (z.down or rising(z)) then
             wait, floor = Rules.downLeft(z.state, held, R, z.lieLeft), z.down and true or false
         elseif z.staggered then
@@ -146,6 +169,7 @@ function Rollout.cast(v, R)
             wait = through
         end
         c.zl[i] = z.crawling and 0 or max(z.speed or 0, z.lunge and z.lunge * R.lungeShare or R.lungeSpeed or 0)
+        if z.fence and not z.climbing then c.zcr[i] = z.fence end
         c.zw[i], c.zf[i], c.zs[i] = wait, floor, stays
         -- One that stays is walked up to (an option's `meet`) when it stands off, when it is as good as on the survivor
         -- already, or when the player wants the area cleared.
@@ -182,11 +206,13 @@ function Rollout.play(c, opt)
     local n = c.n
     local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
     local held, bite, dead, drop, lands, fair, door = {}, {}, {}, {}, {}, {}, {}
+    local zfa, zfb, zno, zcr = {}, {}, {}, {}
     for i = 1, n do
         zx[i], zy[i], zw[i], zh[i], zk[i], zs[i], zf[i] = c.zx[i], c.zy[i], c.zw[i], c.zh[i], c.zk[i], c.zs[i], c.zf[i]
         held[i], drop[i] = 0, 0
         bite[i] = c.zb[i]
         door[i] = c.zd[i]
+        zfa[i], zfb[i], zno[i], zcr[i] = c.zfa[i], c.zfb[i], c.zno[i], c.zcr[i]
     end
     -- (Shut in a room: still in it, the survivor has those outside it behind the door.)
     local inRoom = c.inside ~= nil
@@ -243,6 +269,13 @@ function Rollout.play(c, opt)
         -- Who is where: the nearest that could bite (`near`), the bite soonest to land (`urgent`), one reeling or
         -- on the floor in reach (`lying`), the one soonest in reach (`first`), the nearest that will not come by
         -- itself (`stayer`), and when each one's bite could land at the soonest (`lands`).
+        -- A climber lies on the floor from its flop until it is up.
+        for i = 1, n do
+            if zfa[i] then
+                if t >= zfb[i] - 1e-9 then zfa[i], zfb[i], zf[i] = nil, nil, false
+                elseif t >= zfa[i] - 1e-9 then zf[i] = true end
+            end
+        end
         local near, nearD, urgent, urgentAt, lying, lyingD, stayer, stayerD
         local first, firstIn, nearest = nil, huge, huge
         local coming = 0
@@ -263,6 +296,7 @@ function Rollout.play(c, opt)
                         if bite[i] and (not urgentAt or bite[i] < urgentAt) then urgent, urgentAt = i, bite[i] end
                         if d <= reach and (not nearD or d < nearD) then near, nearD = i, d end
                     elseif d <= reach and not door[i] and (not lyingD or d < lyingD) and (c.canStomp or not zf[i])
+                        and not (zno[i] and t < zno[i] - 1e-9)
                         and away > late + max(zf[i] and c.floorHitAt or c.hitAt, (zf[i] and c.floorSwing or c.swing) + c.shoveHitAt + R.timing - biteLead) then
                         -- (Struck as it reels or lies only where the blow lands before it is up, and the strike is over in time
                         -- to answer its first bite with a shove: a stomp begun as it rises leaves the survivor stamping as it
@@ -400,12 +434,15 @@ function Rollout.play(c, opt)
             end
             e, out.spent = e - gaitCost * dt, out.spent + max(0, gaitCost * dt)
             while bars and bars[bar] and bars[bar].t <= pt do
-                local holds, round = bars[bar].holds, bars[bar].round
+                local holds, round, fence = bars[bar].holds, bars[bar].round, bars[bar].fence
                 for i = 1, n do
                     if not dead[i] then
                         -- (One a tall fence cuts off is out of the play, as a dead one is, but no kill; one that goes
-                        -- round it, `round` tiles more, is that much later at its own pace.)
-                        if round then zw[i] = zw[i] + round / max(zv[i], 0.05)
+                        -- round it, `round` tiles more, is that much later at its own pace. A low fence, each on the side
+                        -- the survivor came from climbs as it comes up to it.)
+                        if fence then
+                            if not zcr[i] and (zx[i] - fence.x) * fence.nx + (zy[i] - fence.y) * fence.ny > 0 then zcr[i] = fence end
+                        elseif round then zw[i] = zw[i] + round / max(zv[i], 0.05)
                         elseif holds == huge then dead[i] = true else zw[i] = zw[i] + holds end
                     end
                 end
@@ -537,12 +574,26 @@ function Rollout.play(c, opt)
                     if len > 0 then
                         zx[i], zy[i] = zx[i] + dx / d * len, zy[i] + dy / d * len
                     end
+                    -- One come up to the fence ahead of it climbs it (Rules.climbing), as close combat plays it
+                    -- (Sim): it lands on this side, lies on the floor where that can be counted on, no blow reaching
+                    -- it until it lies there, and bites only once its climb is over. What becomes of the climb is known
+                    -- only where it may not lunge (the sandbox says none do, or it is too far off).
+                    local f, climbed = zcr[i], false
+                    if f and (zx[i] - f.x) * f.nx + (zy[i] - f.y) * f.ny <= 0 then
+                        zcr[i], climbed = nil, true
+                        local lunges = f.lunges ~= false and sqrt((x - zx[i]) ^ 2 + (y - zy[i]) ^ 2) < R.climbLunge.within
+                        local cl = climbOf({ kind = f.kind, outcome = not lunges and "success" or nil }, 0, R)
+                        zw[i] = max(0, cl.over)
+                        if cl.up > cl.flop then zfa[i], zfb[i] = t1 + max(0, cl.flop), t1 + cl.up end
+                        zno[i] = t1 + (cl.up > cl.flop and max(0, cl.flop) or zw[i])
+                        zx[i], zy[i] = zx[i] - f.nx * (cl.come + cl.rest), zy[i] - f.ny * (cl.come + cl.rest)
+                    end
                     -- On the run the survivor bumps one on its feet this near, and may fall (Rules.bumpFall: at the worst it
                     -- does; sprinting it always does): a way that leads into one is no way.
-                    if running and not zc[i] and d - max(len, 0) <= R.bumpReach and R.bumpFall > 0 then
+                    if not climbed and running and not zc[i] and d - max(len, 0) <= R.bumpReach and R.bumpFall > 0 then
                         out.bites, out.at, out.bumped = 1, t1, true
                     end
-                    if d - max(len, 0) <= reach then
+                    if not climbed and d - max(len, 0) <= reach then
                         local comes = t + max(0, d - reach) / v
                         bite[i] = comes + (zc[i] and crawlLead or biteLead)
                         -- One on one, the survivor free as it comes, close combat has it: its blow lands before the bite
@@ -581,6 +632,11 @@ function Rollout.play(c, opt)
             if not zs[i] then
                 local d = sqrt((zx[i] - x) ^ 2 + (zy[i] - y) ^ 2)
                 local out_ = zw[i] + max(0, held[i] - t)
+                -- (A fence still between it and the survivor is climbed first, over at the soonest at the worst.)
+                local f = zcr[i]
+                if f and (zx[i] - f.x) * f.nx + (zy[i] - f.y) * f.ny > 0 and (x - f.x) * f.nx + (y - f.y) * f.ny < 0 then
+                    out_ = out_ + climbOf({ kind = f.kind }, 0, R).over
+                end
                 local s = out_ + max(0, d - Model.REACH) / zv[i]
                 if s < slack then slack = s end
                 if pace > 0 then

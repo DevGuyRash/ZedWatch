@@ -48,6 +48,64 @@ T.case("one on one the blow lands first: a lone shambler is killed, at the worst
     T.truthy(out.cleared and out.cleared > (5 - 1.2) / 0.7, "not before it has come: " .. tostring(out.cleared))
 end)
 
+-- A low fence across x = 1.5 between the survivor (at the origin, axe in hand) and a shambler at x = 4 coming at 0.6
+-- tiles/s, lunging no faster: it is at the fence after 2.5 / 0.6 = 4.17 s, out of a blow's reach until then (1.15 tiles,
+-- 1.35 lunging). Its climb, begun there, is the engine's (GameFacts.climbs: 0.3208 s coming up to the top), at the worst
+-- lying down as much as 0.5 s late and done 0.124 s early (Measured.climbLate): on the floor from 0.4042 + 0.5 + 0.3208
+-- = 1.23 s until 2.6675 - 0.124 + 0.3208 = 2.86 s, over after 4.0417 - 0.124 + 0.3208 = 4.24 s; landing 0.80 tiles past
+-- the fence, 0.70 from the survivor. Not knowing how it ends, it is over at the soonest any ending is: 3.8542 - 0.124 +
+-- 0.3208 = 4.05 s (one that meets an obstacle as it lands).
+local function overFence(lunges, x, speed)
+    return zed(1, x or 4, 0, speed or 0.6, { lunge = speed or 0.6, health = 0.3,
+        fence = { kind = "fence", x = 1.5, y = 0, nx = 1, ny = 0, lunges = lunges } })
+end
+local atFence = 2.5 / 0.6
+
+T.case("one that comes over a low fence is struck where it lies, never on its way over, and bites nobody", function()
+    -- The sandbox lets no climber lunge (ZombiesFenceLunge off), so how its climb ends is known at the worst too.
+    local out = Rollout.play(cast({ overFence(false) }), { fight = true })
+    T.eq(out.bites, 0, "bites")
+    T.eq(out.kills, 1, "kills")
+    T.truthy(out.cleared and out.cleared > atFence + 1.23 and out.cleared < atFence + 2.86, "killed as it lies: " .. tostring(out.cleared))
+end)
+
+T.case("one already starting its climb lies on the floor as its climb has it, and no blow reaches it before", function()
+    -- Just begun (0 s into coming up to the top): as for one that comes up to its fence, on the floor from 1.23 s until
+    -- 2.86 s and over after 4.24 s when it is known to end well; not known, over at the soonest, 4.05 s, none on the floor.
+    local known = cast({ zed(1, 1, 0, 0.6, { climbing = true, stateFor = 0, climb = { kind = "fence", outcome = "success" } }) })
+    T.near(known.zfa[1], 1.23, 0.01, "lies down")
+    T.near(known.zfb[1], 2.86, 0.01, "up")
+    T.near(known.zno[1], 1.23, 0.01, "out of reach until it lies there")
+    T.near(known.zw[1], 4.24, 0.01, "over")
+    local unknown = cast({ zed(1, 1, 0, 0.6, { climbing = true, stateFor = 0, climb = { kind = "fence" } }) })
+    T.eq(unknown.zfa[1], nil, "no time on the floor counted on")
+    T.near(unknown.zw[1], 4.05, 0.01, "over at the soonest")
+    T.near(unknown.zno[1], 4.05, 0.01, "out of reach until then")
+end)
+
+T.case("one that may lunge as it climbs is not counted on to lie there at the worst", function()
+    -- Within 3.9 tiles of the survivor as it comes over, with lunges on, its climb may end in one: at the worst no time
+    -- on the floor is counted on, and no blow reaches it until its climb is over, after 4.05 s at the soonest.
+    local out = Rollout.play(cast({ overFence(nil) }), { fight = true })
+    T.eq(out.bites, 0, "bites")
+    T.eq(out.kills, 1, "kills")
+    T.truthy(out.cleared and out.cleared > atFence + 4.05, "killed once its climb is over: " .. tostring(out.cleared))
+end)
+
+T.case("a way across a low fence leaves those behind it its climb to get over first", function()
+    -- The survivor walks to x = -2.4 across a low fence at x = -0.8 (Planner.path's bar, the side it came from along +x),
+    -- a fast shambler at 1.5 tiles/s from x = 3 behind it, short of the fence when the way ends. It is where it would be
+    -- with no fence there, and at the survivor later by its climb at the soonest: 4.05 s.
+    local function way(bars)
+        return { n = 2, x = { -0.8, -2.4 }, y = { 0, 0 }, t = { 0.8 / 1.9, 2.4 / 1.9 }, bars = bars }
+    end
+    local open = Rollout.play(cast({ zed(1, 3, 0, 1.5) }), { path = way(nil), gait = "walk", speed = 1.9 })
+    local fenced = Rollout.play(cast({ zed(1, 3, 0, 1.5) }), { path = way({ { t = 0.8 / 1.9, holds = 1.48,
+        fence = { kind = "fence", x = -0.8, y = 0, nx = 1, ny = 0 } } }), gait = "walk", speed = 1.9 })
+    T.eq(fenced.bites, 0, "bites")
+    T.near(fenced.slack - open.slack, 4.05, 0.01, "its climb")
+end)
+
 T.case("a crawler is struck on the floor and gets no bite in", function()
     local out = Rollout.play(cast({ zed(1, 3, 0, 0.5, { crawling = true, lunge = 0.5 }) }), { fight = true })
     T.eq(out.bites, 0, "bites")
