@@ -15,6 +15,9 @@ local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Gait = require "ZedWatch/Gait"
 local Planner = require "ZedWatch/Planner"
+local Rollout = require "ZedWatch/Rollout"
+local Route = require "ZedWatch/Route"
+local Order = require "ZedWatch/Order"
 local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
 local Fight = require "ZedWatch/Fight"
@@ -1005,6 +1008,283 @@ end
 
 Tactics.PACK_MARGIN = 6          -- seconds of separation kept while packing
 
+-- A broken weapon's parts. A weapon that breaks leaves its head or blade on the square of the zombie the breaking blow
+-- struck (B42's OnBreak.HeadHandler), or the survivor's, and its handle in the hands; the game does that where the item
+-- is handled (on a multiplayer server, not this client, and the parts arrive from it a moment apart), so it is seen here,
+-- not hooked: the weapon gone from the hands broken, then what comes to lie for a moment after that within its reach of
+-- where the survivor stood, all but the game's junk (splinters), clothes (a hat the blow knocked off), the handle and the
+-- weapon itself. Each is marked on the ground while it lies there (Options.markDrops). Those left while ZedWatch had the
+-- controls are gone back for once nothing is after the survivor, no zombie lies near, and the walk and the pickup are
+-- safe at the worst (Tactics.salvage). Blades the game sticks into the zombie are not followed.
+Tactics.PARTS_WINDOW = 2         -- s after a break that what comes to lie there is its: a search's breadth, not a judgement
+
+local function melee(item)
+    return item ~= nil and instanceof(item, "HandWeapon") and not item:isRanged()
+end
+
+local marks = {}                 -- by player number: every ground mark this mod made, to take down whatever happens
+
+local function unmark(part)
+    if part.marker then pcall(function() part.marker:remove() end) end
+    part.marker = nil
+end
+
+-- The squares a break's parts can come to lie on: the survivor's and every one within the weapon's reach of it and a tile
+-- more (the struck zombie stands within the reach, and the server's zombie a little off this client's), on its floor.
+local function around(player, item)
+    local squares, cell, z = {}, getCell(), math.floor(player:getZ())
+    local px, py = math.floor(player:getX()), math.floor(player:getY())
+    local r = math.ceil(item:getMaxRange(player) * (item:getRangeMod(player) or 1)) + 1
+    for x = px - r, px + r do
+        for y = py - r, py + r do
+            local sq = cell:getGridSquare(x, y, z)
+            if sq then squares[sq] = sq end
+        end
+    end
+    return squares
+end
+
+-- Take down every mark made for player number `n` (a new controller, a death).
+function Tactics.unmarkAll(n)
+    for _, part in ipairs(marks[n] or {}) do unmark(part) end
+    marks[n] = {}
+end
+
+-- What lies on `squares`, by item id.
+local function lying(squares)
+    local found = {}
+    for _, sq in pairs(squares) do
+        local objects = sq:getWorldObjects()
+        for i = 0, objects:size() - 1 do
+            local w = objects:get(i)
+            local item = w and w:getItem()
+            if item then found[item:getID()] = { world = w, item = item, square = sq } end
+        end
+    end
+    return found
+end
+
+local function state(ctl)
+    ctl.salvage = ctl.salvage or { parts = {}, squares = {}, seen = {} }
+    return ctl.salvage
+end
+
+-- A look at the hands and the ground (every other think step's time): while a melee weapon is in the hands, what lies
+-- within its reach (around), each with when it came to lie there; the weapon broken, for a moment after, what has come
+-- to lie there since the look before the break (a part whose news is a look ahead of the hands' is still the break's).
+function Tactics.watchParts(ctl, player, t)
+    local w, o = state(ctl), ctl.opts
+    if not (o.salvage or o.markDrops or o.dropBroken) then w.held, w.until_ = nil, nil; return end
+    local held = player:getPrimaryHandItem()
+    local was = w.held
+    if was and (held ~= was or was:isBroken()) then
+        -- A weapon breaks where it is handled; on a multiplayer server, which takes it out of the game in the step its
+        -- last point goes, so this client may see it leave the hands with its last points and go nowhere (not into the
+        -- inventory, not onto the ground), never at nought. Either is a break: gone with no more points left than one
+        -- swing takes (one each zombie it strikes, HandWeapon.getMaxHitCount). One whose break leaves it in the hands
+        -- (a head off and no handle to give, OnBreak.SledgehammerNoShaft) is seen broken there.
+        local gone = not player:getInventory():containsRecursive(was) and was:getWorldItem() == nil
+        local broke = was:isBroken() or was:getCondition() <= 0 or (gone and w.last <= math.max(1, was:getMaxHitCount()))
+        if o.debug then
+            log(string.format("hands: %s left them (condition %d, last %d, %s), now %s", tostring(was:getFullType()),
+                was:getCondition(), w.last, gone and "gone" or "kept", held and tostring(held:getFullType()) or "empty"))
+        end
+        -- (Taken once: the window runs from the break, and what is watched next is what the hands hold after it.)
+        if broke then
+            w.until_, w.since, w.broke, w.auto = t + Tactics.PARTS_WINDOW, w.lookT, was:getFullType(), ctl.mode == "engaged"
+            -- (The handle is what the hands came to hold instead; a weapon broken in the hands is no handle.)
+            w.left = held ~= was and held or nil
+            w.handle = w.auto and w.left or nil
+        end
+        w.held = nil
+    end
+    if w.until_ and t <= w.until_ then
+        local n = player:getPlayerNum()
+        local found, ids = lying(w.squares), {}
+        for id in pairs(found) do ids[#ids + 1] = id end
+        Order.sort(ids, function(a, b) return a < b end)
+        for _, id in ipairs(ids) do
+            local part, came = found[id], w.seen[id]
+            local item = part.item
+            if (came == nil or came >= w.since) and item ~= w.left and item:getFullType() ~= w.broke
+                and item:getDisplayCategory() ~= "Junk" and not instanceof(item, "Clothing") and item:getCondition() > 0 then
+                w.seen[id] = -math.huge
+                part.auto = w.auto
+                if o.markDrops then
+                    pcall(function() part.marker = getWorldMarkers():addGridSquareMarker(part.square, 0.9, 0.75, 0.2, true, 0.6) end)
+                    marks[n] = marks[n] or {}
+                    marks[n][#marks[n] + 1] = part
+                end
+                w.parts[#w.parts + 1] = part
+                log("a broken weapon left " .. item:getFullType() .. " at " .. part.square:getX() .. "," .. part.square:getY())
+            end
+        end
+        return
+    end
+    w.until_ = nil
+    if melee(held) and not held:isBroken() then
+        -- (What was there already keeps its time; what has come since onto a square already watched came now; what
+        -- comes into view as the survivor moves was there before.)
+        local squares, seen = around(player, held), {}
+        for id, part in pairs(lying(squares)) do
+            seen[id] = w.seen[id] or (w.squares[part.square] and t) or -math.huge
+        end
+        w.squares, w.seen, w.lookT = squares, seen, t
+        w.held, w.last = held, held:getCondition()
+    else
+        w.held = nil
+    end
+end
+
+-- Forget the parts no longer lying where they fell (taken, by anyone: the game clears the item's world item as it takes it
+-- off its square) or spent, and their marks. However far the survivor has gone, the rest are kept, and marked.
+function Tactics.prune(ctl)
+    local w = ctl.salvage
+    if not w then return end
+    local kept = {}
+    for _, part in ipairs(w.parts) do
+        local lies = part.item:getWorldItem() == part.world and part.world:getSquare() ~= nil
+        if lies and part.item:getCondition() > 0 then kept[#kept + 1] = part else unmark(part) end
+    end
+    w.parts = kept
+end
+
+-- The game's own pickup of world item `wi`, as its menu makes it (ISWorldObjectContextMenu.onGrabWItem): a maker of the
+-- timed action, and the seconds it takes by its own ticks (Motor.seconds: its time as the game adjusts it, for the
+-- moodles, the hands' pain and the cold). On a multiplayer client the game moves the item by a transfer, timed by its
+-- weight; the longer of that and the menu's grab is counted.
+local function pickup(player, wi)
+    local item, time = wi:getItem(), ISWorldObjectContextMenu.grabItemTime(player, wi)
+    -- (Not made to be timed: a grab made merges into one already queued, ISGrabItemAction.checkQueueList.)
+    local grab = Motor.seconds(setmetatable({ maxTime = time, character = player }, { __index = ISGrabItemAction }))
+    if isClient() then
+        local function make()
+            return ISInventoryTransferUtil.newInventoryTransferAction(player, item, item:getContainer(), player:getInventory())
+        end
+        return make, math.max(grab, Motor.seconds(make()))
+    end
+    return function() return ISGrabItemAction:new(player, wi, time) end, grab
+end
+
+-- Is what lies on `sq` within the survivor's reach, as the game has it: on its square or the next, no wall between
+-- (AdjacentFreeTileFinder.isTileOrAdjacent, as its click handler asks), and not blocked (ISGrabItemAction.isValid)?
+local function reaches(player, sq)
+    local here = player:getSquare()
+    return here ~= nil and AdjacentFreeTileFinder.isTileOrAdjacent(sq, here) and not sq:isBlockedTo(here)
+end
+
+-- Go back for a part a break left while ZedWatch had the controls, still good, with room for it, once nothing is after
+-- the survivor and no zombie lies near (one down is finished first: Fight.downedNear): the nearest whose fetching is
+-- safe. The walk to it, by the way the ground gives (Route) to its square or, where none can stand on it, the free one
+-- beside it the game's own walk picks (AdjacentFreeTileFinder.Find), and the pickup (the game's own, timed as the game
+-- times it) are played forward under the worst (Rollout, as every option is: downed zombies get up in it), as often as a
+-- plan is made, and a part is gone for only while that leaves the survivor unbitten with time to decide again, all
+-- within what a play covers. Walked by ZedWatch's own steering, which danger stops. A part with no way to it, or one the
+-- game's pickup ran for and did not take, or would not start for, is not tried again.
+function Tactics.salvage(ctl, player, snap, s, t)
+    local w = ctl.salvage
+    if not w or #w.parts == 0 or not ctl.opts.salvage or #s.engaged > 0 or Fight.downedNear(s) then return false end
+    local going = ctl.goal and ctl.goal.salvage
+    -- (Thought over as often as a plan is made; a walk under way goes on between.)
+    if going and ctl.motor.status == "working" and t - (w.checkT or -1e9) < Tactics.PLAN_INTERVAL then return true end
+    if not going and t - (w.checkT or -1e9) < Tactics.PLAN_INTERVAL then return false end
+    w.checkT = t
+    Tactics.prune(ctl)
+    local inv, px, py = player:getInventory(), player:getX(), player:getY()
+    local v = Fight.view(ctl, player, snap, s, t)
+    local walk = v.walk or Model.playerPrior.walk
+    -- The parts worth thinking of, nearest first. (No way to one is shorter than the straight line: one beyond what a
+    -- play covers even so is not worked out.)
+    local list = {}
+    for _, part in ipairs(w.parts) do
+        local sq = part.world:getSquare()
+        if sq and part.auto and not part.unreachable and inv:hasRoomFor(player, part.item) then
+            part.d = math.sqrt((sq:getX() + 0.5 - px) ^ 2 + (sq:getY() + 0.5 - py) ^ 2)
+            if part.d / walk <= Rollout.HORIZON then list[#list + 1] = part end
+        end
+    end
+    Order.sort(list, function(a, b) return a.d < b.d end)
+    local function giveUp(part, why)
+        part.unreachable = true
+        log("giving up on " .. part.item:getFullType() .. ": " .. why)
+    end
+    local world, flood
+    for _, part in ipairs(list) do
+        local wi = part.world
+        local sq = wi:getSquare()
+        local near = reaches(player, sq)
+        if going == wi and not near and (ctl.motor.status == "failed" or ctl.motor.status == "arrived") then
+            giveUp(part, "no way to it")
+        elseif near and part.grab and (part.grab.started or not w.cleared) then
+            -- (What the game's own pickup ran for and did not take, or would not start for, it would not take again;
+            -- one danger called off is tried again.)
+            giveUp(part, part.grab.started and "the game's pickup did not take it" or "the game's pickup would not start")
+        else
+            part.grab = nil
+            local dest = near and player:getSquare() or (sq:canStand() and sq or AdjacentFreeTileFinder.Find(sq, player))
+            if not dest then giveUp(part, "nowhere to stand by it") else
+                local target = { x = dest:getX() + 0.5, y = dest:getY() + 0.5, z = dest:getZ() }
+                world = world or Sense.world(player, ctl.opts.climb)
+                local way
+                if not near and world.step then
+                    flood = flood or Route.flood(snap.me, world, walk)
+                    way = Route.to(flood, target)
+                end
+                if way == false then giveUp(part, "no way to it") else
+                    local make, grab = pickup(player, wi)
+                    local path = Planner.path(snap.me, target, way, walk, "walk", world, walk)
+                    local takes = (path.t[path.n] or 0) + grab
+                    local out = Rollout.play(Rollout.cast(v, Rules.doom), { path = path, gait = "walk", speed = walk, act = { seconds = grab } })
+                    if takes <= Rollout.HORIZON and out.bites == 0 and out.slack >= Rules.engine.think then
+                        ctl.tactic = "salvage"
+                        if not near then
+                            if going ~= wi or ctl.motor.status ~= "working" then
+                                ctl.goal = { x = target.x, y = target.y, z = target.z, salvage = wi, why = "going back for " .. part.item:getFullType() }
+                                ctl.gait = "walk"
+                                -- (There once within the square stood for: half a tile from its middle.)
+                                Motor.goTo(ctl.motor, player, target.x, target.y, target.z, t, 0.5, way)
+                                ctl.moving = true
+                                log(string.format("going back for %s, %.1f tiles off", part.item:getFullType(), part.d))
+                            end
+                            return true
+                        end
+                        stopMoving(ctl, player)
+                        part.grab, w.cleared = make(), false
+                        Motor.queue(ctl.motor, player, part.grab, "salvage")
+                        log("taking " .. part.item:getFullType())
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    if going then stopMoving(ctl, player) end
+    return false
+end
+
+-- Drop the handle a break left (Options.dropBroken; a break while ZedWatch had the controls), as the game's own drop
+-- does it: out of the hands if it is still in them, then onto the floor. The game takes a handle at nought out of the
+-- hands as the swing that broke the weapon ends (SwipeStatePlayer), so it is looked for in the inventory; one that
+-- still strikes, or is marked a favourite, is kept.
+function Tactics.dropBroken(ctl, player, t)
+    local w = ctl.salvage
+    if not ctl.opts.dropBroken or not w or not w.handle or (w.until_ and t <= w.until_) then return false end
+    local handle = w.handle
+    w.handle = nil
+    local inv = player:getInventory()
+    if not inv:containsRecursive(handle) or handle:isFavorite()
+        or (melee(handle) and not handle:isBroken() and handle:getCondition() > 0) then return false end
+    stopMoving(ctl, player)
+    if player:getPrimaryHandItem() == handle or player:getSecondaryHandItem() == handle then
+        Motor.queue(ctl.motor, player, ISUnequipAction:new(player, handle, 1, "drop"), "drop")
+    end
+    Motor.queue(ctl.motor, player, ISInventoryTransferUtil.newInventoryTransferAction(player, handle, handle:getContainer(),
+        ISInventoryPage.GetFloorContainer(player:getPlayerNum())), "drop")
+    ctl.tactic = "drop"
+    log("dropping " .. tostring(handle:getFullType()) .. ", left by a break")
+    return true
+end
+
 -- Move loose, unequipped items into worn bags (heaviest first) using vanilla transfers, as
 -- many as fit in `budget` seconds.
 function Tactics.organize(ctl, player, t, budget)
@@ -1282,10 +1562,13 @@ function Tactics.decide(ctl, player, snap, s, t)
     if state == "ClimbOverFenceState" or state == "ClimbOverWallState" then return end
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
-        if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat")
+        if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat"
+            or ctl.tactic == "salvage" or ctl.tactic == "drop")
             and s.minTtc < Tactics.PACK_MARGIN then
             Motor.clearActions(player)
             ctl.motor.action = nil
+            -- (A pickup danger calls off is no sign the game would not hand the part over.)
+            if ctl.salvage then ctl.salvage.cleared = true end
         elseif ctl.window then
             Tactics.windowStep(ctl, player, snap, s, t)
             return
@@ -1316,7 +1599,9 @@ function Tactics.decide(ctl, player, snap, s, t)
         local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
         if Fight.treat(ctl, player, s, t) then return end
         if Tactics.organize(ctl, player, t, budget) then return end
+        if Tactics.dropBroken(ctl, player, t) then return end
         if Fight.arm(ctl, player, snap, s, t) then return end
+        if Tactics.salvage(ctl, player, snap, s, t) then return end
     end
     -- One plan for the moment (Planner.decide): fight, leave along a way at a gait, or take what the game offers here.
     -- Anew every PLAN_INTERVAL and whenever the way under way has failed, never in the middle of a strike.

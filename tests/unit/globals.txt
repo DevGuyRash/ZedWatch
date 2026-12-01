@@ -2,7 +2,7 @@
 # other: a local function used above where it is defined, or a misspelt name, is a global read of nothing, and in the
 # game that is an error in every think step that no test in the game's interpreter alone would show (the arena
 # does not load the files that call the game).
-require ipairs pairs math string table tostring tonumber type select print pcall error setmetatable getmetatable unpack next coroutine assert rawget rawset os getClimateManager
+require ipairs pairs math string table tostring tonumber type select print pcall error setmetatable getmetatable unpack next coroutine assert rawget rawset os getClimateManager getWorldMarkers ISWorldObjectContextMenu ISGrabItemAction ISInventoryTransferUtil ISUnequipAction ISInventoryPage
 AdjacentFreeTileFinder BehaviorResult BodyPartType CharacterStat CharacterTrait CombatConfigKey Events getCell getCombatConfig getCore getGameSpeed getKeyName
 getPlayerScreenHeight getPlayerScreenLeft getPlayerScreenTop getPlayerScreenWidth getSandboxOptions getSpecificPlayer getTextManager getTimestampMs
 instanceItem instanceof ISAddSheetRope ISApplyBandage isClient ISClimbLadderAction ISClimbSheetRopeAction ISClimbThroughWindow ISEquipWeaponAction

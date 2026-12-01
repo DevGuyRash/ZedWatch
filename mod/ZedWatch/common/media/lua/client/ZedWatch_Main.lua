@@ -7,6 +7,7 @@ local Hud = require "ZedWatch/Hud"
 local Sense = require "ZedWatch/Sense"
 local Threat = require "ZedWatch/Threat"
 local Fight = require "ZedWatch/Fight"
+local Tactics = require "ZedWatch/Tactics"
 
 ZedWatch = ZedWatch or {}
 ZedWatch.controllers = ZedWatch.controllers or {}
@@ -79,6 +80,7 @@ end)
 
 Events.OnPlayerDeath.Add(function(player)
     if player:isLocalPlayer() then
+        Tactics.unmarkAll(player:getPlayerNum())
         ZedWatch.controllers[player:getPlayerNum()] = nil
         Hud.remove(player:getPlayerNum())
     end

@@ -115,7 +115,7 @@ end
 -- here and replicated; equipping then works through vanilla timed actions on the client.
 Lab.LAB_ITEMS = { "Base.Axe", "Base.BaseballBat", "Base.Crowbar", "Base.KitchenKnife", "Base.SpearCrafted",
     "Base.Plank", "Base.HuntingKnife", "Base.Hammer", "Base.Bag_Schoolbag", "Base.Bandage", "Base.SheetRope", "Base.Rope", "Base.Nails",
-    "Base.PipeBomb", "Base.Molotov" }
+    "Base.PipeBomb", "Base.Molotov", "Base.HandAxe", "Base.HandAxeHead", "Base.Handle" }
 
 function Lab.give(fullType, count, condition)
     local p = Lab.player()
@@ -357,6 +357,32 @@ end
 
 function commands.injure(a) return Lab.injure(a[1], a[2], tonumber(a[3])) end
 function commands.drop(a) return Lab.drop(a[1]) end
+
+-- The weapon in the survivor's hands worn down to `a[1]` condition, and every blow made to wear it, so that the next one
+-- breaks it the game's own way: the server rolls each blow's wear (CombatManager.processMaintenanceCheck, a 1 in
+-- ConditionLowerChance plus the Maintenance bonus, none for the lab's survivor), and the last point lost breaks the
+-- server's copy and drops its head (setCondition, setBroken, OnBreak.HeadHandler).
+function commands.wear(a)
+    -- (Setup runs before the scenario's weapon is in the hands: worn down as soon as it is, within half a minute.)
+    local to, waited = tonumber(a[1] or 1), 0
+    local function wear()
+        local p = Lab.player()
+        local item = p and p:getPrimaryHandItem()
+        -- (The scenario's own weapon, new: not what an earlier round left in the hands.)
+        if item and (item:isBroken() or item:getCondition() <= to) then item = nil end
+        waited = waited + 1
+        if item or waited > 30 * 60 then Events.OnTick.Remove(wear) end
+        if item then
+            item:setCondition(to)
+            if instanceof(item, "HandWeapon") then item:setConditionLowerChance(1) end
+            if item.syncItemFields then item:syncItemFields() end
+            print("[ZWLAB-S] worn " .. tostring(item:getFullType()) .. " to " .. tostring(item:getCondition())
+                .. ", wear 1 in " .. tostring(item.getConditionLowerChance and item:getConditionLowerChance()))
+        end
+    end
+    Events.OnTick.Add(wear)
+    return "wearing the weapon in the hands down to " .. to
+end
 
 -- Endurance is server-authoritative in multiplayer: a client-side value is overwritten.
 function commands.endurance(a)

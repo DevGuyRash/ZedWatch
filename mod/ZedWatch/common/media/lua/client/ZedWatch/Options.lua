@@ -52,6 +52,13 @@ local rest = tick("rest", "Sit down to recover endurance when safe", true,
 local swapWeapons = tick("swapWeapons", "Switch to a better or unbroken weapon", true,
     "When it is safe, ZedWatch switches to the melee weapon you would fight best with, from your hotbar, inventory, bags (and bags in them), or the floor and containers next to you. Bare hands count too: it keeps them, or what you hold, when nothing does better. A gun in your hands counts as empty hands.")
 
+local salvage = tick("salvage", "Go back for a broken weapon's parts", true,
+    "When a weapon breaks while ZedWatch is fighting and its head, blade or other parts fall to the ground, ZedWatch goes back for them once nothing is after you and the walk there is safe, if you have room for them.")
+local markDrops = tick("markDrops", "Mark where a broken weapon's parts fell", true,
+    "Shows a ring on the ground where a broken weapon's head, blade or other parts fell, until they are picked up or you leave the area.")
+local dropBroken = tick("dropBroken", "Drop the handle a broken weapon leaves", false,
+    "When a weapon breaks while ZedWatch is fighting and leaves its handle, ZedWatch drops the handle on the floor once it is safe. Off: the handle stays in your inventory.")
+
 local holdRelease = slider("holdRelease", "Hold movement to take control back (seconds, 0 = key only)", 0, 5, 0.25, 1.5,
     "Holding a movement key this long gives control back. Brief or accidental key presses are ignored. 0 disables taking control back by moving; use the key instead.")
 local aimRelease = tick("aimRelease", "Aiming gives control back", true,
@@ -110,6 +117,9 @@ function Options.values()
         combatLevel = combatLevel,
         rest = rest:getValue() == true,
         swapWeapons = swapWeapons:getValue() == true,
+        salvage = salvage:getValue() == true,
+        markDrops = markDrops:getValue() == true,
+        dropBroken = dropBroken:getValue() == true,
         autoLevel = math.max(0, math.min(3, level)),
         holdRelease = num(holdRelease, 1.5),
         aimRelease = aimRelease:getValue() == true,

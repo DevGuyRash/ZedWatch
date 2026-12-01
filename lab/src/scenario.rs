@@ -84,6 +84,10 @@ pub struct Scenario {
     pub turns: bool,
     /// The run fails if ZedWatch used this tactic at any point.
     pub never_tactic: Option<&'static str>,
+    /// The run only passes if the survivor ends it carrying an item of this full type.
+    pub expect_carries: Option<&'static str>,
+    /// The run only passes if the survivor ends it carrying no item of this full type.
+    pub expect_without: Option<&'static str>,
 }
 
 /// Named places in Muldraugh, KY (Build 42), chosen with the fixture's terrain survey.
@@ -127,7 +131,7 @@ fn base(name: &'static str, summary: &'static str, at: (f32, f32), spawns: Vec<S
         name, summary, place: at, floor: 0, spawns, aggro: true, start: Start::Manual, seconds: 70,
         setup: vec![], options: vec![("afkSeconds", "100000")], expect_engage: true,
         expect_hands_off: false, keys: vec![], expect_final_mode: None, waves: vec![], expect_kills: 0,
-        expect_tactic: None, items: vec![], turns: true, never_tactic: None,
+        expect_tactic: None, items: vec![], turns: true, never_tactic: None, expect_carries: None, expect_without: None,
     }
 }
 
@@ -596,6 +600,23 @@ fn fights() -> Vec<Scenario> {
         vec![("Base.Plank", 1, "equip"), ("Base.Axe", 1, "carry")], vec![]));
     list.push(arm("arm-from-floor", "Bare-handed with an axe on the floor at the feet, one shambler coming: pick it up, then kill it",
         vec![], vec!["server:drop Base.Axe"]));
+    // A weapon that breaks: a hand axe worn to its last point and one shambler (with a spare, ZedWatch rightly takes the
+    // spare first). The blow that breaks it drops its head where the shambler stands (OnBreak.HeadHandler); the
+    // shambler finished bare-handed, ZedWatch goes back for the head (Tactics.salvage).
+    let mut salvage = fight("salvage-head", "A hand axe that breaks on the first blow: finish the shambler, then pick up the head",
+        FIELD, vec![s(10.0, 0.0, 1, "shambler", 0.0)], Some("Base.HandAxe"), 0, 90);
+    salvage.setup = vec!["server:wear 1"];
+    salvage.expect_tactic = Some("salvage");
+    salvage.expect_carries = Some("Base.HandAxeHead");
+    list.push(salvage);
+    // The same break with the handle to be dropped (Options.dropBroken): onto the floor once safe, wherever it is.
+    let mut drop = fight("drop-handle", "A hand axe that breaks on the first blow, its handle to be dropped: finish the shambler, drop it",
+        FIELD, vec![s(10.0, 0.0, 1, "shambler", 0.0)], Some("Base.HandAxe"), 0, 90);
+    drop.setup = vec!["server:wear 1"];
+    drop.options.push(("dropBroken", "true"));
+    drop.expect_tactic = Some("drop");
+    drop.expect_without = Some("Base.Handle");
+    list.push(drop);
     // Nothing after the survivor, only a shambler about that has not noticed it: armed against what may come.
     let mut quiet = arm("arm-while-quiet", "Bare-handed with an axe in the pack, a shambler about that has not noticed: arm all the same",
         vec![("Base.Axe", 1, "carry")], vec![]);
@@ -920,6 +941,23 @@ fn run_one(session: &mut Session, sc: &Scenario, round: u32) -> Result<Outcome> 
         && out.tactics.iter().any(|t| t == tactic)
     {
         out.verdict = format!("used the {tactic} tactic, which it never should here");
+    }
+    // What the survivor ends the run carrying (the game's own ItemContainer.containsTypeRecurse, on this client).
+    let carries = |session: &mut Session, item: &str| {
+        let reply = session.client(&format!("lua return getPlayer():getInventory():containsTypeRecurse(\"{item}\")")).unwrap_or_default();
+        reply.rsplit(' ').next().map(str::trim) == Some("true")
+    };
+    if let Some(item) = sc.expect_carries
+        && out.verdict.is_empty()
+        && !carries(&mut *session, item)
+    {
+        out.verdict = format!("ended without {item}");
+    }
+    if let Some(item) = sc.expect_without
+        && out.verdict.is_empty()
+        && carries(&mut *session, item)
+    {
+        out.verdict = format!("ended still carrying {item}");
     }
     let final_ok = sc.expect_final_mode.is_none_or(|m| m == final_mode);
     if !final_ok && out.verdict.is_empty() {

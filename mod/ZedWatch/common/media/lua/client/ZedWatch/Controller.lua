@@ -21,6 +21,8 @@ Controller.THINK_INTERVAL = 0.2
 Controller.AIM_RELEASE = 0.6
 
 function Controller.new(player)
+    -- (A new controller for this player: marks an old one left are taken down.)
+    Tactics.unmarkAll(player:getPlayerNum())
     local t = Sense.now()
     return {
         mode = "armed", tactic = "standby", gait = "walk", reason = "watching",
@@ -262,6 +264,17 @@ local function atHand(ctl, player)
     return out
 end
 
+-- Run `fn` and report, never die silently: a broken step must be visible in console.txt (every 5 s at most).
+local function guarded(ctl, t, what, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if ok then return end
+    ctl.errors = (ctl.errors or 0) + 1
+    if t - (ctl.lastErrorT or -1e9) > 5 then
+        ctl.lastErrorT = t
+        log(ctl, "error in " .. what .. " (" .. ctl.errors .. " so far):", tostring(err))
+    end
+end
+
 function Controller.update(ctl, player)
     local t = Sense.now()
     -- How long a frame takes here (smoothed): what a plan in the making may take of one is a share of it.
@@ -269,18 +282,19 @@ function Controller.update(ctl, player)
     if ctl.frameStamp then ctl.frameMs = (ctl.frameMs or 16) * 0.8 + math.min(200, stamp - ctl.frameStamp) * 0.2 end
     ctl.frameStamp = stamp
     checkReclaim(ctl, player, t)
+    -- A broken weapon's parts are noted as they fall, whoever has the controls, and their marks kept true.
+    if t - (ctl.watchT or -1e9) >= Controller.THINK_INTERVAL / 2 then
+        ctl.watchT = t
+        guarded(ctl, t, "watching the weapon", Tactics.watchParts, ctl, player, t)
+    end
+    if ctl.salvage and #ctl.salvage.parts > 0 and t - (ctl.pruneT or -1e9) >= 1 then
+        ctl.pruneT = t
+        guarded(ctl, t, "keeping the marks", Tactics.prune, ctl)
+    end
     -- A moment the fight reflex leaves to the planner is thought about sooner.
     if t - ctl.lastThinkT >= (ctl.thinkSoon and Controller.THINK_INTERVAL / 2 or Controller.THINK_INTERVAL) then
         ctl.lastThinkT, ctl.thinkSoon = t, false
-        local ok, err = pcall(think, ctl, player, t)
-        if not ok then
-            -- Report, never die silently: a broken think step must be visible in console.txt.
-            ctl.errors = (ctl.errors or 0) + 1
-            if t - (ctl.lastErrorT or -1e9) > 5 then
-                ctl.lastErrorT = t
-                log(ctl, "error in think step (" .. ctl.errors .. " so far):", tostring(err))
-            end
-        end
+        guarded(ctl, t, "think step", think, ctl, player, t)
     end
     if ctl.mode == "engaged" and player:getVehicle() then
         -- In a car (Tactics.carStep) a plan is still made a slice a frame, but nothing moves, runs or strikes from a seat.
