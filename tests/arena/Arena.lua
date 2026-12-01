@@ -16,6 +16,8 @@
 --     duration (s), toughness (Arena.TOUGHNESS), character (Arena.CHARACTERS or a table), weapon (a game weapon's script
 --     name, an alias in Arena.ALIASES, or "hands"),
 --     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } },
+--     clear (a round counts as survived only with every zombie left having lost the survivor: zombies lose it here, and
+--     only here, beyond their vision radius for as long as they remember it),
 --     kills (a round counts as survived only with at least this many killed, as the lab's
 --     fight scenarios require), ground (a map: Ground.lua; the scene is then not turned from round to round), at and
 --     facing (where in its starting square the survivor stands, and which way it looks: a replay's) }
@@ -309,7 +311,11 @@ function Arena.run(sc)
         fx = sc.facing and sc.facing[1] or 1, fy = sc.facing and sc.facing[2] or 0, busy = 0, moving = false,
         walk = model:playerSpeed("walk"), run = model:playerSpeed("run"), sprint = model:playerSpeed("sprint") }
     local w = Sim.world({ me = me0, zeds = {}, prof = weapon, shoveKnock = Rules.shoveKnock(char), bumpBase = Rules.bumpBase(char) }, R,
-        { rng = rng, jitter = sc.jitter or R.jitter or 0, latency = R.latency or 0, horizon = 1e9 })
+        { rng = rng, jitter = sc.jitter or R.jitter or 0, latency = R.latency or 0, horizon = 1e9,
+          -- (Getting clear is played only where a scenario is about it: everywhere else zombies hunt the survivor for good,
+          -- as the record was made.)
+          lose = sc.clear and { radius = Rules.visionRadius(1, 0, 0, R.name == "doom" and 1 or 2),
+              forget = Rules.forget({ memory = R.name == "doom" and 1 or 2 }) } or nil })
     if ground then w.ground = ground.hook end
     local spawned, classes = 0, {}
     -- Healths and walks are drawn apart from the fight's own dice, so a change that rolls them once more or
@@ -590,11 +596,15 @@ function Arena.run(sc)
     table.sort(stats.all)
     local p95 = stats.all[math.max(1, math.ceil(#stats.all * 0.95))] or 0
     local alive = 0
-    for _, z in ipairs(w.zs) do if not z.dead then alive = alive + 1 end end
+    local lost = 0
+    for _, z in ipairs(w.zs) do
+        if not z.dead then alive = alive + 1 end
+        if not z.dead and z.lost then lost = lost + 1 end
+    end
     local out = w.out
     return {
         name = sc.name, profile = R.name or sc.profile or "doom",
-        survived = out.bites == 0 and not out.dead and out.kills >= (sc.kills or 0),
+        survived = out.bites == 0 and not out.dead and out.kills >= (sc.kills or 0) and (not sc.clear or lost == alive), lost = lost,
         bites = out.bites, firstBite = out.firstBite, dead = out.dead, kills = out.kills, spawned = spawned, alive = alive,
         time = w.t, decisions = stats.decisions, msMean = stats.decisions > 0 and stats.ms / stats.decisions or 0,
         msMax = stats.msMax, msP95 = p95, falls = out.falls, bumps = out.bumps, fingerprint = fp,

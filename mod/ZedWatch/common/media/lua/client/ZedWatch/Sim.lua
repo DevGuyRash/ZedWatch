@@ -98,14 +98,16 @@ end
 -- A new world from `state` under rules `R` (default: the doom profile).
 -- opts: { rng = function() -> [0, 1), jitter = seconds an action may start late (rolled),
 --         latency = seconds every action starts late (planning: the profile's latency), horizon,
---         hold = zombies that may stay (mayStay) do }
+--         hold = zombies that may stay (mayStay) do,
+--         lose = { radius, forget } (a world played long: a zombie kept beyond `radius` of the survivor for `forget` s has
+--         lost it and stops coming, until it is within `radius` again: Rules.visionRadius, Rules.forget) }
 function Sim.world(state, R, opts)
     R = R or Rules.doom
     opts = opts or {}
     local m0 = state.me
     local w = {
         R = R, prof = Sim.timed(state.prof, R), t = 0, H = opts.horizon or Sim.HORIZON, shoveKnock = state.shoveKnock or 0,
-        rng = opts.rng, jitter = opts.jitter or 0, latency = opts.latency or 0,
+        rng = opts.rng, jitter = opts.jitter or 0, latency = opts.latency or 0, lose = opts.lose,
         me = {
             x = m0.x, y = m0.y, fx = m0.fx or 1, fy = m0.fy or 0,
             -- `free`: committed until then (a strike, a shove, a stomp, recoiling, falling);
@@ -1534,6 +1536,24 @@ function Sim.step(w)
     local t = w.t
     local dt = Sim.DT
     local t1 = t + dt
+    -- Losing the survivor (opts.lose): beyond where it finds the survivor again (IsoZombie.spottedNew, within the vision
+    -- radius) for as long as it remembers it (its memory: updateInternal drops the target), a zombie stops coming; within
+    -- that again, it finds it and comes.
+    if w.lose then
+        for _, z in ipairs(w.zs) do
+            if not z.dead then
+                if dist(z.x, z.y, me.x, me.y) > w.lose.radius then
+                    if not z.lost and z.notice <= 0 then
+                        z.beyond = (z.beyond or 0) + dt
+                        if z.beyond >= w.lose.forget then z.lost, z.notice = true, math.huge end
+                    end
+                else
+                    z.beyond = 0
+                    if z.lost then z.lost, z.notice = false, 0 end
+                end
+            end
+        end
+    end
     if w.vault and t1 >= w.vault.at - 1e-9 then
         me.x, me.y = w.vault.x, w.vault.y
         w.vault = nil

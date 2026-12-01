@@ -264,4 +264,14 @@ do
     end
 end
 
+-- Getting clear (`clear`): won only unbitten with every zombie still about having lost the survivor, kept beyond where
+-- it finds it again for as long as it remembers it (Sim's `lose`: Rules.visionRadius, Rules.forget).
+S[#S + 1] = { name = "shake-shamblers", about = "Four shamblers coming from one side and bare hands: get clear of them",
+    seed = 71, duration = 60, weapon = "hands", character = "average", clear = true,
+    zeds = { { x = 9, y = 0, kind = "shambler" }, { x = 10, y = 2, kind = "shambler" }, { x = 10, y = -2, kind = "shambler" },
+        { x = 11, y = 0.5, kind = "shambler" } } }
+S[#S + 1] = { name = "shake-fast", about = "Three fast shamblers coming from one side and bare hands: get clear of them",
+    seed = 72, duration = 70, weapon = "hands", character = "average", clear = true,
+    zeds = { { x = 10, y = 0, kind = "fast" }, { x = 10.5, y = 1.5, kind = "fast" }, { x = 10.5, y = -1.5, kind = "fast" } } }
+
 return S
