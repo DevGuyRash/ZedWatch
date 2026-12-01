@@ -32,7 +32,8 @@
 --          climbs: what is left of its climb over a fence or in through a window (Rules.climbing), climbOf: which
 --          one it is
 --          fence: what it must climb to come straight at us (Sense.fence): { kind, x, y (a point where its climb starts),
---          nx, ny (a unit vector across it, away from where we are) }: planning plays that it does, not knowing
+--          nx, ny (a unit vector across it, away from where we are), lunges (false where the sandbox lets no climber
+--          lunge: ZombiesFenceLunge) }: planning plays that it does, not knowing
 --          what will become of its climb, and that it does not (opts.open)
 --          mayStay: it may come as the Sim has it, or not at all (it has not noticed the survivor,
 --          or stands off): planning plays both (opts.hold: it stays where it is)
@@ -1776,7 +1777,7 @@ function Sim.step(w)
                             -- It has come up to it: it climbs, and, near enough, may lunge (the engine's dice).
                             z.fence = nil
                             local outcome = "success"
-                            if d < R.climbLunge.within then
+                            if d < R.climbLunge.within and f.lunges ~= false then
                                 if not w.rng then outcome = nil elseif chance(w, R.climbLunge.chance) then outcome = "lunge" end
                             end
                             z.climbOf = { kind = f.kind, outcome = outcome, started = false }
@@ -1868,7 +1869,7 @@ local function lungeDue(w, z)
     local f, R = z.fence, w.R
     if not f or z.stagger > 0 or z.notice > 0 or z.down > 0 then return nil end
     local off = math.max(0, (z.x - f.x) * f.nx + (z.y - f.y) * f.ny)
-    if z.d - off >= R.climbLunge.within then return nil end
+    if z.d - off >= R.climbLunge.within or f.lunges == false then return nil end
     local speed = z.speed
     if z.d <= R.lungeRange and speed < z.lunge then speed = z.lunge end
     local kind = Rules.facts.climbs[f.kind]

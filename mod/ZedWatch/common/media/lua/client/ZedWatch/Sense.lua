@@ -164,7 +164,8 @@ end
 -- World view with a short-lived cache: the planner asks about the same squares many times
 -- per plan, and each answer costs a Java call.
 function Sense.world(player, climbs)
-    local w = { walk = {}, cov = {}, ind = {} }
+    -- (`fenceLunge`: whether a climber near the survivor may lunge as it comes over: Sense.lore.)
+    local w = { walk = {}, cov = {}, ind = {}, fenceLunge = Sense.lore().fenceLunge }
     local cell = getCell()
 
     local function key(x, y, z) return math.floor(x) .. "," .. math.floor(y) .. "," .. z end
@@ -787,7 +788,10 @@ function Sense.lore()
         -- classes are, 4 random.)
         speed = tonumber(lore.Speed),
         -- (How long they remember the survivor out of sight: Rules.forget.)
-        memory = tonumber(lore.Memory) }
+        memory = tonumber(lore.Memory),
+        -- (Whether a climber near the survivor may lunge as it comes over a fence or through a window: the engine's
+        -- IsoZombie.shouldDoFenceLunge asks it first. On in every preset.)
+        fenceLunge = lore.ZombiesFenceLunge ~= false }
 end
 
 -- What a shut door or window has left to take before it gives: its own health and, ahead of it, its barricades' on
@@ -1008,6 +1012,7 @@ function Sense.snapshot(player, ctl)
             entry.climb = entry.climbing and Sense.climb(z, state) or nil
             if d <= Sense.FENCE_NEAR and zz == me.z and not entry.climbing and not entry.crawling and not down then
                 entry.fence = Sense.fence(cell, z, zx, zy, me.x, me.y, zz)
+                if entry.fence then entry.fence.lunges = Sense.lore().fenceLunge end
             end
             entry.lunging = state:find("Lunge", 1, true) ~= nil
             -- Reeling from a blow, a shove or a bump: it cannot attack for a moment.
