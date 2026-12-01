@@ -33,6 +33,9 @@
 -- that score alike now the one chosen, and the reflex's floor blow counting a turn carried on only where one is under
 -- way. The record was measured again, 467 of 540 rounds survived (from 470): the order of equals moved seven
 -- scenarios by chance, three up and four down, and the floor blow cost normal-stragglers one round, an open target.
+-- And in the twenty-third round zombies climbing a low fence or through a window came to be played in the coarse world
+-- as the engine plays them (out of reach on the way over, on the floor as they land, biting only once the climb is
+-- over), and a low fence crossed on a way holds those behind it by their own climb: town-wave gained a round, 468 of 540.
 return {
     rounds = 10,
     survived = {
@@ -43,7 +46,7 @@ return {
         ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
         ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 8, ["normal-fast-pair"] = 8,
         ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 8, ["happy-veteran-pair"] = 10,
-        ["unarmed-sprinters"] = 9, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 0, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 0, ["yard-fast"] = 7, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 10, ["town-wave"] = 7,
+        ["unarmed-sprinters"] = 9, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 0, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 0, ["yard-fast"] = 7, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 10, ["town-wave"] = 8,
         ["road-horde-limp"] = 2, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 8, ["road-horde-hurt"] = 0, ["road-horde-random"] = 3, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 10, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 10, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 10, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10
     },
 }
