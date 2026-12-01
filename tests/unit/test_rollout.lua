@@ -122,6 +122,15 @@ T.case("going on at a walk, what falls behind it or is left beyond where zombies
     T.eq(near.lost, 1, "a shambler still within 20 tiles")
     local fast = Rollout.play(cast({ zed(1, 12, 0, 2.5) }), { path = way, gait = "walk", speed = 1.9 })
     T.eq(fast.lost, 0, "one faster than the walk, within 20 tiles")
+    -- The gap opens at the pace along the line away from it: walking off sideways to (0, 3) from a shambler 12 tiles
+    -- behind, that is 1.9 x 3 / 12.4 = 0.46 a second, under its 0.6: it is not shaken off. A way that leaves the
+    -- survivor where it was (0.2 tiles) loses none.
+    local aside = Rollout.play(cast({ zed(1, 12, 0, 0.6) }), { path = { n = 1, x = { 0 }, y = { 3 }, t = { 3 / 1.9 } },
+        gait = "walk", speed = 1.9 })
+    T.eq(aside.lost, 0, "walking off sideways")
+    local stays = Rollout.play(cast({ zed(1, 21, 0, 0.6) }), { path = { n = 1, x = { -0.2 }, y = { 0 }, t = { 0.2 / 1.9 } },
+        gait = "walk", speed = 1.9 })
+    T.eq(stays.lost, 0, "a way that goes nowhere")
 end)
 
 T.case("one that has not noticed the survivor hears a run from farther than a walk", function()

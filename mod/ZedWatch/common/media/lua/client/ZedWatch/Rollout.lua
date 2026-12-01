@@ -638,6 +638,9 @@ function Rollout.play(c, opt)
     -- a zombie walks to where it truly is: IsoZombie.isTargetLocationKnown), at the pace left once a sprint is spent.
     local slack, left, caught, lost = huge, 0, huge, 0
     local pace = (not fight and path) and (opt.speed or 0) or 0
+    local moved = sqrt((x - c.x) ^ 2 + (y - c.y) ^ 2)
+    local heading = moved >= 0.5 and pace > 0
+    local hx, hy = heading and (x - c.x) / moved or 0, heading and (y - c.y) / moved or 0
     local sprintEnds = (gaitCost > 0 and opt.gait == "sprint") and t + max(0, e - (opt.sprintLeast or 0)) / gaitCost or huge
     for i = 1, n do
         if not dead[i] then
@@ -662,12 +665,14 @@ function Rollout.play(c, opt)
                         at = sprintEnds + max(0, gap - Model.REACH) / (zv[i] - (opt.then_ or 0))
                     end
                     if at and at < caught then caught = at end
-                    -- (One slower than the pace it keeps falls ever farther behind, and is lost in time wherever it is now;
-                    -- one as fast or faster only from beyond where it finds the survivor, and only if closing that takes it
-                    -- longer than it remembers.)
-                    local keeps = sprintEnds < huge and (opt.then_ or 0) or pace
-                    if zv[i] < keeps or (d > c.seeR and (zv[i] <= keeps or (d - c.seeR) / (zv[i] - keeps) > c.forget)) then
-                        lost = lost + 1
+                    -- (Going on the way it went, the gap to one opens at its pace along the line away from it less the
+                    -- zombie's own, which comes straight at it: one the gap opens to is lost in time wherever it is now; one
+                    -- it closes to only from beyond where it finds the survivor, and only if closing that takes longer than
+                    -- it remembers. A way that leaves the survivor where it was loses none.)
+                    if heading then
+                        local keeps = sprintEnds < huge and (opt.then_ or 0) or pace
+                        local opens = keeps * ((x - zx[i]) * hx + (y - zy[i]) * hy) / max(d, 1e-6) - zv[i]
+                        if opens > 0 or (d > c.seeR and (opens >= 0 or (d - c.seeR) / -opens > c.forget)) then lost = lost + 1 end
                     end
                 end
             end

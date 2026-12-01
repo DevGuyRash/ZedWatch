@@ -574,14 +574,16 @@ function Planner.decide(ctx)
         end
     end
     -- A way under way is kept while it is safe and what would replace it is only another way: turning from one to
-    -- another costs more than the better one gains.
+    -- another costs more than the better one gains. Not where the other leaves more pursuers behind for good: that is
+    -- more removed, and a way walked to its end, the survivor standing at it, leaves none (in the arena the survivor
+    -- stood where its way ended while shamblers it had left came back to it, round after round).
     local cur = ctx.current
     if cur and cur.kind == "go" and best.kind == "go" and best.safe and dist(best.c.x, best.c.y, cur.x, cur.y) > Planner.SAME then
         local kept
         for _, o in ipairs(options) do
             if o.kind == "go" and o.safe and dist(o.c.x, o.c.y, cur.x, cur.y) <= Planner.SAME and (not kept or Planner.better(o, kept)) then kept = o end
         end
-        if kept then best = kept end
+        if kept and kept.lost >= best.lost then best = kept end
     end
 
     -- So is a way of fighting: standing, meeting and backing off come out close to one another from plan to plan, and a
