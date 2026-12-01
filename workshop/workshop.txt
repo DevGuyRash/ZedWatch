@@ -17,6 +17,7 @@ description=[*][b]Lightens the load.[/b] When over-encumbered and there is time,
 description=[*][b]Keeps control until you take it back.[/b] Accidental key presses do not cancel it. Press the key again, hold a movement key or aim to take over.
 description=[*][b]Fights back when it can win.[/b] Swings, shoves and stomps one zombie at a time, only when no second zombie can reach you mid-move. Shoves off any zombie about to bite, finishes downed zombies, splits pairs by stepping back, and leaves when a crowd is too much. Learns your real swing speed and blows per kill.
 description=[*][b]Rests, arms itself and bandages wounds.[/b] Sits down to recover endurance when nothing is close, equips the best weapon you carry, and bandages open wounds when it is safe.
+description=[*][b]Goes back for a broken weapon's head.[/b] Marks where a broken weapon's parts fell and picks them up once it is safe; optionally drops the broken handle.
 description=[*][b]Does not trip.[/b] Steers around zombies, never sprints into trees, vaults fences at a walk when a running vault could make you fall, and keeps clear of zombies climbing in through windows.
 description=[*][b]Assists in your fights.[/b] While you fight it only warns: how many are pursuing, how many are behind you, and the safest way out.
 description=[/list]
