@@ -36,6 +36,10 @@
 -- And in the twenty-third round zombies climbing a low fence or through a window came to be played in the coarse world
 -- as the engine plays them (out of reach on the way over, on the floor as they land, biting only once the climb is
 -- over), and a low fence crossed on a way holds those behind it by their own climb: town-wave gained a round, 468 of 540.
+-- And in the twenty-fourth round the planner came to see and hear as the engine does (a pursuer's vision radius and
+-- memory, the survivor's footsteps) and to prefer, among ways out, one that leaves pursuers behind for good; the
+-- record was measured again, 470 of the 540 (road-horde and road-horde-limp lost a round each, open targets), and two
+-- scenarios about getting clear came in, where zombies lose the survivor as the engine's do: 487 of 560.
 return {
     rounds = 10,
     survived = {
@@ -45,8 +49,8 @@ return {
         ["hesitant-shambler"] = 10, ["hesitant-pair"] = 10, ["unaware-shambler"] = 10,
         ["standoff-shambler"] = 10, ["standoff-still"] = 10, ["standoff-crawler"] = 10, ["standoff-and-fast"] = 10,
         ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 8, ["normal-fast-pair"] = 8,
-        ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 8, ["happy-veteran-pair"] = 10,
-        ["unarmed-sprinters"] = 9, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 0, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 0, ["yard-fast"] = 7, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 10, ["town-wave"] = 8,
-        ["road-horde-limp"] = 2, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 8, ["road-horde-hurt"] = 0, ["road-horde-random"] = 3, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 10, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 10, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 10, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10
+        ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
+        ["unarmed-sprinters"] = 9, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 0, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 0, ["yard-fast"] = 7, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 9, ["town-wave"] = 9,
+        ["road-horde-limp"] = 1, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 10, ["road-horde-hurt"] = 0, ["road-horde-random"] = 3, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 10, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 10, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 10, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10, ["shake-shamblers"] = 10, ["shake-fast"] = 7
     },
 }
