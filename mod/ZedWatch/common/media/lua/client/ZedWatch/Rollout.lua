@@ -153,7 +153,7 @@ function Rollout.cast(v, R, watchers, pause)
         -- from each remaining bearing as well, so leaving down it plays that zombie, and
         -- each bearing's fastest where it outpaces all kept from it: a sprinter behind
         -- two dozen nearer shamblers catches a survivor they never would.
-        local covered, fastest, quickest = {}, {}, {}
+        local covered, fastest, quickest, soonest = {}, {}, {}, {}
         local total = #list
         for i = 1, total do
             local z = list[i]
@@ -164,16 +164,15 @@ function Rollout.cast(v, R, watchers, pause)
             elseif not covered[k] then
                 n = n + 1
                 list[n], covered[k], fastest[k] = z, true, v
-            elseif v > (fastest[k] or 0) and (not quickest[k] or v > (quickest[k].speed or 0)) then
-                quickest[k] = z
+            elseif v > (fastest[k] or 0) then
+                -- (The soonest of those that outpace all kept from its bearing, and the fastest of them.)
+                soonest[k] = soonest[k] or z
+                if not quickest[k] or v > (quickest[k].speed or 0) then quickest[k] = z end
             end
         end
         for k = 1, Threat.SECTORS do
-            local z = quickest[k]
-            if z and (z.speed or 0) > (fastest[k] or 0) then
-                n = n + 1
-                list[n] = z
-            end
+            if soonest[k] then n = n + 1; list[n] = soonest[k] end
+            if quickest[k] and quickest[k] ~= soonest[k] then n = n + 1; list[n] = quickest[k] end
         end
     end
     local queued = -huge   -- (when the last one came in through the gate)
@@ -227,7 +226,7 @@ function Rollout.cast(v, R, watchers, pause)
         if z.fence and not z.climbing then c.zcr[i] = z.fence end
         c.zw[i], c.zf[i], c.zs[i] = wait, floor, stays
         -- (One that has not noticed the survivor but is on its way to a sound elsewhere goes on there meanwhile.)
-        if stays and z.soundElsewhere and z.goalX then c.zgx[i], c.zgy[i] = z.goalX, z.goalY end
+        if stays and z.soundElsewhere and z.goalX then c.zgx[i], c.zgy[i], c.walkers = z.goalX, z.goalY, true end
         -- One that stays is walked up to (an option's `meet`) when it stands off, when it is as good as on the survivor
         -- already, or when the player wants the area cleared.
         -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
@@ -335,7 +334,9 @@ local function hideDoom(c, opt, H)
     return {at=first <= H and first or nil, bites=first <= H and 1 or 0, noticed=0, exposure=0}, complete
 end
 
-local function updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, stepRadius, outside, out)
+-- (One zombie's ear at a time, for a step it may hear: Rules.hears.)
+local ear = {}
+local function updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, stepRadius, outside, out, room)
     local moving = x ~= sx or y ~= sy
     local recent = t < track.bonus
     local rate = opt.observe(z, ox, oy, x, y, moving, recent, false, track.lx, track.ly, track.target)
@@ -361,15 +362,17 @@ local function updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, 
         if ordinary then track.ordinary, track.bonus = 0, t1 + opt.bonus end
         track.forced, track.x, track.y, track.sound = 0, x, y, false
     else
-        if t1 > track.forget then track.target = false end
         if moving then
             local dx, dy = x - sx, y - sy
             local along = max(0, min(1, ((ox-sx)*dx + (oy-sy)*dy) / (dx*dx + dy*dy)))
-            if dist(ox, oy, sx + along*dx, sy + along*dy) <= stepRadius then
+            ear.x, ear.y, ear.z, ear.hearing, ear.room = ox, oy, z.z, z.hearing, z.room
+            if Rules.hears(stepRadius, sx + along*dx, sy + along*dy, opt.floor, room, ear) then
                 track.x, track.y, track.sound = x, y, true
             end
         end
     end
+    -- (Past its memory it drops the survivor, forced sightings or not: updateInternal checks after spotting.)
+    if t1 > track.forget then track.target = false end
     -- The zombie can still be travelling to the last-known place when the memory clock runs out.
     track.searching = track.target or track.sound or (track.x ~= nil and not outside and z.z == opt.floor)
     if track.searching then out.huntTime = out.huntTime + dt end
@@ -396,7 +399,8 @@ function Rollout.play(c, opt)
     -- (At the worst one that has not noticed comes anyway, once noticing takes (`zn`): hearing it, it comes now.)
     local function wake(radius, sx, sy, now)
         for j = 1, n do
-            local unspent = c.zn[j] and not heardNow[j] and not dead[j] and c.zn[j] - min(c.zn[j], now) or 0
+            -- (One held behind a door or a window waits for it to give, whatever it hears.)
+            local unspent = c.zn[j] and not c.zd[j] and not heardNow[j] and not dead[j] and c.zn[j] - min(c.zn[j], now) or 0
             if (zs[j] or unspent > 0) and not dead[j] then
                 local z = c.ref[j]
                 listener.x, listener.y, listener.z, listener.hearing, listener.room = zx[j], zy[j], z.z, z.hearing, z.room
@@ -542,7 +546,8 @@ function Rollout.play(c, opt)
             -- After arrival the segment, light and footsteps are constant. On open ground a
             -- pursuer walks to lunge range, lunges to bite reach and lands its bite. Solve this
             -- tail once. Leave a fence crossing and a bite already in flight to the stepper.
-            if not opt.observe and (pt >= pathEnd or delay >= H) then
+            -- (Not while one walks on to a sound elsewhere: then nothing is still.)
+            if not opt.observe and not c.walkers and (pt >= pathEnd or delay >= H) then
                 local simple = true
                 for i = 1, n do
                     if not dead[i] and (zcr[i] or bite[i] or zfa[i] or door[i]) then simple = false; break end
@@ -825,7 +830,7 @@ function Rollout.play(c, opt)
                         ox,oy = ox+dx*share, oy+dy*share
                     end
                 end
-                updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, stepRadius, door[i] and zw[i] > 0, out)
+                updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, stepRadius, door[i] and zw[i] > 0, out, c.room)
                 -- Unnoticed wanderers can approach in the adverse play.
                 zs[i] = not track.x and (track.original or R ~= Rules.doom)
             elseif opt.notice and c.zs[i] and not dead[i] and (zs[i] or (R == Rules.normal and not opt.biteOnly and hazard[i] ~= huge)) then

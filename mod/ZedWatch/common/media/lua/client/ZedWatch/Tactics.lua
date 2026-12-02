@@ -378,8 +378,10 @@ local function windowOffers(ctl, player, snap, s, t, out)
             if steps then
                 -- (A pane broken is heard: what hears it comes from then, on this floor and the one below.)
                 local sound = steps[1] == "smash" and Tactics.smashSound(player, e.obj) or nil
-                local heard = sound and { radius = sound.radius, x = e.x, y = e.y, z = me.z, room = me.room,
-                    at = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed + sound.at } or nil
+                -- (Heard from the window's own square and its room, as IsoWindow.WeaponHit makes it.)
+                local wsq = sound and e.obj:getSquare()
+                local heard = wsq and { radius = sound.radius, x = wsq:getX() + 0.5, y = wsq:getY() + 0.5, z = me.z,
+                    room = wsq:getRoom() or false, at = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed + sound.at } or nil
                 local x = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
                     window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
                     act = { seconds = time, landing = arrival(s, farX, farY, heard), sound = sound } }
@@ -923,7 +925,9 @@ local function shelterOffers(ctl, player, snap, s, t, out)
             end
             out[#out + 1] = { name = "secure the door", kind = "shelter", door = door.entry,
                 x = door.entry.x, y = door.entry.y, z = me.z,
-                act = {seconds = Tactics.STEP_GAP, away = #work == 1, holds = Rules.shutHolds(refuge, k, Rules.doom)} }
+                -- (Where a way in has nothing to shut, shutting this door leaves the survivor no more out of reach.)
+                act = {seconds = Tactics.STEP_GAP, away = #work == 1 and not refuge.leaky,
+                    holds = not refuge.leaky and Rules.shutHolds(refuge, k, Rules.doom) or nil} }
             return
         end
         if refuge.open then return end

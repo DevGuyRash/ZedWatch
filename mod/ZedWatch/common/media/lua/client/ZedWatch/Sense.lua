@@ -986,7 +986,8 @@ end
 -- The building's boundary at this floor, including the open doors that still need securing.
 -- (`missing`: squares this client has not loaded; `openings`: ways in with nothing to shut. Either leaves it open.)
 function Sense.buildingShelter(me, entries, missing, openings)
-    local refuge = {entries = {}, lore = Sense.lore(), open = (missing or 0) > 0 or (openings or 0) > 0}
+    local leaky = (missing or 0) > 0 or (openings or 0) > 0
+    local refuge = {entries = {}, lore = Sense.lore(), open = leaky, leaky = leaky}
     local squares = {}
     function refuge.inside(x, y)
         local key = math.floor(x) .. "," .. math.floor(y)
@@ -1340,7 +1341,7 @@ local function entriesIn(player, x0, y0, x1, y1, pz, pause, building, out)
                                 building = sq:getBuilding(), entry = true,
                                 safehouse = house ~= nil and house:playerAllowed(player),
                             }
-                        elseif not obj and (not sq:isBlockedTo(other) or sq:getHoppableTo(other)) then
+                        elseif not obj and other:TreatAsSolidFloor() and (not sq:isBlockedTo(other) or sq:getHoppableTo(other)) then
                             -- (A way in with nothing in it to shut: an archway, a gap, a low fence.)
                             openings = openings + 1
                         end
