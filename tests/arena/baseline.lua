@@ -51,6 +51,6 @@ return {
         ["normal-lone-shambler"] = 10, ["normal-crawler-stunlock"] = 10, ["normal-trio"] = 8, ["normal-fast-pair"] = 8,
         ["normal-mixed"] = 9, ["normal-all-four"] = 10, ["normal-stragglers"] = 9, ["happy-veteran-pair"] = 10,
         ["unarmed-sprinters"] = 9, ["unarmed-crowd"] = 10, ["sprinter-horde"] = 0, ["sprinter-pack-waves"] = 10, ["sprinter-horde-tired"] = 0, ["yard-fast"] = 7, ["normal-unarmed-shambler"] = 10, ["road-horde"] = 9, ["town-wave"] = 9,
-        ["road-horde-limp"] = 1, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 10, ["road-horde-hurt"] = 0, ["road-horde-random"] = 3, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 10, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 10, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 10, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10, ["shake-shamblers"] = 10, ["shake-fast"] = 7
+        ["road-horde-limp"] = 1, ["road-horde-limp-heavy"] = 0, ["road-horde-arm"] = 10, ["road-horde-hurt"] = 0, ["road-horde-random"] = 3, ["normal-trio-limp"] = 10, ["normal-trio-limp-heavy"] = 10, ["normal-trio-arm"] = 10, ["normal-trio-hurt"] = 10, ["normal-trio-random"] = 10, ["normal-fast-pair-limp"] = 10, ["normal-fast-pair-limp-heavy"] = 10, ["normal-fast-pair-arm"] = 10, ["normal-fast-pair-hurt"] = 10, ["normal-fast-pair-random"] = 10, ["shake-shamblers"] = 10, ["shake-fast"] = 8
     },
 }
