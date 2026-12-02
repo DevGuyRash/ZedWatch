@@ -176,6 +176,7 @@ function Rollout.cast(v, R, watchers, pause)
         end
     end
     local queued = -huge   -- (when the last one came in through the gate)
+    local queuedDoor = -huge  -- (... were its noticing cut short: Rollout.play's wake)
     for i = 1, n do
         if pause then pause() end
         local z = list[i]
@@ -217,8 +218,9 @@ function Rollout.cast(v, R, watchers, pause)
             if gate then
                 -- (`zdw`: what the door alone holds it, its own walk there and those before it through: a sound it hears
                 -- cuts its noticing short, never this.)
-                c.zdw[i] = max(dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
-                wait = max(wait, c.zdw[i])
+                c.zdw[i] = max(dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queuedDoor + R.zombieGap / c.zv[i])
+                queuedDoor = c.zdw[i]
+                wait = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
                 queued = wait
                 c.zx[i], c.zy[i] = gate.x, gate.y
             else
@@ -405,7 +407,10 @@ function Rollout.play(c, opt)
             local unspent = c.zn[j] and not heardNow[j] and not dead[j] and c.zn[j] - min(c.zn[j], now) or 0
             if (zs[j] or unspent > 0) and not dead[j] then
                 local z = c.ref[j]
-                listener.x, listener.y, listener.z, listener.hearing, listener.room = zx[j], zy[j], z.z, z.hearing, z.room
+                -- (One still outside the door it waits at hears from where it stands, not from the door.)
+                local ex, ey = zx[j], zy[j]
+                if door[j] then ex, ey = z.x, z.y end
+                listener.x, listener.y, listener.z, listener.hearing, listener.room = ex, ey, z.z, z.hearing, z.room
                 if Rules.hears(radius, sx, sy, c.floor0, c.room, listener) then
                     zs[j] = false
                     -- (One held behind a door or a window still waits for it to give.)
