@@ -1013,13 +1013,22 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
         let climb = seconds(&start, &index)? + seconds(&end, &index)? * done.context("climbwindow/end.xml does not say when it is done")?;
         let open = seconds(&node("openwindow/start.xml")?, &index)? + seconds(&node("openwindow/success.xml")?, &index)?;
         let mut smash = 0.0f64;
+        let mut smash_hit = f64::INFINITY;
         for entry in std::fs::read_dir(player.join("smashwindow"))? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "xml") {
-                smash = smash.max(seconds(&load_node(&path)?, &index)?);
+                let clip = load_node(&path)?;
+                let duration = seconds(&clip, &index)?;
+                smash = smash.max(duration);
+                if let Some(at) = clip.collision() {
+                    smash_hit = smash_hit.min(duration * at);
+                }
             }
         }
-        writeln!(out, "    }},\n    windows = {{ climb = {}, open = {}, smash = {} }},", num(climb), num(open), num(smash))?;
+        if !smash_hit.is_finite() {
+            bail!("smashwindow has no AttackCollisionCheck");
+        }
+        writeln!(out, "    }},\n    windows = {{ climb = {}, open = {}, smash = {}, smashHit = {} }},", num(climb), num(open), num(smash), num(smash_hit))?;
         // ... and over a low fence at a walk and on the run, and over a tall one, straight off and after a struggle.
         let over = |file: &str| -> Result<f64> {
             let clip = node(file)?;
@@ -1261,6 +1270,9 @@ const FIELD_SHAPES: &[(&str, usize)] = &[("CombatManager.getDamage", 4), ("IsoMo
 /// The engine formulas Rules mirrors and how many constants each loads: the float ones, or for
 /// a rule written with small literals (testDotSideEnum, triggerPlayerReaction) every numeric one.
 const FORMULA_SHAPES: &[(&str, usize)] = &[
+    ("CombatManager.attackCollisionCheck", 99),
+    ("IsoWindow.WeaponHit", 10),
+    ("WorldSoundManager.getBiggestSoundZomb", 11),
     ("IsoGameCharacter.calculateCombatSpeed", 12),
     ("IsoZombie.getShouldAttack", 5),
     ("IsoGameCharacter.testDotSideEnum", 4),

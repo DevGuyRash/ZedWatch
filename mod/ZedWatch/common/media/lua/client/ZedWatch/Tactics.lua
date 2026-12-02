@@ -261,6 +261,14 @@ function Tactics.windowTimes(player, window)
     }
 end
 
+-- What breaking `window` is heard by (IsoWindow.WeaponHit: a sound of `radius` at it) and how soon after the smash
+-- starts: where this client plays it, as its animation strikes the pane (GameFacts.windows.smashHit); in multiplayer, as
+-- the server finishes the action (ISSmashWindow:complete). The sooner of the two.
+function Tactics.smashSound(player, window)
+    local W = Rules.facts.windows
+    return { radius = Rules.windowSound, at = math.min(W.smashHit, Motor.seconds(ISSmashWindow:new(player, window))) }
+end
+
 -- Steps needed to get through `window`, given how much time we have.
 local function windowSteps(player, window, budget, emergencyOk)
     local T = Tactics.windowTimes(player, window)
@@ -363,7 +371,7 @@ local function windowOffers(ctl, player, snap, s, t, out)
             if steps then
                 local x = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
                     window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
-                    act = { seconds = time, landing = arrival(s, farX, farY) } }
+                    act = { seconds = time, landing = arrival(s, farX, farY), sound = steps[1] == "smash" and Tactics.smashSound(player, e.obj) or nil } }
                 local far = me.z > 0 and Sense.squareAt(farX, farY, me.z)
                 if me.z > 0 and not (far and far:TreatAsSolidFloor()) then
                     local bottom = groundBelow(farX, farY, me.z)

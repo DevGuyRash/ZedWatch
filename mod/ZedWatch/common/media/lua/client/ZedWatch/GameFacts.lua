@@ -77,7 +77,7 @@ return {
         stagger = { front = 2.0833, behind = 1.875 },
         struck = 0.7667,
     },
-    windows = { climb = 1.3542, open = 1.75, smash = 1.875 },
+    windows = { climb = 1.3542, open = 1.75, smash = 1.875, smashHit = 0.4375 },
     vaults = { walk = 1.4808, run = 0.4167, wall = 2.4722, struggle = 3.25 },
     thumps = { DoorBang = { seconds = 2.5, hits = 1 }, DoorClaw = { seconds = 5.3333, hits = 2 }, door = { seconds = 1.25, hits = 1 } },
     carThumps = { thump = { seconds = 2.5, hits = 1 }, thumpSmallCar = { seconds = 1.25, hits = 1 } },
@@ -150,6 +150,9 @@ return {
     },
     bareHands = { range = 1.1, angle = 0.5, hits = 3 },
     formulas = {
+        ["CombatManager.attackCollisionCheck"] = { 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 4, 0, 1, 0, 2, 3, 4, 0, 1, 0, 2, 3, 4, 0, 1, 0, 2, 3, 4, 0, 1, 0, 2, 3, 0.5, 1, 0, 10, 60, 30, 1, 0, 4, 4, 0, 1, 1, 0, 0, 8, 8, 0, 3, 10, 10, 0, 7, 16, 16, 0, 1, 0, 1, 1, 2, 0.5, 0, 0, 0, 1, 0.02, 1, 1, 0, 1, 0, 1, 8, 0, 1, 2, 3, 4, 5, 6, 7, 1, 4, 0, 1, 2, 3 },
+        ["IsoWindow.WeaponHit"] = { 0, 5, 100, 0, 20, 20, 0, 0, 15, 0 },
+        ["WorldSoundManager.getBiggestSoundZomb"] = { -1000000, 0, 0, 3, 3, 1.2, 1.4, 1, 0, 1, 1 },
         ["IsoGameCharacter.calculateCombatSpeed"] = { 0.8, 0.77, 0.07, 0.07, 0.03, 0.02, 0.95, 1.1, 1.2, 1.6, 0.8, 1.2 },
         ["IsoZombie.getShouldAttack"] = { 0.2, 1.3, 1.3, 1.4, 0.72 },
         ["IsoGameCharacter.testDotSideEnum"] = { 0.7, 0, -0.5, 0 },

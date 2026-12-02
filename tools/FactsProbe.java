@@ -64,6 +64,9 @@ public final class FactsProbe {
     // float literals it loads), "all" (every numeric literal, ints and doubles included) or "steps" (those, and
     // the fixed steps its local variables go by).
     private static final String[][] FORMULAS = {
+        { "zombie.CombatManager", "attackCollisionCheck", "4", "all" },
+        { "zombie.iso.objects.IsoWindow", "WeaponHit", "2", "all" },
+        { "zombie.WorldSoundManager", "getBiggestSoundZomb", "5", "all" },
         { "zombie.characters.IsoGameCharacter", "calculateCombatSpeed", "0", "float" },
         { "zombie.characters.IsoZombie", "getShouldAttack", "0", "float" },
         { "zombie.characters.IsoGameCharacter", "testDotSideEnum", "1", "all" },
@@ -133,7 +136,9 @@ public final class FactsProbe {
     // Engine code a Rules value (or a live read) was taken from: class, method ("*": the whole
     // class), what depends on it.
     private static final String[][] FINGERPRINTS = {
-        { "zombie.characters.IsoZombie", "getShouldAttack", "bite reach 0.72, a crawler's 1.3 (Rules.engine)" },
+        { "zombie.iso.objects.IsoWindow", "WeaponHit", "a window broken is a sound of 20 tiles at it (Rules.windowSound)" },
+        { "zombie.WorldSoundManager", "getBiggestSoundZomb", "a zombie hears a sound within its radius times its hearing, a floor counting 3, farther by 1.2 between rooms and 1.4 between in and out (Rules.hears)" },
+                { "zombie.characters.IsoZombie", "getShouldAttack", "bite reach 0.72, a crawler's 1.3 (Rules.engine)" },
         { "zombie.ai.states.ClimbOverWallState", "setParams", "a tall fence's climb: it fails one time in the fail chance and struggles one in half of it, and never under the sandbox's easy climbing (Climb.wall)" },
         { "zombie.characters.IsoZombie", "getZombieLungeSpeed", "lunge speed (profiles' lungeSpeed)" },
         { "zombie.ai.states.LungeState", "*", "lunge range 3.5 and speed (Rules.engine, profiles)" },
@@ -168,7 +173,7 @@ public final class FactsProbe {
         { "zombie.inventory.types.HandWeapon", "getRangeMod", "the weapon skill's reach multiplier (read live: Sense.weaponProfile)" },
         { "zombie.inventory.types.HandWeapon", "getMaxRange", "a weapon's reach (read live: Sense.weaponProfile)" },
         { "zombie.inventory.types.WeaponType", "getWeaponType", "a weapon's type, which picks its animations (Sense.weaponType, GameFacts)" },
-        { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim); a throwable leaves the hand there, right after OnWeaponSwingHitPoint, for the square the thrower aims at (Motor.throw)" },
+        { "zombie.CombatManager", "attackCollisionCheck", "hit lists worked out where the blow lands (Sim); a throwable leaves the hand there, right after OnWeaponSwingHitPoint, for the square the thrower aims at (Motor.throw); a blow that lands is a sound of 8, one in 3 (a stomp always) with 10, else one in 7 with 16, a knife kill 4 (Rules.blowSounds)" },
         { "zombie.CombatManager", "calculateAttackVars", "a standing zombie the press finds nearer than MinRange turns the swing into a shove; a blow aimed at the floor only at a zombie on it the press finds, and at none while it finds a standing one, a stomp only within 0.6 (Rules.engine.stompReach, Sim)" },
         { "zombie.CombatManager", "calculateHitData", "which part a floor blow hits (head, body or legs by the bone the weapon meets: Sim.floorBlow)" },
         { "zombie.CombatManager", "calcValidTargets", "the target the press finds: in reach and in the look's cone, the weapon's MinAngle divided by 1.5 for a zombie on the floor, with no one on it while a standing one is near (Sim)" },

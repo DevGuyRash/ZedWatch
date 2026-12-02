@@ -1118,6 +1118,8 @@ function Sense.pursuit(z, player, me, entry)
     entry.hears = sound and (fromPlayer or here)
     -- (A sound no player made, where this client knows: an alarm, a car. Where it runs elsewhere, whose it was is unknown.)
     entry.soundElsewhere = sound and not entry.hears and not entry.remote
+    -- (Where it is going: a sound elsewhere draws it along a way the survivor's may cross.)
+    if entry.soundElsewhere then entry.goalX, entry.goalY = path:getTargetX(), path:getTargetY() end
     entry.pathToMe = entry.pathToMe or (here and not who and path:isGoalLocation())
     if here and entry.z ~= me.z and (entry.pathToMe or entry.hears) and z:hasPath() then
         entry.pathLength = path:getPathLength()
@@ -1165,6 +1167,8 @@ function Sense.snapshot(player, ctl)
         me.seeRadius = { doom = Rules.visionRadius(light, rain, fog, keenest),
             normal = Rules.visionRadius(light, rain, fog, sight) }
         me.forget = Rules.forget(lore)
+        -- (The room it is in, for how its sounds carry: Rules.hears; false outdoors.)
+        me.room = sq ~= nil and sq:getRoom() or false
         -- How loud its steps are (Rules.footstepRadius): the engine's own Lightfoot, Nimble and sneak shares, its traits, its
         -- shoes, and whether it is in a room.
         me.steps = { lightfoot = player:getLightfootMod(), nimble = player:getNimbleMod(), sneakMod = player:getSneakSpotMod(),
@@ -1179,6 +1183,7 @@ function Sense.snapshot(player, ctl)
     ctl.watched = ctl.watched or {}
     local seen = {}
     local zeds, nearby = {}, {}
+    local sounds = getWorldSoundManager()
     local multiplayer = isClient()
     local list = getCell():getZombieList()
     local cell = getCell()
@@ -1224,6 +1229,11 @@ function Sense.snapshot(player, ctl)
             entry.outcome = entry.biting and z:getAttackOutcome() or nil
             entry.health = z:getHealth()
             entry.walk = z:getWalkType()
+            -- How well it hears (the sandbox's hearing, as the engine has it for this one) and the room it is in: what
+            -- the survivor's blows call in (Rules.hears).
+            entry.hearing = sounds:getHearingMultiplier(z)
+            local zsqRoom = z:getCurrentSquare()
+            entry.room = zsqRoom ~= nil and zsqRoom:getRoom() or false
             entry.look = z:getLookAngleRadians()
             -- The blows it has taken (the engine counts them: Rules.hitWeight), how it lies, if it is on
             -- the floor, and what its clothes let through.

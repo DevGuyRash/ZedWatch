@@ -1149,6 +1149,51 @@ function Rules.spotChance(base, multiplier)
     return math.min(k, f[68]) / f[68]
 end
 
+-- What a blow is heard by (CombatManager.attackCollisionCheck): every one that lands on a zombie is a sound of `always`
+-- tiles; one time in `oftenIn` (and always for a stomp) one of `often` comes with it, else one time in `loudIn` one of
+-- `loud`. `knife`: a knife's kill from behind, alone.
+local hitSound = Facts.formulas["CombatManager.attackCollisionCheck"]
+Rules.blowSounds = { knife = hitSound[50], always = hitSound[57], oftenIn = hitSound[60], often = hitSound[61],
+    loudIn = hitSound[64], loud = hitSound[65] }
+
+-- How far the k-th blow of a fight has been heard so far, the loudest of its sounds as R's luck has the rolls: at the
+-- worst the loudest any of them may make, as usual the loudest at least as likely as not by now, at the best only what
+-- is certain. A stomp's is never the loud one.
+function Rules.blowHeard(k, stomp, R)
+    local S = Rules.blowSounds
+    local often = stomp and 1 or 1 / S.oftenIn
+    local loud = stomp and 0 or (1 - often) / S.loudIn
+    local luck = R.luck or 0
+    local function reached(p)
+        local q = 1 - (1 - p) ^ k
+        return q > 0 and q >= luck
+    end
+    if reached(loud) then return S.loud end
+    if reached(often + loud) then return S.often end
+    return S.always
+end
+
+-- Whether a zombie (`l`: where it stands, its floor, the sandbox's hearing for it and the room it is in, false
+-- outdoors, nil not known) hears a sound of `radius` made at (x, y) on floor z in `room`
+-- (WorldSoundManager.getBiggestSoundZomb): within the radius times its hearing, floors counting three times their
+-- height, and what is left of it beyond a wall: farther by a share between rooms, and more so between in and out.
+-- (How far a window broken is heard: IsoWindow.WeaponHit.)
+Rules.windowSound = Facts.formulas["IsoWindow.WeaponHit"][5]
+local heard = Facts.formulas["WorldSoundManager.getBiggestSoundZomb"]
+function Rules.hears(radius, x, y, z, room, l)
+    local floor = math.floor
+    local dx, dy, dz = l.x - floor(x), l.y - floor(y), ((l.z or z) - z) * heard[4]
+    local reach = radius * (l.hearing or 1)
+    local d2, r2 = dx * dx + dy * dy + dz * dz, reach * reach
+    if r2 <= 0 or d2 > r2 then return false end
+    local share = d2 / r2
+    if room ~= nil and l.room ~= nil and room ~= l.room then
+        share = share * heard[6]
+        if not room or not l.room then share = share * heard[7] end
+    end
+    return share < 1
+end
+
 -- How far the survivor's footsteps carry, in tiles (IsoPlayer.DoFootstepSound, IsoGameCharacter.DoFootstepSound): a
 -- gait's loudness (0.25 sneaking, 0.5 walking, 0.75 running, 1 sprinting), times 1.4, times 0.6 Graceful and 1.2 Clumsy,
 -- half barefoot, times its Lightfoot

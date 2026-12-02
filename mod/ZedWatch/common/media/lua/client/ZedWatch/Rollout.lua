@@ -109,7 +109,7 @@ function Rollout.cast(v, R, watchers, pause)
         -- A climber over a fence or through a window: on the floor from zfa until zfb (s; where that can be counted on),
         -- out of reach of any blow until zno (still on its way over), and, for one that still has its fence ahead of it
         -- (Sense.fence), that fence: zcr.
-        zfa = {}, zfb = {}, zno = {}, zcr = {},
+        zfa = {}, zfb = {}, zno = {}, zcr = {}, zgx = {}, zgy = {},
         -- How far a pursuer finds the survivor again (Rules.visionRadius), and how long it remembers it beyond that
         -- (Rules.forget): Sense's, for the light, the weather and the sandbox, or at the worst the farthest any zombie sees
         -- and the longest any remembers.
@@ -117,6 +117,8 @@ function Rollout.cast(v, R, watchers, pause)
         forget = me.forget or Rules.forget({ memory = doom and 1 or 2 }),
         -- How far its steps carry at each gait (Rules.footstepRadius): one that has not noticed it and stays where it is comes
         -- once it hears them.
+        -- (The room the survivor fights in and its floor: where its blows are heard from, Rules.hears.)
+        room = me.room, floor0 = me.z or 0,
         noise = { sneak = Rules.footstepRadius("sneak", me.steps), walk = Rules.footstepRadius("walk", me.steps),
             run = Rules.footstepRadius("run", me.steps), sprint = Rules.footstepRadius("sprint", me.steps) },
     }
@@ -211,6 +213,8 @@ function Rollout.cast(v, R, watchers, pause)
         c.zl[i] = z.crawling and 0 or max(z.speed or 0, z.lunge and z.lunge * R.lungeShare or R.lungeSpeed or 0)
         if z.fence and not z.climbing then c.zcr[i] = z.fence end
         c.zw[i], c.zf[i], c.zs[i] = wait, floor, stays
+        -- (One that has not noticed the survivor but is on its way to a sound elsewhere goes on there meanwhile.)
+        if stays and z.soundElsewhere and z.goalX then c.zgx[i], c.zgy[i] = z.goalX, z.goalY end
         -- One that stays is walked up to (an option's `meet`) when it stands off, when it is as good as on the survivor
         -- already, or when the player wants the area cleared.
         -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
@@ -368,6 +372,19 @@ function Rollout.play(c, opt)
     local n = c.n
     local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
     local held, bite, dead, drop, lands, fair, door = {}, {}, {}, {}, {}, {}, {}
+    -- (How many blows have landed, for how far they are heard, and one zombie's ear at a time: Rules.hears.)
+    local blows, listener = 0, {}
+    -- Every one that has not noticed the survivor and hears a sound of `radius` made where it stands comes (Rules.hears:
+    -- from where each stands now, its hearing, floor and room).
+    local function wake(radius, sx, sy)
+        for j = 1, n do
+            if zs[j] and not dead[j] then
+                local z = c.ref[j]
+                listener.x, listener.y, listener.z, listener.hearing, listener.room = zx[j], zy[j], z.z, z.hearing, z.room
+                if Rules.hears(radius, sx, sy, c.floor0, c.room, listener) then zs[j] = false end
+            end
+        end
+    end
     local zfa, zfb, zno, zcr = {}, {}, {}, {}
     for i = 1, n do
         zx[i], zy[i], zw[i], zh[i], zk[i], zs[i], zf[i] = c.zx[i], c.zy[i], c.zw[i], c.zh[i], c.zk[i], c.zs[i], c.zf[i]
@@ -387,7 +404,7 @@ function Rollout.play(c, opt)
     local pt, pk, pathEnd = 0, 1, path and path.t[path.n] or 0
     local bars, bar = path and path.bars, 1
     local going, goFrom, gvx, gvy = false, 0, 0, 0
-    local act, actTill = opt.act, nil
+    local act, actTill, soundAt = opt.act, nil, nil
     -- (What it is committed to keeps it where it is until it is free.)
     local fight, kite, meet, delay = opt.fight, opt.kite, opt.meet, max(opt.delay or 0, c.busy)
     local lungeRange, bodyGap = R.lungeRange, R.bodyGap
@@ -630,6 +647,8 @@ function Rollout.play(c, opt)
             move = "path"
         elseif act and not actTill then
             actTill = t + act.seconds
+            -- (What it does there may be heard: a pane broken, `act.sound`, so far, so long after it starts.)
+            if act.sound then soundAt = t + act.sound.at end
             going = false
         elseif not opt.notice and (not act or t >= actTill - 1e-9) then
             break
@@ -719,6 +738,10 @@ function Rollout.play(c, opt)
                     end
                     zs[i] = false
                     if bite[i] and (fair[i] or blowAt <= bite[i] - R.timing) then bite[i], fair[i] = nil, nil end
+                    -- It is heard as far as the loudest of the fight's blows so far, as R's luck has their rolls
+                    -- (Rules.blowHeard).
+                    blows = blows + 1
+                    wake(Rules.blowHeard(blows, kind == "floor" and c.unarmed, R), x, y)
                 end
             end
             if opt.say then opt.say(string.format("%.2f blow %s on z%d: health %.2f held %.2f dead=%s", blowAt, kind, i, zh[i], held[i], tostring(dead[i]))) end
@@ -883,10 +906,18 @@ function Rollout.play(c, opt)
             elseif opt.notice and zs[i] and zw[i] > 0 then
                 zw[i] = max(0, zw[i] - dt)
             elseif not opt.notice and zs[i] and not dead[i] then
+                local gx = c.zgx[i]
+                if gx and zw[i] <= 0 then
+                    local ax, ay = gx - zx[i], c.zgy[i] - zy[i]
+                    local gap = sqrt(ax * ax + ay * ay)
+                    local len = min(zv[i] * dt, gap)
+                    if len > 1e-9 then zx[i], zy[i] = zx[i] + ax / gap * len, zy[i] + ay / gap * len end
+                end
                 local dx, dy = x - zx[i], y - zy[i]
                 if dx * dx + dy * dy <= lungeRange * lungeRange or dx * dx + dy * dy <= heard * heard then zs[i] = false end
             end
         end
+        if soundAt and t1 >= soundAt then wake(act.sound.radius, x, y); soundAt = nil end
         t = t1
         if out.bites > 0 then break end
     end
