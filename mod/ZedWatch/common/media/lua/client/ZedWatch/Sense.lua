@@ -207,7 +207,11 @@ function Sense.world(player, climbs)
         tile.indoors = sq:getRoom() ~= nil
         sq:cacheLightInfo()
         local rgb = sq:getLightInfo(player:getPlayerNum())
-        if rgb then tile.light = (rgb:getR() + rgb:getG() + rgb:getB()) / Rules.facts.formulas["IsoZombie.spottedNew"][3] end
+        if rgb then
+            local r, g, b = rgb:getR(), rgb:getG(), rgb:getB()
+            tile.light = (r + g + b) / Rules.facts.formulas["IsoZombie.spottedNew"][3]
+            tile.targetLight = math.max(r, g, b)
+        end
         local objects = sq:getObjects()
         for i = 0, objects:size() - 1 do
             local sprite = objects:get(i):getSprite()
@@ -271,7 +275,7 @@ end
 -- Ordinary sight opportunities for one hide plan. A remote zombie can still acquire the survivor on its owner.
 local acquisitionStates = { [""] = true }
 for _, state in ipairs(Rules.facts.fields["NetworkZombieManager.canSpotted"]) do acquisitionStates[state] = true end
-function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon)
+function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon, pursuitMemory)
     local lore = SandboxVars and SandboxVars.ZombieLore or {}
     local climate, time = getClimateManager(), getGameTime()
     local p = { view = time:getViewDist(), viewMax = time:getViewDistMax(), legacy = lore.SpottedLogic == false,
@@ -282,13 +286,18 @@ function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon)
     local doomSight, sight = Rules.sightClasses(tonumber(lore.Sight))
     local daylight = math.min(climate:getDayLightStrength(), climate:getAmbient())
     local rain, fog = climate:getRainIntensity(), climate:getFogIntensity()
+    p.rain, p.fog = rain, fog
     local watchers, index = {}, player:getPlayerNum()
     if player:isGhostMode() then return p, watchers end
+    if pursuitMemory then
+        local bonus, memory = Rules.pursuitTimes(p, pursuitMemory)
+        horizon = horizon + bonus + memory
+    end
     local range = reach + math.max(p.view, hearing or 0)
     for _, entry in ipairs(entries) do
         if pause then pause() end
         local speed = entry.speed or model:zombieSpeed(entry.class, entry.walk)
-        if entry.hunting or entry.targetsMe or entry.dist <= range + speed * (horizon or 0) + Rules.engine.lungeRange then
+        if entry.engaged or entry.hunting or entry.targetsMe or entry.dist <= range + speed * (horizon or 0) + Rules.engine.lungeRange then
             local z = entry.id
             local sq = z:getCurrentSquare()
             if sq then
@@ -312,6 +321,14 @@ function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon)
                 end
                 w.eligible = eligible == true
                 w.recent = target and z:isTargetLocationKnown()
+                if entry.hunting or entry.targetsMe or entry.engaged then
+                    w.goalX, w.goalY = entry.lastKnownX, entry.lastKnownY
+                    local path = z:getPathFindBehavior2()
+                    if path and (path:isGoalCharacter() or path:isGoalLocation() or path:isGoalSound()) then
+                        w.goalX, w.goalY = path:getTargetX(), path:getTargetY()
+                    end
+                    w.known = target == player and w.recent or false
+                end
                 watchers[#watchers + 1] = w
             end
         end
@@ -965,6 +982,34 @@ function Sense.shutIn(ctl, player, t)
     return shut
 end
 
+-- The building's boundary at this floor, including the open doors that still need securing.
+function Sense.buildingShelter(me, entries, missing)
+    local refuge = {entries = {}, lore = Sense.lore(), open = (missing or 0) > 0}
+    local squares = {}
+    function refuge.inside(x, y)
+        local key = math.floor(x) .. "," .. math.floor(y)
+        if squares[key] == nil then
+            local sq = squareAt(x, y, me.z)
+            squares[key] = sq ~= nil and sq:getBuilding() == me.building
+        end
+        return squares[key]
+    end
+    for _, e in ipairs(entries) do
+        if e.building == me.building and (e.kind == "window" or e.kind == "door") then
+            local o, open = e.obj, false
+            if e.kind == "window" then
+                open = not (o:getBarricadeOnSameSquare() or o:getBarricadeOnOppositeSquare()) and
+                    (o:IsOpen() or o:isSmashed() or o:isGlassRemoved())
+            elseif o:isOpen() then
+                refuge.open = true
+            end
+            refuge.entries[#refuge.entries + 1] = {kind = e.kind, x = e.x, y = e.y, outX = e.outX, outY = e.outY,
+                health = Sense.entryHealth(o), locked = o:isLocked() or (e.kind == "door" and o:isLockedByKey()), open = open}
+        end
+    end
+    return refuge
+end
+
 -- The share of a blow that zombie z's clothes let through to its body (the parts a standing blow
 -- picks from, and a floor blow on the body: hands to neck), its head (head and neck) and its legs
 -- (groin to feet), on average over the parts (IsoGameCharacter.getBodyPartClothingDefense, as the
@@ -1178,6 +1223,12 @@ function Sense.snapshot(player, ctl)
             -- stagger or hit reaction lasts a known time, from the last blow).
             entry.stateFor = t - w.since
             entry.targetsMe = z:getTarget() == player
+            if entry.targetsMe and z:isTargetLocationKnown() then
+                entry.lastKnownX, entry.lastKnownY = me.x, me.y
+            elseif p then
+                entry.lastKnownX, entry.lastKnownY = p.lastKnownX, p.lastKnownY
+            end
+            nextPrev[z].lastKnownX, nextPrev[z].lastKnownY = entry.lastKnownX, entry.lastKnownY
             -- On its way to a noise a player made (IsoZombie.isMovingToPlayerSound: its path's goal is the sound): coming,
             -- though it has no target yet.
             entry.hears = z:isMovingToPlayerSound()
@@ -1212,15 +1263,17 @@ end
 
 -- Building entries near the player: doors and windows between an outside square and a
 -- building square. Used as planner points of interest and as targets for securing.
-function Sense.entries(player, radius, pause)
-    local out = {}
-    local px, py, pz = math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ())
-    local seen = {}
-    for dy = -radius, radius do
-        for dx = -radius, radius do
+-- The doors and windows between a building's square and an outside one, over the squares x0..x1, y0..y1 of floor pz
+-- (only `building`'s, when it is given). `missing` counts the squares this client does not have.
+local function entriesIn(player, x0, y0, x1, y1, pz, pause, building, out)
+    local seen, missing = {}, 0
+    for y = y0, y1 do
+        for x = x0, x1 do
             if pause then pause() end
-            local sq = getCell():getGridSquare(px + dx, py + dy, pz)
-            if sq and sq:getBuilding() then
+            local sq = getCell():getGridSquare(x, y, pz)
+            -- (Above the ground a square may simply be air; one the ground floor lacks is one this client has not loaded.)
+            if not sq and (pz == 0 or not getCell():getGridSquare(x, y, 0)) then missing = missing + 1 end
+            if sq and sq:getBuilding() and (not building or sq:getBuilding() == building) then
                 for _, dir in ipairs({ IsoDirections.N, IsoDirections.S, IsoDirections.E, IsoDirections.W }) do
                     local other = sq:getAdjacentSquare(dir)
                     if other and not other:getBuilding() then
@@ -1243,6 +1296,12 @@ function Sense.entries(player, radius, pause)
             end
         end
     end
+    return out, missing
+end
+
+function Sense.entries(player, radius, pause)
+    local px, py, pz = math.floor(player:getX()), math.floor(player:getY()), math.floor(player:getZ())
+    local out = entriesIn(player, px - radius, py - radius, px + radius, py + radius, pz, pause, nil, {})
     -- The player's own multiplayer safehouse, when it is within reach, is a destination too.
     local own = SafeHouse.hasSafehouse(player)
     if own then
@@ -1254,6 +1313,13 @@ function Sense.entries(player, radius, pause)
         end
     end
     return out
+end
+
+-- Every entry of `building` on floor z, over the whole of its footprint (IsoBuilding.getDef): a refuge holds as its
+-- weakest entry does, wherever in the building that is. Squares this client does not have leave it unknown (`missing`).
+function Sense.buildingEntries(player, building, z, pause)
+    local def = building:getDef()
+    return entriesIn(player, def:getX(), def:getY(), def:getX2() - 1, def:getY2() - 1, z, pause, building, {})
 end
 
 -- The survivor's climbing stats for Climb (perks, moodles, traits).

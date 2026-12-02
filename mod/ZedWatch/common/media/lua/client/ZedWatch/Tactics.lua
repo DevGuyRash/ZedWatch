@@ -88,7 +88,7 @@ end
 function Tactics.choose(ctl, player, snap, s, t, now)
     if ctl.planning and not now then return Tactics.planStep(ctl) end
     Combat.toughness = Sense.lore().toughness
-    local sliced = not now and ctl.plan ~= nil and coroutine ~= nil
+    local sliced = not now and coroutine ~= nil and (ctl.plan ~= nil or (snap.me.building and ctl.opts.closeDoors))
     -- What crossing fences may cost this survivor as it is now: a tall fence's climb fails and struggles by its strength,
     -- fitness and moodles, a vault at a jog or a sprint trips by its endurance and load (the engine's own rolls).
     local wallFail, wallStruggle = Climb.wall(Sense.climber(player), Sense.lore().easyClimbing)
@@ -110,10 +110,23 @@ function Tactics.choose(ctl, player, snap, s, t, now)
     -- (A way out at arm's length is close combat's to judge: Brain.leaves.)
     ctx.leaves = function(c, speed) return Brain.leaves(ctx.view, c.x, c.y, speed) end
     ctl.lastPlanT = t
+    local decide = function()
+        for _, offer in ipairs(ctx.extras) do
+            if offer.refuge then
+                local gait = ctl.opts.allowSneak and "sneak" or "walk"
+                local speed = ctl.model:playerSpeed(gait)
+                local steps = setmetatable({indoors = false}, {__index = snap.me.steps or {}})
+                local spot, watchers = Sense.hideSight(player, snap.zeds, speed * Rollout.HORIZON, ctx.pause, ctl.model,
+                    Rules.footstepRadius(gait, steps), Rollout.HORIZON, snap.me.forget or Rules.forget())
+                ctx.shelter = {view = ctx.view, world = ctx.world, watchers = watchers, spot = spot, gait = gait, speed = speed,
+                    avoid = ctx.avoid, refuge = offer.refuge, pause = ctx.pause}
+            end
+        end
+        return Planner.decide(ctx)
+    end
     -- In a car, every way out of it is weighed: getting out by its own seat's door, and by each free seat's it could
     -- change to (Sense.vehicle's exits), each decided from where that leaves the survivor and as late as it then is, and
     -- the best of those decisions taken (Planner.better), with the seat it gets out by.
-    local decide = function() return Planner.decide(ctx) end
     local car = snap.me.vehicle
     if car and #car.exits > 1 then
         decide = function()
@@ -200,7 +213,7 @@ local function go(ctl, player, goal, t)
     if wall then
         Motor.goTo(ctl.motor, player, wall.x, wall.y, goal.z, t, Tactics.FOOT, goal.way)
     else
-        Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t, goal.hide and HIDE_ARRIVE or nil, goal.way)
+        Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t, (goal.hide or goal.precise) and HIDE_ARRIVE or nil, goal.way)
     end
     ctl.moving = true
 end
@@ -845,63 +858,42 @@ local function doorWork(ctl, player, snap, s, t)
             end
         end
     end
-    table.sort(work, function(a, b) return a.theirs < b.theirs end)
+    Order.sort(work, function(a, b) return a.theirs < b.theirs end)
     return work
 end
 
--- How long the building holds, its doors shut, against the zombies after the survivor (under the worst): the least
--- its doors (Rules.doorHolds) and its windows (Rules.windowHolds: broken and climbed through as the game does it) hold,
--- as the first to give lets them in. All of the pursuers are taken to gather at it. (Entries on the survivor's floor:
--- upstairs, the ground floor's are not looked at, and the survivor counts as out of reach there as before.)
-local function doorsHold(ctl, player, snap, s, t)
-    local lore, k = Sense.lore(), 0
-    for _, z in ipairs(s.all) do
-        if z.engaged or z.hunting or z.targetsMe then k = k + 1 end
-    end
-    local least = math.huge
-    for _, e in ipairs(Tactics.entries(ctl, player, t)) do
-        if e.building == snap.me.building and (e.kind == "door" or e.kind == "window") then
-            local o = e.obj
-            local health = Sense.entryHealth(o)
-            if e.kind == "door" then
-                least = math.min(least, Rules.doorHolds(health, k, lore, Rules.doom, o:isLocked() or o:isLockedByKey()))
-            else
-                local barred = o:getBarricadeOnSameSquare() ~= nil or o:getBarricadeOnOppositeSquare() ~= nil
-                local open = not barred and (o:IsOpen() or o:isSmashed() or o:isGlassRemoved())
-                least = math.min(least, Rules.windowHolds(health, k, lore, Rules.doom, o:isLocked(), open))
-            end
-        end
-    end
-    return least
-end
-
--- Our own building, nobody in it yet, as an option for the planner: the door that pursuers reach first is gone to
--- and shut (with every door shut, staying is the option), and behind shut doors the survivor is out of their reach for
--- as long as the doors hold (doorsHold); once one is in, this is no option any more.
+-- Once the doors are secured the offer is the interior itself. The planner plays the
+-- approach and the wait behind its weakest entry for each candidate hiding place.
 local function shelterOffers(ctl, player, snap, s, t, out)
     local me = snap.me
-    -- Shut in a room (Sense.shutIn) with nothing after the survivor in it: staying is the option, for as long as the room
-    -- holds against all those outside it (Rules.shutHolds).
-    if me.shut then
-        local k = 0
-        for _, z in ipairs(s.engaged) do
-            if not z.shutOut then return end
-            if not z.down then k = k + 1 end
-        end
-        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z,
-            act = { seconds = 0, away = true, holds = Rules.shutHolds(me.shut, k, Rules.doom) } }
-        return
-    end
-    if not me.building or breached(s) then return end
-    local work = doorWork(ctl, player, snap, s, t)
-    local door = work[1]
-    local holds = doorsHold(ctl, player, snap, s, t)
-    if not door then
-        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z, act = { seconds = 0, away = true, holds = holds } }
+    if not me.building then return end
+    local refuge = me.shut
+    if refuge then
+        for _, z in ipairs(s.engaged) do if not z.shutOut then return end end
     else
-        out[#out + 1] = { name = "shut the door", kind = "shelter", x = door.entry.x, y = door.entry.y, z = me.z,
-            act = { seconds = Tactics.STEP_GAP, away = #work == 1, holds = holds } }
+        if breached(s) then return end
+        local work = doorWork(ctl, player, snap, s, t)
+        local door = work[1]
+        local memo = ctl.refugeEntries
+        if not memo or memo.building ~= me.building or memo.z ~= me.z or t - memo.t >= Tactics.ENTRY_INTERVAL then
+            local entries, missing = Sense.buildingEntries(player, me.building, me.z)
+            memo = { building = me.building, z = me.z, t = t, entries = entries, missing = missing }
+            ctl.refugeEntries = memo
+        end
+        refuge = Sense.buildingShelter(me, memo.entries, memo.missing)
+        if door and door.reachable then
+            local k = 0
+            for _, z in ipairs(s.all) do
+                if z.engaged or z.hunting or z.targetsMe then k = k + 1 end
+            end
+            out[#out + 1] = { name = "secure the door", kind = "shelter", door = door.entry,
+                x = door.entry.x, y = door.entry.y, z = me.z,
+                act = {seconds = Tactics.STEP_GAP, away = #work == 1, holds = Rules.shutHolds(refuge, k, Rules.doom)} }
+            return
+        end
+        if refuge.open then return end
     end
+    out[#out + 1] = { name = "hide inside", kind = "shelter", refuge = refuge, building = me.building, z = me.z }
 end
 
 -- What the game offers here, as options for the planner (Planner.decide's extras).
@@ -924,44 +916,12 @@ function Tactics.offers(ctl, player, snap, s, t)
     return out
 end
 
--- The interior square farthest from pursuers that none of them can see.
-function Tactics.hideSpot(ctl, snap, s)
-    local me = snap.me
-    local world = Sense.world()
-    -- Line of sight is checked from the nearest pursuers only; each check is a Java call.
-    local watchers = {}
-    for _, z in ipairs(s.engaged) do watchers[#watchers + 1] = z end
-    table.sort(watchers, function(a, b) return a.dist < b.dist end)
-    for i = #watchers, 13, -1 do watchers[i] = nil end
-    local best, bestScore
-    for dy = -8, 8, 2 do
-        for dx = -8, 8, 2 do
-            local x, y = math.floor(me.x) + dx + 0.5, math.floor(me.y) + dy + 0.5
-            local sq = Sense.squareAt(x, y, me.z)
-            if sq and sq:getBuilding() == me.building and (not me.shut or me.shut.inside(x, y)) and world:walkable(x, y, me.z) then
-                local seen, nearest = 0, 1e9
-                for _, z in ipairs(watchers) do
-                    local d = Planner.dist(z.x, z.y, x, y)
-                    if d < nearest then nearest = d end
-                    if d < 25 and world:losClear(z.x, z.y, x, y, me.z) then seen = seen + 1 end
-                end
-                local score = -10 * seen + math.min(nearest, 15) - 0.15 * Planner.dist(me.x, me.y, x, y)
-                if not bestScore or score > bestScore then best, bestScore = { x = x, y = y, z = me.z }, score end
-            end
-        end
-    end
-    return best
-end
-
-function Tactics.shelter(ctl, player, snap, s, t)
+function Tactics.shelter(ctl, player, snap, s, t, plan)
     ctl.tactic = "shelter"
-    local me = snap.me
-    -- Shut in a room, it stays in it: the doors to see to are the room's own, and those are shut already.
-    if me.shut then ctl.secure = nil end
-    local sec = ctl.secure
-    if sec and t - sec.started > 10 then sec, ctl.secure = nil, nil end
-    if sec then
-        local e = sec.entry
+    local me, offer = snap.me, plan.extra
+    if offer.door then
+        ctl.gait = plan.gait
+        local e = offer.door
         if Planner.dist(me.x, me.y, e.x, e.y) < 1.4 then
             stopMoving(ctl, player)
             local door = e.obj
@@ -982,34 +942,47 @@ function Tactics.shelter(ctl, player, snap, s, t)
                     ctl.badDoors[door] = t + 20
                 end
             end
-            ctl.secure = nil
+            ctl.plan = nil
             ctl.entriesT = -1e9
-        elseif ctl.motor.status ~= "working" then
+        elseif ctl.motor.status ~= "working" or not ctl.goal or ctl.goal.x ~= e.x or ctl.goal.y ~= e.y then
             go(ctl, player, { x = e.x, y = e.y, z = me.z, why = "securing door" }, t)
         end
         return
     end
-    for _, w in ipairs(me.shut and {} or doorWork(ctl, player, snap, s, t)) do
-        if w.reachable then
-            ctl.secure = { entry = w.entry, started = t }
-            ctl.gait = (w.theirs - w.mine < 3) and "run" or "walk"
-            go(ctl, player, { x = w.entry.x, y = w.entry.y, z = me.z, why = "securing door" }, t)
+    local goal = offer.goal
+    local function sameTile(x, y)
+        return math.floor(x) == math.floor(me.x) and math.floor(y) == math.floor(me.y)
+    end
+    if not goal or offer.z ~= me.z or offer.building ~= me.building or not offer.refuge.inside(me.x, me.y)
+        or (goal.kind == "hold" and not sameTile(goal.origin.x, goal.origin.y)) then
+        ctl.plan = nil
+        stopMoving(ctl, player)
+        return
+    end
+    ctl.gait, ctl.holdGait = plan.gait, plan.gait
+    if goal.kind == "go" then
+        -- Walk the interior legs that were played. A shortcut to the final square can
+        -- cross an exposed doorway or take the pathfinder out of the room.
+        local way = goal.way
+        local k = goal.leg or 1
+        if not goal.leg and not sameTile(goal.origin.x, goal.origin.y) then
+            while k <= way.n and not sameTile(way.x[k], way.y[k]) do k = k + 1 end
+            if k > way.n then
+                ctl.plan = nil
+                stopMoving(ctl, player)
+                return
+            end
+        end
+        while k <= way.n and Planner.dist(me.x, me.y, way.x[k], way.y[k]) < HIDE_ARRIVE do k = k + 1 end
+        goal.leg = k
+        if k <= way.n then
+            if ctl.motor.status ~= "working" or not ctl.goal or ctl.goal.x ~= way.x[k] or ctl.goal.y ~= way.y[k] then
+                go(ctl, player, {x = way.x[k], y = way.y[k], z = goal.z, precise = true, why = plan.why}, t)
+            end
             return
         end
     end
-    if not ctl.hideGoal or t - (ctl.hideT or -1e9) > 3 then
-        ctl.hideGoal, ctl.hideT = Tactics.hideSpot(ctl, snap, s), t
-    end
-    local h = ctl.hideGoal
-    if h and Planner.dist(me.x, me.y, h.x, h.y) > 0.8 then
-        ctl.gait = ctl.opts.allowSneak and "sneak" or "walk"
-        if ctl.motor.status ~= "working" or not ctl.goal or Planner.dist(ctl.goal.x, ctl.goal.y, h.x, h.y) > 0.5 then
-            go(ctl, player, { x = h.x, y = h.y, z = h.z, why = "hiding inside" }, t)
-        end
-    else
-        stopMoving(ctl, player)
-        ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
-    end
+    stopMoving(ctl, player)
 end
 
 -- Inventory ---------------------------------------------------------------------------------
@@ -1725,7 +1698,7 @@ function Tactics.decide(ctl, player, snap, s, t)
             local x = plan.extra
             -- (A climb and a window are carried out by their own steps, and what comes after them is planned afresh; behind
             -- shut doors the plan stands until the next.)
-            if x.kind == "shelter" then Tactics.shelter(ctl, player, snap, s, t); return end
+            if x.kind == "shelter" then Tactics.shelter(ctl, player, snap, s, t, plan); return end
             ctl.plan = nil
             if x.kind == "climb" then takeClimb(ctl, player, snap, x, t); return end
             if x.kind == "tie" then takeTie(ctl, player, snap, x, t); return end
@@ -1748,7 +1721,6 @@ function Tactics.decide(ctl, player, snap, s, t)
             return
         end
         if not route then return end
-        ctl.secure, ctl.hideGoal = nil, nil
         ctl.tactic = "evade"
         if s.nearest > 1.5 and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t) and Tactics.unstick(ctl, player, snap, s, t) then
             -- The goal that got us stuck is not worth chasing again for a while.

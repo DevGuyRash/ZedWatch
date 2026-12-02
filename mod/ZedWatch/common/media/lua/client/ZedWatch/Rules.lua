@@ -675,7 +675,7 @@ function Rules.shutHolds(shut, k, R)
     local least, gate = math.huge, nil
     for _, e in ipairs(shut.entries) do
         local h = e.kind == "door" and Rules.doorHolds(e.health, k, shut.lore, R, e.locked)
-            or Rules.windowHolds(e.health, k, shut.lore, R, e.locked, false)
+            or Rules.windowHolds(e.health, k, shut.lore, R, e.locked, e.open)
         if h < least then least, gate = h, e end
     end
     return least, gate
@@ -1091,17 +1091,18 @@ end
 -- f indexes the loads of spottedNew in execution order. Forced memory calls belong to pursuers.
 local f = Facts.formulas["IsoZombie.spottedNew"]
 local sneak = Facts.formulas["IsoGameCharacter.getSneakSpotMod"]
+Rules.spotBonusTicks = f[85]
 Rules.spotWalk = f[32]
 Rules.spotMovingWorst = f[36]
-function Rules.spotScore(w, p, x, y, z, light, cover, sneaking, movement, doom, vehicle)
+function Rules.spotScore(w, p, x, y, z, light, cover, sneaking, movement, doom, vehicle, forced)
     local dx, dy = x - w.x, y - w.y
     local manhattan = math.abs(dx) + math.abs(dy)
-    if manhattan > (doom and w.doomRadius or w.radius) or (not doom and w.targetDistance and manhattan > w.targetDistance) then return 0 end
+    if (not forced and manhattan > (doom and w.doomRadius or w.radius)) or (not doom and w.targetDistance and manhattan > w.targetDistance) then return 0 end
     local d = math.sqrt(dx * dx + dy * dy)
     if d > p.view then return 0 end
     local a = math.min(f[9] * d, p.viewMax)
     local score = f[1] * math.min(1, math.max(0, light)) / (1 + f[6] * math.abs(z - w.z))
-    if a > f[11] then
+    if not forced and a > f[11] then
         local dot = doom and 1 or (dx * w.lx + dy * w.ly) / d
         if dot < f[12] then return 0
         elseif dot < f[14] then score = score / f[15]
@@ -1115,6 +1116,7 @@ function Rules.spotScore(w, p, x, y, z, light, cover, sneaking, movement, doom, 
     score = score * (movement == f[32] and f[33] or movement == f[34] and f[35] or movement == f[36] and f[37] or f[31])
     if a < f[38] and not sneaking and (doom or not p.aiming) then score = score * f[39] end
     if sneaking then score = score * (p.sneakMod or sneak[1] * sneak[12]) end
+    if forced then score = f[42] end
     if doom or w.recent then score = score * f[44] end
     local sight = doom and w.doomSight or w.sight
     if sight == f[45] then score = score * f[46] elseif sight == f[47] then score = score * f[48] end
@@ -1180,6 +1182,16 @@ function Rules.forget(lore)
     local ticks = E.memory[m]
     if m == E.memoryAny then ticks = E.memory[1] elseif m == E.memoryNotLong then ticks = E.memory[2] end
     return (ticks or E.memory[2]) / E.ticks
+end
+
+-- Both sight clocks advance in GameTime multiplier units per update. The snapshot's
+-- forget span is expressed at the ordinary engine clock; convert it to this frame's rate.
+function Rules.pursuitTimes(spot, forget)
+    local ticks = Rules.engine.ticks
+    if (spot.frameSeconds or 0) > 0 and (spot.multiplier or 0) > 0 then
+        ticks = spot.multiplier / spot.frameSeconds
+    end
+    return Rules.spotBonusTicks / ticks, (forget or Rules.forget()) * Rules.engine.ticks / ticks
 end
 
 -- What a blast of `power` (and the item's `extra`) does to one on a square it reaches, where R's luck has the roll.

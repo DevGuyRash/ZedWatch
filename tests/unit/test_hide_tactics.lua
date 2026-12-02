@@ -98,3 +98,33 @@ T.case("the motor reaches the forecast tile and a hold is reconsidered when its 
     T.eq(commands, afterFailure, "a refused goal is excluded from the replacement plan")
     T.eq(ctl.plan.kind, "hold", "the refused POI was the only candidate")
 end)
+
+T.case("sheltering carries out the planner's interior leg at the forecast gait", function()
+    local function inside(x, y) return x >= 0 and x < 2 and math.floor(y) == 0 end
+    local room = {inside = inside, entries = {}}
+    local me = {x=.5, y=.5, z=0, building="home", indoors=true, shut=room, endurance=1}
+    local z = {x=-10, y=.5, z=0, lx=1, ly=0, hunting=true, engaged=true, shutOut=true,
+        radius=20, speed=1, known=true, dist=10.5}
+    local snap, s = {me=me, zeds={z}}, {all={z}, engaged={z}}
+    local ctl = {motor=Motor.new(), model=Model.new(), opts={allowSneak=true, closeDoors=true, throw=false}}
+    local world = T.world({blocked=function(x,y) return not inside(x,y) end, wall=function(_,_,x) return x >= 1 end})
+    function world:step() return 0 end
+    function world:spotTile() return {light=1, indoors=true} end
+    Sense.climber = function() return {} end
+    Sense.lore = function() return {easyClimbing=true} end
+    Sense.world = function() return world end
+    Sense.hideSight = function() return {view=40,viewMax=40}, snap.zeds end
+    Fight.view = function() return {me=me, summary=s, prof={unarmed=true}, level=0} end
+    Tactics.entries = function() return {} end
+    getTimestampMs = function() return 0 end
+    local goalX, arrival
+    Motor.goTo = function(m, _, x, _, _, _, tolerance)
+        m.status, goalX, arrival = "working", x, tolerance
+    end
+    local plan = Tactics.choose(ctl, {}, snap, s, 0)
+    T.eq(plan.extra.kind, "shelter")
+    Tactics.shelter(ctl, {}, snap, s, 0, plan)
+    T.eq(goalX, 1.5, "the tile behind the corner")
+    T.eq(ctl.gait, "sneak")
+    T.truthy(arrival <= .5)
+end)

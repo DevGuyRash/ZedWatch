@@ -649,3 +649,44 @@ T.case("a watcher outside the endpoint shortlist can intercept a moving survivor
     local out = Rollout.play(Rollout.cast(view,rules.doom,true),{floor=0,path=path,notice=function() return 0 end})
     T.truthy(out.at and out.at <= rules.doom.moveStart + 4 + rules.doom.biteNear + rules.doom.biteLand)
 end)
+
+T.case("a sealed shelter protects both squares but only the blind alcove loses the pursuer", function()
+    -- A single zombie cannot break this locked door. On the exposed tile it gets a fresh
+    -- ordinary sighting every update. Behind the corner it gets only the remaining forced
+    -- sightings, then forgets 800 ticks after the last of those.
+    local function inside(x,y) return x >= 0 and x < 2 and math.floor(y) == 0 end
+    local refuge = {inside = inside, entries = {{kind="door", locked=true, health=100, x=.5,y=.5,outX=-.5,outY=.5}}}
+    local world = T.world({blocked=function(x,y) return not inside(x,y) end, wall=function(_,_,x) return x >= 1 end})
+    function world:step() return 0 end
+    function world:spotTile() return {light=1, indoors=true} end
+    local z = {x=-10,y=.5,z=0,lx=1,ly=0,hunting=true,radius=20,speed=1,known=true,dist=10.5,shutOut=true}
+    local v = {me={x=.5,y=.5,z=0,indoors=true,shut=refuge}, prof=axe, level=Combat.NEVER, summary={all={z},engaged={z}}}
+    local offer = {kind="shelter", name="hide inside", refuge=refuge}
+    local ctx = {world=world,view=v,extras={offer},shelter={world=world,view=v,refuge=refuge,
+        watchers={z},spot={view=40,viewMax=40},gait="sneak",speed=1}}
+    local c = Planner.decide(ctx)
+    T.eq(c.extra, offer)
+    T.truthy(c.safe)
+    T.eq(offer.goal.x, 1.5)
+    T.eq(offer.goal.way.x[1], 1.5)
+    T.eq(c.normal.hunting, 0)
+    T.truthy(c.normal.huntTime >= (720 + 800)/48 - .25, "breaking LOS does not stop the forced sightings")
+    function world:losClear() return true end
+    c = Planner.decide(ctx)
+    T.eq(offer.goal.kind, "hold", "moving gains nothing while both tiles remain visible")
+    T.eq(offer.goal.normal.hunting, 1, "a standing door does not clear a known target")
+end)
+
+T.case("forced spotting bypasses facing and Manhattan radius but cover and climate view still apply", function()
+    local rules = require "ZedWatch/Rules"
+    local z = {x=0,y=0,z=0,lx=-1,ly=0,radius=10,recent=true}
+    local p = {view=20,viewMax=20,sneakMod=1}
+    local function forced(x,cover,vehicle)
+        return rules.spotScore(z,p,x,0,0,0,cover,true,0,false,vehicle,true)
+    end
+    T.eq(rules.spotBonusTicks, 720, "spottedNew assigns 720 only on ordinary success")
+    T.eq(forced(11,0), 1, "the forced million-point score saturates the 400-point roll")
+    T.eq(forced(21,0), 0, "hard view-distance return")
+    T.eq(forced(11,100), 0, "complete directional cover is applied after the forced override")
+    T.eq(forced(11,0,true), 0, "a vehicle beyond the close range blocks even the forced roll")
+end)

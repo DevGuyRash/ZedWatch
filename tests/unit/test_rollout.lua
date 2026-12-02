@@ -469,3 +469,21 @@ T.case("a bite that lands before a blast in the same step stands: the blast does
         blast = { at = 0.1, x = 0.6, y = 0, kill = 5, reach = 0.1, damage = 100 } })
     T.eq(out.bites, 1, "bitten before the blast")
 end)
+
+T.case("a pursuer without another sighting investigates its old destination and a heard step redirects it", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=-3.5,y=.5,z=0,speed=1,lunge=0,hunting=true}
+    local w = {known=false,goalX=-3.5,goalY=4.5}
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,true)
+    local function blind() return 0 end
+    local opt = {floor=0, horizon=30, notice=blind, observe=blind, watchers={[z]=w}, bonus=720/48, memory=800/48}
+    local still = Rollout.play(c,opt)
+    T.eq(still.bites,0,"the old destination is four tiles north, away from the survivor")
+    T.eq(still.hunting,0,"the path and the memory have both ended")
+    w.goalX,w.goalY = me.x,me.y
+    T.eq(Rollout.play(c,opt).bites,1,"losing sight on the final hiding square draws the pursuer there")
+    w.goalX,w.goalY = -3.5,4.5
+    opt.path = {n=1,x={1.5},y={.5},t={1}}
+    opt.noise = function() return 7 end
+    T.eq(Rollout.play(c,opt).bites,1,"the audible walk leads it to the survivor")
+end)

@@ -44,7 +44,7 @@ Controller.log = log
 
 -- Per-engagement state that must never leak into the next engagement.
 local function clearTransient(ctl)
-    ctl.goal, ctl.moving, ctl.window, ctl.secure, ctl.hideGoal = nil, false, nil, nil, nil
+    ctl.goal, ctl.moving, ctl.window = nil, false, nil
     ctl.climb, ctl.tie, ctl.wall, ctl.throw, ctl.throwAt = nil, nil, nil, nil, nil
     ctl.holdGait, ctl.progress, ctl.badGoals, ctl.climbPending = nil, nil, {}, nil
     ctl.hideFailed = nil

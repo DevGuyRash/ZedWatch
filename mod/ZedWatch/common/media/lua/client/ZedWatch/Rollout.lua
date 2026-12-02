@@ -123,14 +123,17 @@ function Rollout.cast(v, R, watchers, pause)
     -- Shut in a room (Sense.shutIn), those outside it come in only once its weakest door or window gives to all of them
     -- (Rules.shutHolds), by that one, one body after another, and none before its own walk to it; none at all where the
     -- room does not give.
-    local shut, opens, gate = me.shut, huge, nil
+    local shut, opens, gate = v.refuge or me.shut, huge, nil
+    local function outside(z)
+        return z.shutOut or (v.refuge and not v.refuge.inside(z.x,z.y))
+    end
     if shut then
         local k = 0
         for _, z in ipairs(v.summary.all) do
-            if z.shutOut and not z.dead and not z.down and (not watchers or not z.z or z.z == me.z) then k = k + 1 end
+            if outside(z) and not z.dead and not z.down and (not watchers or not z.z or z.z == me.z) then k = k + 1 end
         end
         opens, gate = Rules.shutHolds(shut, v.outsideCount or k, R)
-        c.inside = shut.inside
+        c.inside, c.gate = shut.inside, gate
     end
     local list, key = {}, {}
     local sort = not watchers or gate or #v.summary.all > Rollout.ZEDS
@@ -177,7 +180,7 @@ function Rollout.cast(v, R, watchers, pause)
             stays = true
         end
         c.zx[i], c.zy[i], c.zv[i] = z.x, z.y, max(z.speed or 0.6, 0.05)
-        if z.shutOut and (not watchers or not z.z or z.z == me.z) then
+        if outside(z) and (not watchers or not z.z or z.z == me.z) then
             -- (At the gate once it has walked there and those before it are through, and in when the gate gives. The
             -- survivor going out of the room opens the door on it where it is: `zg`, the wait it has of its own.)
             c.zd[i], c.zg[i] = true, wait
@@ -246,7 +249,10 @@ local function hideDoom(c, opt, H)
     local first, complete = huge, true
     for i = 1, c.n do
         if opt.pause then opt.pause() end
-        if c.zd[i] or c.zw[i] > 0 or c.zb[i] or c.zcr[i] or c.zfa[i] then
+        local z = c.ref[i]
+        if opt.observe and (z.engaged or z.hunting or z.targetsMe) then
+            complete = false
+        elseif c.zd[i] or c.zw[i] > 0 or c.zb[i] or c.zcr[i] or c.zfa[i] then
             complete = false
         elseif not c.ref[i].z or c.ref[i].z == opt.floor then
             local t, walked, speed = 0, 0, c.zv[i]
@@ -296,6 +302,42 @@ local function hideDoom(c, opt, H)
     return {at=first <= H and first or nil, bites=first <= H and 1 or 0, noticed=0, exposure=0}, complete
 end
 
+local function updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, stepRadius, outside, out)
+    local moving = x ~= sx or y ~= sy
+    local recent = t < track.bonus
+    local rate = opt.observe(z, ox, oy, x, y, moving, recent, false, track.lx, track.ly, track.target)
+    if moving and R == Rules.doom then
+        rate = max(rate, opt.observe(z, ox, oy, sx, sy, moving, recent, false, track.lx, track.ly, track.target))
+    end
+    track.ordinary = track.ordinary + rate * dt
+    local ordinary = (R == Rules.doom and rate > 0) or track.ordinary >= math.log(2)
+    local forced = false
+    if recent and not ordinary then
+        rate = opt.observe(z, ox, oy, x, y, moving, true, true, track.lx, track.ly, track.target)
+        track.forced = track.forced + rate * min(dt, track.bonus-t)
+        forced = (R == Rules.doom and rate > 0) or track.forced >= math.log(2)
+    end
+    local d = dist(ox,oy,x,y)
+    if ordinary or forced or (z.z == opt.floor and d <= R.biteReach and not outside) then
+        if not track.target then out.noticed = out.noticed + 1 end
+        track.target, track.forget = true, t1 + opt.memory
+        if ordinary then track.ordinary, track.bonus = 0, t1 + opt.bonus end
+        track.forced, track.x, track.y, track.sound = 0, x, y, false
+    else
+        if t1 > track.forget then track.target = false end
+        if moving then
+            local dx, dy = x - sx, y - sy
+            local along = max(0, min(1, ((ox-sx)*dx + (oy-sy)*dy) / (dx*dx + dy*dy)))
+            if dist(ox, oy, sx + along*dx, sy + along*dy) <= stepRadius then
+                track.x, track.y, track.sound = x, y, true
+            end
+        end
+    end
+    -- The zombie can still be travelling to the last-known place when the memory clock runs out.
+    track.searching = track.target or track.sound or (track.x ~= nil and not outside and z.z == opt.floor)
+    if track.searching then out.huntTime = out.huntTime + dt end
+end
+
 function Rollout.play(c, opt)
     local R = c.R
     local H = opt.horizon or Rollout.HORIZON
@@ -303,7 +345,7 @@ function Rollout.play(c, opt)
     if opt.notice and R == Rules.doom then
         local complete
         open, complete = hideDoom(c, opt, H)
-        if complete then return open end
+        if complete and not opt.observe then return open end
         if open and open.at then H = open.at end
     end
     local H0 = H
@@ -341,6 +383,21 @@ function Rollout.play(c, opt)
     local gaitCost = Model.enduranceCost[opt.gait or "walk"] or 0
     local hazard = opt.notice and {}
     local out = { noticed = 0, exposure = 0, bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0, blastKills = 0 }
+    -- A forced sighting refreshes the destination and memory, but only ordinary sight buys
+    -- another bonus window. Sound supplies a destination without buying either sight clock.
+    local tracks
+    if opt.observe then
+        tracks = {}
+        out.hunting, out.huntTime = 0, 0
+        for i = 1,n do
+            local z, w = c.ref[i], opt.watchers[c.ref[i]]
+            local after = z.hunting or z.targetsMe or z.engaged
+            local known = after and (w.known ~= false or (R == Rules.doom and z.remote))
+            tracks[i] = { original = after, sound = z.hears and not z.targetsMe, target = after and not (z.hears and not z.targetsMe),
+                bonus = known and opt.bonus or 0, forget = after and opt.memory or 0, ordinary = 0, forced = 0,
+                x = after and (known and x or w.goalX or x), y = after and (known and y or w.goalY or y) }
+        end
+    end
     local close = huge
     local burnAt = {}
     local blast, blastDone = opt.blast, false
@@ -430,7 +487,7 @@ function Rollout.play(c, opt)
             -- After arrival the segment, light and footsteps are constant. On open ground a
             -- pursuer walks to lunge range, lunges to bite reach and lands its bite. Solve this
             -- tail once. Leave a fence crossing and a bite already in flight to the stepper.
-            if pt >= pathEnd or delay >= H then
+            if not opt.observe and (pt >= pathEnd or delay >= H) then
                 local simple = true
                 for i = 1, n do
                     if not dead[i] and (zcr[i] or bite[i] or zfa[i] or door[i]) then simple = false; break end
@@ -689,7 +746,23 @@ function Rollout.play(c, opt)
         local stepRadius = opt.noise and (x ~= sx or y ~= sy) and max(opt.noise(sx, sy), opt.noise(x, y)) or heard
         local running = move == "path" and going and t1 > goFrom and (opt.gait == "run" or opt.gait == "sprint")
         for i = 1, n do
-            if opt.notice and c.zs[i] and not dead[i] and (zs[i] or (R == Rules.normal and not opt.biteOnly and hazard[i] ~= huge)) then
+            local track = tracks and tracks[i]
+            if track and not dead[i] then
+                local z = c.ref[i]
+                local ox, oy = zx[i], zy[i]
+                -- Until the entry gives, observe from the zombie's side of the barrier.
+                if door[i] and zw[i] > 0 then
+                    ox, oy = z.x, z.y
+                    if c.gate then
+                        local dx,dy = c.gate.outX-ox, c.gate.outY-oy
+                        local share = min(1, zv[i]*t/max(1e-6,sqrt(dx*dx+dy*dy)))
+                        ox,oy = ox+dx*share, oy+dy*share
+                    end
+                end
+                updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, stepRadius, door[i] and zw[i] > 0, out)
+                -- Unnoticed wanderers can approach in the adverse play.
+                zs[i] = not track.x and (track.original or R ~= Rules.doom)
+            elseif opt.notice and c.zs[i] and not dead[i] and (zs[i] or (R == Rules.normal and not opt.biteOnly and hazard[i] ~= huge)) then
                 local moving = sx ~= x or sy ~= y
                 local rate = opt.notice(c.ref[i], sx, sy, moving, c.R)
                 if moving then rate = max(rate, opt.notice(c.ref[i], x, y, true, c.R)) end
@@ -743,11 +816,17 @@ function Rollout.play(c, opt)
                 else
                     local reach = zc[i] and R.crawlerReach or R.biteReach
                     local v = zv[i]
-                    if d <= lungeRange and zl[i] > v then v = zl[i] end
-                    local len = min(v * dt, d - bodyGap)
+                    local gx, gy = track and track.x or x, track and track.y or y
+                    local ax, ay = gx - zx[i], gy - zy[i]
+                    local gap = (gx == x and gy == y) and d or sqrt(ax*ax + ay*ay)
+                    if d <= lungeRange and zl[i] > v and (not track or track.target) then v = zl[i] end
+                    local len = min(v * dt, gap - ((gx == x and gy == y) and bodyGap or 0))
                     if len > 0 then
-                        zx[i], zy[i] = zx[i] + dx / d * len, zy[i] + dy / d * len
+                        zx[i], zy[i] = zx[i] + ax/gap*len, zy[i] + ay/gap*len
+                        if track then track.lx, track.ly = ax/gap, ay/gap end
                     end
+                    if track and not track.target and gap <= max(0,len) + bodyGap then track.x, track.y, track.sound = nil, nil, false end
+                    local remaining = (gx == x and gy == y) and d - max(len, 0) or dist(x, y, zx[i], zy[i])
                     -- One come up to the fence ahead of it climbs it (Rules.climbing), as close combat plays it
                     -- (Sim): it lands on this side, lies on the floor where that can be counted on, no blow reaching
                     -- it until it lies there, and bites only once its climb is over. What becomes of the climb is known
@@ -764,10 +843,10 @@ function Rollout.play(c, opt)
                     end
                     -- On the run the survivor bumps one on its feet this near, and may fall (Rules.bumpFall: at the worst it
                     -- does; sprinting it always does): a way that leads into one is no way.
-                    if not climbed and running and not zc[i] and d - max(len, 0) <= R.bumpReach and R.bumpFall > 0 then
+                    if not climbed and running and not zc[i] and remaining <= R.bumpReach and R.bumpFall > 0 then
                         out.bites, out.at, out.bumped = 1, t1, true
                     end
-                    if not climbed and d - max(len, 0) <= reach then
+                    if not climbed and remaining <= reach then
                         local comes = t + max(0, d - reach) / v
                         bite[i] = comes + (zc[i] and crawlLead or biteLead)
                         -- One on one, the survivor free as it comes, close combat has it: its blow lands before the bite
@@ -852,6 +931,13 @@ function Rollout.play(c, opt)
         end
     end
     out.time, out.endurance, out.left, out.x, out.y, out.caught, out.close, out.lost = t, e, left, x, y, caught, close, lost
+    if tracks then
+        out.lost = 0
+        for i, track in ipairs(tracks) do
+            if track.searching then out.hunting = out.hunting + 1
+            elseif track.original then out.lost = out.lost + 1 end
+        end
+    end
     if act and out.bites == 0 then
         -- Out of every zombie's reach for as long as what it is behind holds (`holds`: a door's, from now), for the
         -- whole play when that is beyond its horizon.

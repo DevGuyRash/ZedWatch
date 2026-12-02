@@ -224,16 +224,17 @@ end
 
 -- The way to `c`: nil where the straight line is as good, false where there is none, else the way: its n points (x[k],
 -- y[k]), how far on each is (at[k]) and how long it is.
-function Route.to(g, c)
+function Route.to(g, c, exact)
     local dx, dy = floor(c.x) - g.x, floor(c.y) - g.y
     local straight = octile(dx, dy) + Route.DETOUR * 10
     local i = index(g, c.x, c.y)
     if i then
         local k = g.cost[i]
         if not k then return false end
-        if k <= straight then return nil end
+        if not exact and k <= straight then return nil end
         return way(g, i)
     end
+    if exact then return false end
     -- Beyond the flood: straight on where the line leaves it, else on from whichever square of its rim makes the whole
     -- way shortest.
     local R = (g.w - 1) / 2
