@@ -866,11 +866,22 @@ end
 -- approach and the wait behind its weakest entry for each candidate hiding place.
 local function shelterOffers(ctl, player, snap, s, t, out)
     local me = snap.me
+    -- Shut in a room (Sense.shutIn) with nothing after the survivor in it: staying is the option, for as long as the room
+    -- holds against all those outside it (Rules.shutHolds). (Nothing to carry out, so a rope being tied there is tied on:
+    -- played as hiding, moving about the room broke off a tie half done and the room gave, the lab's trapped-upstairs-rope.)
+    if me.shut then
+        local k = 0
+        for _, z in ipairs(s.engaged) do
+            if not z.shutOut then return end
+            if not z.down then k = k + 1 end
+        end
+        out[#out + 1] = { name = "stay behind shut doors", kind = "shelter", x = me.x, y = me.y, z = me.z,
+            act = { seconds = 0, away = true, holds = Rules.shutHolds(me.shut, k, Rules.doom) } }
+        return
+    end
     if not me.building then return end
-    local refuge = me.shut
-    if refuge then
-        for _, z in ipairs(s.engaged) do if not z.shutOut then return end end
-    else
+    local refuge
+    do
         if breached(s) then return end
         local work = doorWork(ctl, player, snap, s, t)
         local door = work[1]
@@ -919,6 +930,12 @@ end
 function Tactics.shelter(ctl, player, snap, s, t, plan)
     ctl.tactic = "shelter"
     local me, offer = snap.me, plan.extra
+    -- Behind a shut room's doors there is nothing to do but stay: the plan stands until the next.
+    if not offer.door and not offer.refuge then
+        if ctl.moving then stopMoving(ctl, player) end
+        ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
+        return
+    end
     if offer.door then
         ctl.gait = plan.gait
         local e = offer.door

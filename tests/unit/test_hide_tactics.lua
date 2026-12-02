@@ -102,7 +102,7 @@ end)
 T.case("sheltering carries out the planner's interior leg at the forecast gait", function()
     local function inside(x, y) return x >= 0 and x < 2 and math.floor(y) == 0 end
     local room = {inside = inside, entries = {}}
-    local me = {x=.5, y=.5, z=0, building="home", indoors=true, shut=room, endurance=1}
+    local me = {x=.5, y=.5, z=0, building="home", indoors=true, endurance=1}
     local z = {x=-10, y=.5, z=0, lx=1, ly=0, hunting=true, engaged=true, shutOut=true,
         radius=20, speed=1, known=true, dist=10.5}
     local snap, s = {me=me, zeds={z}}, {all={z}, engaged={z}}
@@ -116,6 +116,9 @@ T.case("sheltering carries out the planner's interior leg at the forecast gait",
     Sense.hideSight = function() return {view=40,viewMax=40}, snap.zeds end
     Fight.view = function() return {me=me, summary=s, prof={unarmed=true}, level=0} end
     Tactics.entries = function() return {} end
+    -- (The whole building is the room: its entries all shut.)
+    Sense.buildingEntries = function() return {}, 0 end
+    Sense.buildingShelter = function() return room end
     getTimestampMs = function() return 0 end
     local goalX, arrival
     Motor.goTo = function(m, _, x, _, _, _, tolerance)
