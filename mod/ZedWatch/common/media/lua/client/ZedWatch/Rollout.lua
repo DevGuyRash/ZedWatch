@@ -109,7 +109,7 @@ function Rollout.cast(v, R, watchers, pause)
         -- A climber over a fence or through a window: on the floor from zfa until zfb (s; where that can be counted on),
         -- out of reach of any blow until zno (still on its way over), and, for one that still has its fence ahead of it
         -- (Sense.fence), that fence: zcr.
-        zfa = {}, zfb = {}, zno = {}, zcr = {}, zgx = {}, zgy = {},
+        zfa = {}, zfb = {}, zno = {}, zcr = {}, zgx = {}, zgy = {}, zn = {},
         -- How far a pursuer finds the survivor again (Rules.visionRadius), and how long it remembers it beyond that
         -- (Rules.forget): Sense's, for the light, the weather and the sandbox, or at the worst the farthest any zombie sees
         -- and the longest any remembers.
@@ -150,16 +150,29 @@ function Rollout.cast(v, R, watchers, pause)
     local n = min(#list, Rollout.ZEDS)
     if not watchers and #list > n then
         -- The first arrivals can all come from the same street. Keep the first arrival
-        -- from each remaining bearing as well, so leaving down it plays that zombie.
-        local covered = {}
-        for i = 1, #list do
+        -- from each remaining bearing as well, so leaving down it plays that zombie, and
+        -- each bearing's fastest where it outpaces all kept from it: a sprinter behind
+        -- two dozen nearer shamblers catches a survivor they never would.
+        local covered, fastest, quickest = {}, {}, {}
+        local total = #list
+        for i = 1, total do
             local z = list[i]
             local k = Threat.sector(z.x - me.x, z.y - me.y)
+            local v = z.speed or 0
             if i <= Rollout.ZEDS then
-                covered[k] = true
+                covered[k], fastest[k] = true, max(fastest[k] or 0, v)
             elseif not covered[k] then
                 n = n + 1
-                list[n], covered[k] = z, true
+                list[n], covered[k], fastest[k] = z, true, v
+            elseif v > (fastest[k] or 0) and (not quickest[k] or v > (quickest[k].speed or 0)) then
+                quickest[k] = z
+            end
+        end
+        for k = 1, Threat.SECTORS do
+            local z = quickest[k]
+            if z and (z.speed or 0) > (fastest[k] or 0) then
+                n = n + 1
+                list[n] = z
             end
         end
     end
@@ -190,7 +203,7 @@ function Rollout.cast(v, R, watchers, pause)
             if doom then
                 -- A wander can close the distance and acquire on the way, even out of sight now.
                 -- Give it the entire approach in the adverse play; ordinary acquisition ranks cover.
-                if not watchers then wait = wait + Threat.NOTICE end
+                if not watchers then wait, c.zn[i] = wait + Threat.NOTICE, Threat.NOTICE end
             else
                 stays = true
             end
@@ -340,7 +353,11 @@ local function updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, 
     local d = dist(ox,oy,x,y)
     if ordinary or forced or (z.z == opt.floor and d <= R.biteReach and not outside) then
         if not track.target then out.noticed = out.noticed + 1 end
-        track.target, track.forget = true, t1 + opt.memory
+        -- (Only an ordinary sighting, or a touch, restarts how long it has gone without seeing the survivor
+        -- (spottedNew resets timeSinceSeenFlesh on it alone; updateInternal forgets past the memory span): a forced one
+        -- keeps its target and where it is, no longer.)
+        if not track.target or not forced then track.forget = t1 + opt.memory end
+        track.target = true
         if ordinary then track.ordinary, track.bonus = 0, t1 + opt.bonus end
         track.forced, track.x, track.y, track.sound = 0, x, y, false
     else
@@ -373,15 +390,20 @@ function Rollout.play(c, opt)
     local zx, zy, zw, zh, zk, zs, zf = {}, {}, {}, {}, {}, {}, {}
     local held, bite, dead, drop, lands, fair, door = {}, {}, {}, {}, {}, {}, {}
     -- (How many blows have landed, for how far they are heard, and one zombie's ear at a time: Rules.hears.)
-    local blows, listener = 0, {}
+    local blows, listener, heardNow = 0, {}, {}
     -- Every one that has not noticed the survivor and hears a sound of `radius` made where it stands comes (Rules.hears:
     -- from where each stands now, its hearing, floor and room).
-    local function wake(radius, sx, sy)
+    -- (At the worst one that has not noticed comes anyway, once noticing takes (`zn`): hearing it, it comes now.)
+    local function wake(radius, sx, sy, now)
         for j = 1, n do
-            if zs[j] and not dead[j] then
+            local unspent = c.zn[j] and not heardNow[j] and not dead[j] and c.zn[j] - min(c.zn[j], now) or 0
+            if (zs[j] or unspent > 0) and not dead[j] then
                 local z = c.ref[j]
                 listener.x, listener.y, listener.z, listener.hearing, listener.room = zx[j], zy[j], z.z, z.hearing, z.room
-                if Rules.hears(radius, sx, sy, c.floor0, c.room, listener) then zs[j] = false end
+                if Rules.hears(radius, sx, sy, c.floor0, c.room, listener) then
+                    zs[j] = false
+                    if unspent > 0 then zw[j], heardNow[j] = max(0, zw[j] - unspent), true end
+                end
             end
         end
     end
@@ -562,6 +584,8 @@ function Rollout.play(c, opt)
         if fight and free > t + 0.05 and free < t + dt then dt = free - t end
         -- (... and strikes what comes into reach as it does.)
         if fight and firstIn > 0.05 and firstIn < dt then dt = firstIn end
+        -- (A step ends as a sound the survivor makes is heard, so what hears it starts then.)
+        if soundAt and soundAt > t + 1e-9 and soundAt < t + dt then dt = soundAt - t end
         local t1 = t + dt
         local move, tx, ty, treach
 
@@ -648,7 +672,10 @@ function Rollout.play(c, opt)
         elseif act and not actTill then
             actTill = t + act.seconds
             -- (What it does there may be heard: a pane broken, `act.sound`, so far, so long after it starts.)
-            if act.sound then soundAt = t + act.sound.at end
+            if act.sound then
+                soundAt = t + act.sound.at
+                if soundAt > t + 1e-9 and soundAt < t1 then t1 = soundAt; dt = t1 - t end
+            end
             going = false
         elseif not opt.notice and (not act or t >= actTill - 1e-9) then
             break
@@ -741,7 +768,7 @@ function Rollout.play(c, opt)
                     -- It is heard as far as the loudest of the fight's blows so far, as R's luck has their rolls
                     -- (Rules.blowHeard).
                     blows = blows + 1
-                    wake(Rules.blowHeard(blows, kind == "floor" and c.unarmed, R), x, y)
+                    wake(Rules.blowHeard(blows, kind == "floor" and c.unarmed, R), x, y, blowAt)
                 end
             end
             if opt.say then opt.say(string.format("%.2f blow %s on z%d: health %.2f held %.2f dead=%s", blowAt, kind, i, zh[i], held[i], tostring(dead[i]))) end
@@ -805,11 +832,18 @@ function Rollout.play(c, opt)
                 local moving = sx ~= x or sy ~= y
                 local rate = opt.notice(c.ref[i], sx, sy, moving, c.R)
                 if moving then rate = max(rate, opt.notice(c.ref[i], x, y, true, c.R)) end
-                local ax, ay = sx - c.ref[i].x, sy - c.ref[i].y
+                local ax, ay = sx - zx[i], sy - zy[i]
                 local vx, vy = x - sx, y - sy
                 local f = moving and max(0, min(1, -(ax * vx + ay * vy) / (vx * vx + vy * vy))) or 0
                 local d2 = (ax + f * vx)^2 + (ay + f * vy)^2
-                local hears = moving and d2 <= stepRadius^2
+                -- (A step is heard as any sound is, from the nearest point of the step: its radius times the zombie's
+                -- hearing, floors and walls between: Rules.hears.)
+                local hears = false
+                if moving then
+                    local z = c.ref[i]
+                    listener.x, listener.y, listener.z, listener.hearing, listener.room = zx[i], zy[i], z.z, z.hearing, z.room
+                    hears = Rules.hears(stepRadius, sx + f * vx, sy + f * vy, opt.floor or c.floor0, c.room, listener)
+                end
                 hazard[i] = hears and huge or (hazard[i] or 0) + rate * dt
                 if hazard[i] > 0 and 1 - math.exp(-hazard[i]) == 1 then hazard[i] = huge end
                 if zs[i] and (hears or (c.ref[i].z == opt.floor and d2 <= R.biteReach^2) or (R == Rules.doom and rate > 0) or hazard[i] >= math.log(2)) then
@@ -905,7 +939,7 @@ function Rollout.play(c, opt)
                 end
             elseif opt.notice and zs[i] and zw[i] > 0 then
                 zw[i] = max(0, zw[i] - dt)
-            elseif not opt.notice and zs[i] and not dead[i] then
+            elseif zs[i] and not dead[i] then
                 local gx = c.zgx[i]
                 if gx and zw[i] <= 0 then
                     local ax, ay = gx - zx[i], c.zgy[i] - zy[i]
@@ -913,11 +947,12 @@ function Rollout.play(c, opt)
                     local len = min(zv[i] * dt, gap)
                     if len > 1e-9 then zx[i], zy[i] = zx[i] + ax / gap * len, zy[i] + ay / gap * len end
                 end
+                -- (While hiding, what it notices is the noticing's above.)
                 local dx, dy = x - zx[i], y - zy[i]
-                if dx * dx + dy * dy <= lungeRange * lungeRange or dx * dx + dy * dy <= heard * heard then zs[i] = false end
+                if not opt.notice and (dx * dx + dy * dy <= lungeRange * lungeRange or dx * dx + dy * dy <= heard * heard) then zs[i] = false end
             end
         end
-        if soundAt and t1 >= soundAt then wake(act.sound.radius, x, y); soundAt = nil end
+        if soundAt and t1 >= soundAt then wake(act.sound.radius, x, y, soundAt); soundAt = nil end
         t = t1
         if out.bites > 0 then break end
     end

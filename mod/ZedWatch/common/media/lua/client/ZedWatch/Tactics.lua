@@ -235,11 +235,18 @@ end
 -- Window escape -----------------------------------------------------------------------------
 
 -- Earliest time any non-downed zombie could reach (x, y).
-local function arrival(s, x, y)
+-- (`heard`: a sound the survivor makes on its way, { radius, x, y, z, room, at }: one that hears it comes from then,
+-- noticed or not: Rules.hears.)
+local function heardBy(heard, z, delay)
+    if heard and delay > heard.at and Rules.hears(heard.radius, heard.x, heard.y, heard.z, heard.room, z) then return heard.at end
+    return delay
+end
+
+local function arrival(s, x, y, heard)
     local best = 1e9
     for _, z in ipairs(s.population or s.all) do
         if not z.down then
-            local delay = z.engaged and 0 or Threat.NOTICE
+            local delay = heardBy(heard, z, z.engaged and 0 or Threat.NOTICE)
             local tz = delay + math.max(0, Planner.dist(z.x, z.y, x, y) - Model.REACH) / math.max(z.speed, 0.05)
             -- (Into the room the survivor is shut in, no sooner than it gives: Threat's shutFor.)
             if z.shutOut and s.shut and s.shut.inside(x, y) then tz = math.max(tz, s.shutFor) end
@@ -301,11 +308,11 @@ end
 
 -- First arrival of any zombie on floor `z` at (x, y), from the raw snapshot (other floors
 -- are not in the threat summary).
-local function arrivalOnFloor(snap, model, x, y, z)
+local function arrivalOnFloor(snap, model, x, y, z, heard)
     local best = 1e9
     for _, zed in ipairs(snap.allZeds or snap.zeds) do
         if zed.z == z and not zed.down then
-            local delay = (zed.hunting or zed.targetsMe or zed.pathToMe or zed.hears) and 0 or Threat.NOTICE
+            local delay = heardBy(heard, zed, (zed.hunting or zed.targetsMe or zed.pathToMe or zed.hears) and 0 or Threat.NOTICE)
             local tz = delay + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class, zed.walk)
             if tz < best then best = tz end
         end
@@ -369,9 +376,13 @@ local function windowOffers(ctl, player, snap, s, t, out)
             local steps, time
             if nearX then steps, time = windowSteps(player, e.obj, arrival(s, nearX, nearY) - walk, ctl.opts.glassEmergency) end
             if steps then
+                -- (A pane broken is heard: what hears it comes from then, on this floor and the one below.)
+                local sound = steps[1] == "smash" and Tactics.smashSound(player, e.obj) or nil
+                local heard = sound and { radius = sound.radius, x = e.x, y = e.y, z = me.z, room = me.room,
+                    at = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed + sound.at } or nil
                 local x = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
                     window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
-                    act = { seconds = time, landing = arrival(s, farX, farY), sound = steps[1] == "smash" and Tactics.smashSound(player, e.obj) or nil } }
+                    act = { seconds = time, landing = arrival(s, farX, farY, heard), sound = sound } }
                 local far = me.z > 0 and Sense.squareAt(farX, farY, me.z)
                 if me.z > 0 and not (far and far:TreatAsSolidFloor()) then
                     local bottom = groundBelow(farX, farY, me.z)
@@ -385,8 +396,8 @@ local function windowOffers(ctl, player, snap, s, t, out)
                     -- (Down on its knees after more than a light landing, as long as a fall keeps it down.)
                     if knees then x.act.seconds = x.act.seconds + Rules.doom.fallTime end
                     -- Out of this floor's reach, until one of them is through the window after it.
-                    local follow = arrival(s, nearX, nearY) + math.max(0, Rules.climbing({ kind = "window" }, 0, Rules.doom).over)
-                    local ground = arrivalOnFloor(snap, ctl.model, farX, farY, bottom)
+                    local follow = arrival(s, nearX, nearY, heard) + math.max(0, Rules.climbing({ kind = "window" }, 0, Rules.doom).over)
+                    local ground = arrivalOnFloor(snap, ctl.model, farX, farY, bottom, heard)
                     x.act.away, x.act.holds, x.act.landing = true, follow, math.min(ground, follow)
                 end
                 out[#out + 1] = x
@@ -893,15 +904,19 @@ local function shelterOffers(ctl, player, snap, s, t, out)
     do
         if breached(s) then return end
         local work = doorWork(ctl, player, snap, s, t)
-        local door = work[1]
+        -- (The first open door the survivor reaches before they do, whichever is first for them.)
+        local door
+        for _, w in ipairs(work) do
+            if w.reachable then door = w; break end
+        end
         local memo = ctl.refugeEntries
         if not memo or memo.building ~= me.building or memo.z ~= me.z or t - memo.t >= Tactics.ENTRY_INTERVAL then
-            local entries, missing = Sense.buildingEntries(player, me.building, me.z)
-            memo = { building = me.building, z = me.z, t = t, entries = entries, missing = missing }
+            local entries, missing, openings = Sense.buildingEntries(player, me.building, me.z)
+            memo = { building = me.building, z = me.z, t = t, entries = entries, missing = missing, openings = openings }
             ctl.refugeEntries = memo
         end
-        refuge = Sense.buildingShelter(me, memo.entries, memo.missing)
-        if door and door.reachable then
+        refuge = Sense.buildingShelter(me, memo.entries, memo.missing, memo.openings)
+        if door then
             local k = 0
             for _, z in ipairs(s.population or s.all) do
                 if z.engaged or z.hunting or z.targetsMe then k = k + 1 end
@@ -1620,6 +1635,11 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- (With the area to be cleared, or a zombie as good as on it, one that has not noticed is a matter for the plan too.)
     local planned = threatened or (s.level == Threat.AWARE and level >= Combat.WINNABLE
         and (level >= Combat.CLEAR or s.nearest <= Rules.engine.lungeRange + 1) and (snap.me.endurance or 1) >= Combat.REST_ENDURANCE)
+    -- Where hiding found nothing safe (the hide plan's own play), the whole planner decides, every way out and what the
+    -- game offers with it, until the level changes: a sprint to a climb may be safe where no hold or creep is.
+    if s.level ~= Threat.AWARE then ctl.hideUnsafe = nil end
+    if ctl.plan and ctl.plan.hide and ctl.plan.safe == false then ctl.hideUnsafe = true end
+    planned = planned or (s.level == Threat.AWARE and ctl.hideUnsafe) or false
     if not planned and s.level == Threat.AWARE then
         local gait = ctl.opts.allowSneak and "sneak" or "walk"
         if ctl.goal and ctl.goal.hide and ctl.goal.z ~= snap.me.z then

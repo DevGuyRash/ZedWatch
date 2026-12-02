@@ -79,3 +79,30 @@ T.case("a window broken calls in what hears its 20 tiles as the survivor gets th
     T.eq(quiet.slack, math.huge, "unheard, it stays where it is")
     T.truthy(loud.slack < math.huge, "heard, it comes: " .. tostring(loud.slack))
 end)
+
+T.case("at the worst too, a broken window starts what hears it at once, not once noticing would take", function()
+    -- Under doom one that has not noticed the survivor comes anyway, once noticing takes (Threat.NOTICE). A pane broken
+    -- 0.2 s into the act within its 20 tiles has it come from then: its slack is shorter by the notice less that 0.2 s.
+    local Threat = require "ZedWatch/Threat"
+    local z = zed(1, 15, 0, 1.5, { engaged = false, targetsMe = false, seen = 0, approach = 0 })
+    local me = { x = 0, y = 0, z = 0, fx = 1, fy = 0, endurance = 1 }
+    local c = Rollout.cast({ me = me, summary = { all = { z } }, prof = axe, walk = 1.9, run = 3.7, sprint = 4.6 }, Rules.doom)
+    local quiet = Rollout.play(c, { act = { seconds = 2 }, horizon = 30 })
+    local loud = Rollout.play(c, { act = { seconds = 2, sound = { radius = 20, at = 0.2 } }, horizon = 30 })
+    T.near(quiet.slack - loud.slack, Threat.NOTICE - 0.2, 0.3, "sooner by the notice less the moment before the pane broke")
+    local again = Rollout.play(c, { act = { seconds = 2 }, horizon = 30 })
+    T.eq(again.slack, quiet.slack, "the cast is left as it was for the next play")
+end)
+
+T.case("a sprinter behind two dozen nearer shamblers on the same bearing is still played", function()
+    -- 24 shamblers within 6 tiles east reach the survivor within some 12 s at 0.5 tiles/s; a sprinter 60 tiles east at
+    -- 4 tiles/s takes 15 s, so it is not among the 24 soonest. As its bearing's fastest it is kept.
+    local zs = {}
+    for k = 1, 24 do zs[k] = zed(k, 1 + k * 0.2, 0, 0.5) end
+    zs[25] = zed(25, 60, 0, 4)
+    local me = { x = 0, y = 0, z = 0, fx = 1, fy = 0, endurance = 1 }
+    local c = Rollout.cast({ me = me, summary = { all = zs }, prof = axe, walk = 1.9, run = 3.7, sprint = 4.6 }, Rules.doom)
+    local kept = false
+    for i = 1, c.n do kept = kept or c.ref[i] == zs[25] end
+    T.truthy(kept, "the sprinter is in the play")
+end)

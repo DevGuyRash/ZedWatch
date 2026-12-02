@@ -706,6 +706,7 @@ function Planner.decide(ctx)
             end
             add({kind = "extra", extra = x, gait = gait, rank = Model.GAIT_RANK[gait], normal = goal.normal, doom = goal.doom,
                 safe = goal.doom.at >= interval, away = goal.doom.away and goal.normal.hunting == 0, lost = goal.normal.lost,
+                moves = goal.kind == "go",
                 harm = goal.normal.bites, at = goal.doom.at < huge and goal.doom.at or nil})
         elseif x.act and x.act.stays then
             -- (Staying in a car is nothing played: the survivor does nothing and goes nowhere, and nothing is at it
@@ -745,7 +746,11 @@ function Planner.decide(ctx)
     end
     table.sort(leaving, Planner.better)
     for _, o in ipairs(options) do
-        if o.kind == "extra" and o.extra.kind == "shelter" and o.safe and not o.doom.away then
+        if o.kind == "extra" and o.extra.kind == "shelter" and o.safe and not o.doom.away and o.moves then
+            -- (A refuge that moves the survivor deeper in borrows no way out: each is played from where it stands now,
+            -- and the survivor will not be standing there.)
+            o.safe, o.at = false, math.min(o.at or huge, o.doom.slack)
+        elseif o.kind == "extra" and o.extra.kind == "shelter" and o.safe and not o.doom.away then
             local exit
             for k = 1, math.min(Planner.REFINE, #leaving) do
                 local e = leaving[k]

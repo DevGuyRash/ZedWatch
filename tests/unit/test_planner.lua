@@ -653,7 +653,7 @@ end)
 T.case("a sealed shelter protects both squares but only the blind alcove loses the pursuer", function()
     -- A single zombie cannot break this locked door. On the exposed tile it gets a fresh
     -- ordinary sighting every update. Behind the corner it gets only the remaining forced
-    -- sightings, then forgets 800 ticks after the last of those.
+    -- sightings, and forgets 800 ticks after its last ordinary one.
     local function inside(x,y) return x >= 0 and x < 2 and math.floor(y) == 0 end
     local refuge = {inside = inside, entries = {{kind="door", locked=true, health=100, x=.5,y=.5,outX=-.5,outY=.5}}}
     local world = T.world({blocked=function(x,y) return not inside(x,y) end, wall=function(_,_,x) return x >= 1 end})
@@ -670,7 +670,10 @@ T.case("a sealed shelter protects both squares but only the blind alcove loses t
     T.eq(offer.goal.x, 1.5)
     T.eq(offer.goal.way.x[1], 1.5)
     T.eq(c.normal.hunting, 0)
-    T.truthy(c.normal.huntTime >= (720 + 800)/48 - .25, "breaking LOS does not stop the forced sightings")
+    -- (Forced sightings keep its target through the bonus, but only an ordinary one restarts its memory: it hunts for
+    -- the 800 ticks after the last ordinary sighting, not the bonus and the memory end to end.)
+    T.truthy(c.normal.huntTime >= 800/48 - .25, "it remembers the survivor for its memory span: " .. c.normal.huntTime)
+    T.truthy(c.normal.huntTime < (720 + 800)/48 - 1, "forced sightings do not lengthen it: " .. c.normal.huntTime)
     function world:losClear() return true end
     c = Planner.decide(ctx)
     T.eq(offer.goal.kind, "hold", "moving gains nothing while both tiles remain visible")
