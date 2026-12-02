@@ -108,11 +108,12 @@ T.case("a sprinter behind two dozen nearer shamblers on the same bearing is stil
 end)
 
 T.case("of two sprinters behind the shamblers, the nearer is played as well as the faster", function()
-    -- Two dozen shamblers within 6 tiles, a sprinter 30 tiles east at 4 tiles/s and one 60 tiles east at 4.2: the
-    -- nearer one comes first, so keeping only the fastest would miss what catches the survivor soonest.
+    -- Two dozen shamblers within 2 tiles (all at it within some 3 s), a sprinter 40 tiles east at 4 tiles/s (10 s) and
+    -- one 80 tiles east at 4.2 (19 s): neither is among the 24 soonest; the nearer comes first, so keeping only the
+    -- fastest would miss what catches the survivor soonest.
     local zs = {}
-    for k = 1, 24 do zs[k] = zed(k, 1 + k * 0.2, 0, 0.5) end
-    zs[25], zs[26] = zed(25, 30, 0, 4), zed(26, 60, 0, 4.2)
+    for k = 1, 24 do zs[k] = zed(k, 1 + k * 0.04, 0, 0.5) end
+    zs[25], zs[26] = zed(25, 40, 0, 4), zed(26, 80, 0, 4.2)
     local me = { x = 0, y = 0, z = 0, fx = 1, fy = 0, endurance = 1 }
     local c = Rollout.cast({ me = me, summary = { all = zs }, prof = axe, walk = 1.9, run = 3.7, sprint = 4.6 }, Rules.doom)
     local near, far = false, false

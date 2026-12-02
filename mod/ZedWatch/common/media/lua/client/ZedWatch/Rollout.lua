@@ -109,7 +109,7 @@ function Rollout.cast(v, R, watchers, pause)
         -- A climber over a fence or through a window: on the floor from zfa until zfb (s; where that can be counted on),
         -- out of reach of any blow until zno (still on its way over), and, for one that still has its fence ahead of it
         -- (Sense.fence), that fence: zcr.
-        zfa = {}, zfb = {}, zno = {}, zcr = {}, zgx = {}, zgy = {}, zn = {},
+        zfa = {}, zfb = {}, zno = {}, zcr = {}, zgx = {}, zgy = {}, zn = {}, zdw = {},
         -- How far a pursuer finds the survivor again (Rules.visionRadius), and how long it remembers it beyond that
         -- (Rules.forget): Sense's, for the light, the weather and the sandbox, or at the worst the farthest any zombie sees
         -- and the longest any remembers.
@@ -215,7 +215,10 @@ function Rollout.cast(v, R, watchers, pause)
             -- survivor going out of the room opens the door on it where it is: `zg`, the wait it has of its own.)
             c.zd[i], c.zg[i] = true, wait
             if gate then
-                wait = max(wait, dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
+                -- (`zdw`: what the door alone holds it, its own walk there and those before it through: a sound it hears
+                -- cuts its noticing short, never this.)
+                c.zdw[i] = max(dist(z.x, z.y, gate.outX, gate.outY) / c.zv[i], opens, queued + R.zombieGap / c.zv[i])
+                wait = max(wait, c.zdw[i])
                 queued = wait
                 c.zx[i], c.zy[i] = gate.x, gate.y
             else
@@ -399,14 +402,14 @@ function Rollout.play(c, opt)
     -- (At the worst one that has not noticed comes anyway, once noticing takes (`zn`): hearing it, it comes now.)
     local function wake(radius, sx, sy, now)
         for j = 1, n do
-            -- (One held behind a door or a window waits for it to give, whatever it hears.)
-            local unspent = c.zn[j] and not c.zd[j] and not heardNow[j] and not dead[j] and c.zn[j] - min(c.zn[j], now) or 0
+            local unspent = c.zn[j] and not heardNow[j] and not dead[j] and c.zn[j] - min(c.zn[j], now) or 0
             if (zs[j] or unspent > 0) and not dead[j] then
                 local z = c.ref[j]
                 listener.x, listener.y, listener.z, listener.hearing, listener.room = zx[j], zy[j], z.z, z.hearing, z.room
                 if Rules.hears(radius, sx, sy, c.floor0, c.room, listener) then
                     zs[j] = false
-                    if unspent > 0 then zw[j], heardNow[j] = max(0, zw[j] - unspent), true end
+                    -- (One held behind a door or a window still waits for it to give.)
+                    if unspent > 0 then zw[j], heardNow[j] = max(0, zw[j] - unspent, (c.zdw[j] or 0) - now), true end
                 end
             end
         end
