@@ -987,6 +987,9 @@ function Rollout.play(c, opt)
     local pace = (not fight and path) and (opt.speed or 0) or 0
     local moved = sqrt((x - c.x) ^ 2 + (y - c.y) ^ 2)
     local heading = moved >= 0.5 and pace > 0
+    -- (A way that took it nowhere, one it has arrived at already, has no way it went to go on along: it stands. Played
+    -- going on at its pace, an arrived goal among sprinters looked safe for minutes and the survivor stood in their ring.)
+    if not heading then pace = 0 end
     local hx, hy = heading and (x - c.x) / moved or 0, heading and (y - c.y) / moved or 0
     local sprintEnds = (gaitCost > 0 and opt.gait == "sprint") and t + max(0, e - (opt.sprintLeast or 0)) / gaitCost or huge
     for i = 1, n do

@@ -541,7 +541,8 @@ function Arena.run(sc)
             end
             if r.own then
                 tactic = "fight"
-                if r.action then apply(r.action, r.why) end
+                -- (What close combat does replaces the way's last command: the next way is given anew, as Motor does.)
+                if r.action then apply(r.action, r.why); lastRoute = nil end
             elseif choice and (choice.kind == "go" or choice.kind == "fight") and routeGoal then
                 tactic = "evade"
                 local a, why, _, eout = Brain.escapeStep(view)
