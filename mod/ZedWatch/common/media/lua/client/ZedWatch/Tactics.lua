@@ -101,7 +101,7 @@ function Tactics.choose(ctl, player, snap, s, t, now)
         interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
         -- (Only gaits it will be let take: with a zombie on its feet at hand, a sprint is a jog: Gait.clear. A plan that
         -- counted on a sprint it could not have was safe on paper and caught on the way.)
-        sprint = ctl.opts.allowSprint ~= false and Gait.clear("sprint", s.all) == "sprint", sprintLeast = ctl.opts.minSprintEndurance,
+        sprint = ctl.opts.allowSprint ~= false and Gait.clear("sprint", s.population or s.all) == "sprint", sprintLeast = ctl.opts.minSprintEndurance,
         -- (It is put down once it has taken its share of a frame: Tactics.planStep.)
         pause = sliced and function()
             if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end
@@ -237,7 +237,7 @@ end
 -- Earliest time any non-downed zombie could reach (x, y).
 local function arrival(s, x, y)
     local best = 1e9
-    for _, z in ipairs(s.all) do
+    for _, z in ipairs(s.population or s.all) do
         if not z.down then
             local delay = z.engaged and 0 or Threat.NOTICE
             local tz = delay + math.max(0, Planner.dist(z.x, z.y, x, y) - Model.REACH) / math.max(z.speed, 0.05)
@@ -297,7 +297,8 @@ local function arrivalOnFloor(snap, model, x, y, z)
     local best = 1e9
     for _, zed in ipairs(snap.allZeds or snap.zeds) do
         if zed.z == z and not zed.down then
-            local tz = Threat.NOTICE + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class)
+            local delay = (zed.hunting or zed.targetsMe or zed.pathToMe or zed.hears) and 0 or Threat.NOTICE
+            local tz = delay + math.max(0, Planner.dist(zed.x, zed.y, x, y) - Model.REACH) / model:zombieSpeed(zed.class, zed.walk)
             if tz < best then best = tz end
         end
     end
@@ -894,7 +895,7 @@ local function shelterOffers(ctl, player, snap, s, t, out)
         refuge = Sense.buildingShelter(me, memo.entries, memo.missing)
         if door and door.reachable then
             local k = 0
-            for _, z in ipairs(s.all) do
+            for _, z in ipairs(s.population or s.all) do
                 if z.engaged or z.hunting or z.targetsMe then k = k + 1 end
             end
             out[#out + 1] = { name = "secure the door", kind = "shelter", door = door.entry,
@@ -1646,7 +1647,7 @@ function Tactics.decide(ctl, player, snap, s, t)
                 local speed = ctl.model:playerSpeed(gait)
                 local walkSpeed = ctl.model:playerSpeed("walk")
                 local steps = setmetatable({ indoors = false }, { __index = snap.me.steps })
-                local spot, watchers = Sense.hideSight(player, snap.zeds, math.max(speed, walkSpeed) * Rollout.HORIZON, pause, ctl.model,
+                local spot, watchers = Sense.hideSight(player, snap.allZeds or snap.zeds, math.max(speed, walkSpeed) * Rollout.HORIZON, pause, ctl.model,
                     math.max(Rules.footstepRadius(gait, steps), Rules.footstepRadius("walk", steps)), Rollout.HORIZON)
                 local risks
                 if ctl.opts.climb then
@@ -1747,7 +1748,7 @@ function Tactics.decide(ctl, player, snap, s, t)
             return
         end
         -- (With a zombie at hand it does not sprint on; nor into a wall's climb, which is refused sprinting.)
-        ctl.gait, ctl.gaitReason = Gait.clear(route.gait, s.all), plan.why
+        ctl.gait, ctl.gaitReason = Gait.clear(route.gait, s.population or s.all), plan.why
         if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
         if ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
         -- A zombie at arm's length gets shoved; a lone leader gets hit (kiting).

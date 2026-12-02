@@ -4,7 +4,7 @@
 --   walk      = the engine's walk type (its pace: Model.zombieSpeed), when known
 --   approach  = velocity component toward the player (tiles/s, positive = closing)
 --   targetsMe = the game reports the player as its target
---   hears     = it is on its way to a noise a player made (the game's isMovingToPlayerSound)
+--   hears     = its active sound goal is at the survivor
 --   sees      = line of sight from the zombie to the player is clear
 --   down      = knocked down / on the floor and not an immediate threat
 -- Engagement is remembered: zombies walk to where they last saw the player, so a pursuer
@@ -60,15 +60,43 @@ function Threat.newMemory()
     return { engagedUntil = {}, lastSeen = nil, lastSeenT = -1e9 }
 end
 
+-- Replicated positions can repeat between updates. Measure a displacement over the
+-- interval between distinct reports, and carry that velocity for one observed interval.
+-- The position remains the latest one the client actually has.
+function Threat.remoteMotion(z, me, previous, current)
+    current.moved = current.t
+    if not previous or not previous.moved or current.t <= previous.t then return end
+    if current.x ~= previous.x or current.y ~= previous.y then
+        current.interval = current.t - previous.moved
+        current.vx = (current.x - previous.x) / current.interval
+        current.vy = (current.y - previous.y) / current.interval
+    else
+        current.moved, current.interval = previous.moved, previous.interval
+        if not current.interval or current.t - current.moved > current.interval then return end
+        current.vx, current.vy = previous.vx, previous.vy
+    end
+    z.vx, z.vy = current.vx, current.vy
+    local dx, dy = me.x - current.x, me.y - current.y
+    if z.dist > 0 then z.approach = (dx * z.vx + dy * z.vy) / z.dist end
+    -- With no replicated target, a measured course through the survivor's reach is
+    -- evidence even at a distance. Require a body's width of measured motion.
+    local v2 = z.vx*z.vx + z.vy*z.vy
+    local cross = dx*z.vy - dy*z.vx
+    z.onCourse = me.z == z.z and (z.approach or 0) > 0 and v2 * current.interval^2 >= Rules.engine.bodyGap^2
+        and cross*cross <= Model.REACH^2 * v2
+end
+
 -- A zombie whose AI this client runs reports its target reliably, so wandering toward us is
 -- not pursuit. For zombies simulated elsewhere (remote) the target may not be replicated and
 -- closing speed is the evidence instead.
-local function engagedEvidence(z)
+local function engagedEvidence(z, me)
     if z.down then return false end
     if z.targetsMe or z.sees then return true end
+    if z.otherTarget then return false end
+    if z.pathToMe then return true end
     -- (On its way to a noise a player made, which in multiplayer may be another's: coming, unless it is going away.)
     if z.hears and (z.approach == nil or z.approach > 0) then return true end
-    return z.remote and z.approach ~= nil and z.approach > 0.35 and z.dist < 25 or false
+    return (z.z == nil or z.z == me.z) and not z.soundElsewhere and z.remote and (z.onCourse or z.approach ~= nil and z.approach > 0.35 and z.dist < 25) or false
 end
 
 local function angleOf(dx, dy)
@@ -80,7 +108,7 @@ end
 function Threat.coverage(me, zeds, radius)
     local wedges = {}
     for _, z in ipairs(zeds) do
-        if z.dist <= radius and not z.down then
+        if z.dist <= radius and not z.down and not z.otherFloor then
             wedges[#wedges + 1] = angleOf(z.x - me.x, z.y - me.y)
         end
     end
@@ -141,32 +169,33 @@ function Threat.assess(snap, model, memory)
     local sightNearby = false
     for _, z in ipairs(snap.zeds) do
         if z.dist <= maxSight then sightNearby = true end
-        -- A pursuer one floor up or down is still coming, by way of the stairs.
-        if z.z ~= nil and z.z ~= me.z and math.abs(z.z - me.z) == 1 and z.targetsMe and not z.down then
-            z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
-            z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
-            z.engaged, z.otherFloor = true, true
-            memory.engagedUntil[z.id] = now + span
-            local d = z.dist + Threat.STAIRS_DETOUR
-            z.dist = d
-            z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
-            s.engaged[#s.engaged + 1] = z
-            if d < s.nearestEngaged then s.nearestEngaged = d end
-            if z.ttc < s.minTtc then s.minTtc = z.ttc end
+        local track = z.track or z.id
+        if engagedEvidence(z, me) then
+            memory.engagedUntil[track] = now + span
+        elseif z.otherTarget then
+            memory.engagedUntil[track] = nil
         end
-        -- Every one on this floor the client knows of, however far: a sprinter far off is at the survivor within the
-        -- planner's horizon, and a horde far off is where a way out must not lead.
-        if z.z == nil or z.z == me.z then
+        z.hunting = (memory.engagedUntil[track] or -1) > now
+        z.engaged = z.hunting and not z.down
+        z.otherFloor = z.z ~= nil and z.z ~= me.z
+        if z.sees and not z.down then s.seen = true end
+        z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
+        z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
+        local d = z.dist
+        if z.otherFloor then
+            -- (Its way here goes by the stairs: the engine's own path where it has one. What is reckoned by distance
+            -- reckons that way, as one floor off is not at hand however near it stands; `flat` keeps how far off it is.)
+            d = z.pathLength and math.max(d, z.pathLength) or d + Threat.STAIRS_DETOUR * math.abs(z.z - me.z)
+            z.flat, z.dist = z.dist, d
+        end
+        z.ttc = math.max(0, d - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
+        if z.engaged then
+            s.engaged[#s.engaged + 1] = z
+            s.nearestEngaged = math.min(s.nearestEngaged, d)
+            s.minTtc = math.min(s.minTtc, z.ttc)
+        end
+        if not z.otherFloor then
             s.all[#s.all + 1] = z
-            if engagedEvidence(z) then
-                memory.engagedUntil[z.id] = now + span
-            end
-            if z.sees and not z.down then s.seen = true end
-            z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
-            z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
-            -- (One knocked down is no pursuer while it lies, but it was one, and is again once up: `hunting`.)
-            z.hunting = (memory.engagedUntil[z.id] or -1) > now
-            z.engaged = z.hunting and not z.down
             if z.dist < s.nearest then s.nearest = z.dist end
             if z.dist <= Model.REACH + 0.5 and not z.down and not z.shutOut and carFor == 0 then s.adjacent = s.adjacent + 1 end
             if not z.down then
@@ -175,10 +204,6 @@ function Threat.assess(snap, model, memory)
                 s.sectors[k] = s.sectors[k] + 1
             end
             if z.engaged then
-                s.engaged[#s.engaged + 1] = z
-                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
-                if z.dist < s.nearestEngaged then s.nearestEngaged = z.dist end
-                if z.ttc < s.minTtc then s.minTtc = z.ttc end
                 -- Far, slow pursuers do not set the pace; a sprinter at 30 tiles does.
                 local relevant = z.ttc < 20
                 if relevant and z.speed > s.pursuitSpeed then
@@ -186,22 +211,24 @@ function Threat.assess(snap, model, memory)
                     s.fastestClass = z.class
                 end
             else
-                z.ttc = math.max(0, z.dist - Model.REACH) / math.max(z.speed, 0.05) + (z.shutOut and shutFor or 0) + carFor
                 s.idle[#s.idle + 1] = z
             end
         end
     end
-    -- Route and crowd scoring cost grows with every zombie; beyond the nearest few dozen the
-    -- far ones change nothing a plan would do differently.
-    if #s.all > Threat.MAX_CONSIDERED then
-        Order.sort(s.all, function(a, b) return a.dist < b.dist end)
-        for i = #s.all, Threat.MAX_CONSIDERED + 1, -1 do s.all[i] = nil end
+    s.population = s.all
+    s.coverage = Threat.coverage(me, s.population, 6)
+    if #s.population > Threat.MAX_CONSIDERED then
+        -- Keep the whole floor for strategic rollouts and counts, the nearest set for close combat.
+        local nearest = {}
+        for i, z in ipairs(s.population) do nearest[i] = z end
+        Order.sort(nearest, function(a, b) return a.dist < b.dist end)
+        for i = #nearest, Threat.MAX_CONSIDERED + 1, -1 do nearest[i] = nil end
+        s.all = nearest
     end
     if s.seen then
         memory.lastSeen = { x = me.x, y = me.y, z = me.z }
         memory.lastSeenT = now
     end
-    s.coverage = Threat.coverage(me, s.all, 6)
     -- Encirclement at a wider radius: a ring forming at 8-12 tiles is the moment to leave.
     s.enclosure = Threat.coverage(me, s.engaged, 12)
     if s.adjacent > 0 or s.minTtc < 1.5 then

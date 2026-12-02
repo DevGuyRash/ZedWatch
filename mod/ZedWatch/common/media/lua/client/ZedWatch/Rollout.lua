@@ -124,20 +124,21 @@ function Rollout.cast(v, R, watchers, pause)
     -- (Rules.shutHolds), by that one, one body after another, and none before its own walk to it; none at all where the
     -- room does not give.
     local shut, opens, gate = v.refuge or me.shut, huge, nil
+    local population = v.summary.population or v.summary.all
     local function outside(z)
         return z.shutOut or (v.refuge and not v.refuge.inside(z.x,z.y))
     end
     if shut then
         local k = 0
-        for _, z in ipairs(v.summary.all) do
+        for _, z in ipairs(population) do
             if outside(z) and not z.dead and not z.down and (not watchers or not z.z or z.z == me.z) then k = k + 1 end
         end
         opens, gate = Rules.shutHolds(shut, v.outsideCount or k, R)
         c.inside, c.gate = shut.inside, gate
     end
     local list, key = {}, {}
-    local sort = not watchers or gate or #v.summary.all > Rollout.ZEDS
-    for _, z in ipairs(v.summary.all) do
+    local sort = not watchers or gate or #population > Rollout.ZEDS
+    for _, z in ipairs(population) do
         if (watchers or not z.otherFloor) and not z.dead and (watchers or not z.shutOut or gate) then
             list[#list + 1] = z
             if sort then key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0) end
@@ -145,6 +146,21 @@ function Rollout.cast(v, R, watchers, pause)
     end
     if sort then Order.sort(list, function(a, b) return key[a] < key[b] end) end
     local n = min(#list, Rollout.ZEDS)
+    if not watchers and #list > n then
+        -- The first arrivals can all come from the same street. Keep the first arrival
+        -- from each remaining bearing as well, so leaving down it plays that zombie.
+        local covered = {}
+        for i = 1, #list do
+            local z = list[i]
+            local k = Threat.sector(z.x - me.x, z.y - me.y)
+            if i <= Rollout.ZEDS then
+                covered[k] = true
+            elseif not covered[k] then
+                n = n + 1
+                list[n], covered[k] = z, true
+            end
+        end
+    end
     local queued = -huge   -- (when the last one came in through the gate)
     for i = 1, n do
         if pause then pause() end
@@ -199,7 +215,7 @@ function Rollout.cast(v, R, watchers, pause)
         -- already, or when the player wants the area cleared.
         -- Never one behind a wall, a fence or a window (it comes over by itself, and walking up to it is walking out of
         -- shelter or into its hands), nor one the path finder found no way to.
-        local apart = (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.across or z.unreachable or z.shutOut
+        local apart = z.inside == false or (me.indoors or false) ~= (z.indoors or false) or z.fence ~= nil or z.across or z.unreachable or z.shutOut
         c.zm[i] = not apart and (not stays or after or clear or dist(me.x, me.y, z.x, z.y) <= R.lungeRange + 1) or false
         c.zh[i] = z.health or Rules.zombieHealth(R, v.toughness)
         c.zk[i], c.zt[i], c.zc[i] = z.hits or 0, z.takes or 1, z.crawling and true or false

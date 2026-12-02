@@ -57,7 +57,11 @@ Combat.dist = dist
 -- closing in, or targeting us with us in sight. A zombie that merely knows of us but stands
 -- idle needs a moment to notice before it moves, and one that has not noticed us may never.
 function Combat.coming(z)
-    return z.lunging or z.biting or (z.approach or 0) > 0.25 or (z.targetsMe and (z.seen or 0) > 0) or false
+    if z.lunging or z.biting then return true end
+    if z.otherTarget and not z.targetsMe then return false end
+    if z.hears or z.pathToMe then return true end
+    if z.soundElsewhere and not z.targetsMe then return false end
+    return (z.approach or 0) > 0.25 or (z.targetsMe and (z.seen or 0) > 0) or false
 end
 
 -- Is zombie z standing off: one that could come for us at once (Combat.coming), but that has

@@ -19,7 +19,7 @@ local Motor = require "ZedWatch/Motor"
 
 local Fight = {}
 
-Fight.NEAR = Sense.NEAR_INDOORS -- zombies within this radius take part in fight decisions
+Fight.NEAR = 20 -- zombies within this radius take part in fight decisions
 Fight.APPROACH_PATIENCE = 3  -- seconds an approach may come no nearer its zombie ...
 Fight.UNREACHABLE = 20       -- ... before it is left alone this long
 Fight.ARM_INTERVAL = 8

@@ -312,7 +312,8 @@ function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon,
                     here = sq:isCouldSee(index) or z:couldSeeHeadSquare(player) or (not player:isAsleep() and
                         (sq:isCanSee(index) or z:canSeeHeadSquare(player))),
                     radius = Rules.visionRadius(light, rain, fog, sight, worn, eating) }
-                w.lx, w.ly = Sense.look(z)
+                if entry.look then w.lx, w.ly = math.cos(entry.look), math.sin(entry.look)
+                else w.lx, w.ly = Sense.look(z) end
                 if target and target ~= player then w.targetDistance = math.abs(target:getX() - w.x) + math.abs(target:getY() - w.y) end
                 local eligible = not z:isUseless() and not z:isReanimatedForGrappleOnly() and not sq:has(IsoFlagType.smoke)
                 if isClient() and not entry.remote and target ~= player then
@@ -1036,10 +1037,6 @@ function Sense.armour(ctl, z, t)
     return a
 end
 
--- A zombie this close (tiles) is told apart by whether it is in a building (the planner walks up
--- to nothing on the other side of a wall): as far as the fight looks (Fight.NEAR).
-Sense.NEAR_INDOORS = 20
-
 -- What zombie z is doing and since when (Threat.watched), as seen at time t: reels, bites, falls and
 -- getting up run on the engine's clocks from when they start.
 local function watched(ctl, z, t)
@@ -1062,8 +1059,8 @@ Sense.WATCH_NEAR = 8
 function Sense.watch(ctl, t)
     if not ctl.snap then return end
     ctl.watched = ctl.watched or {}
-    for _, e in ipairs(ctl.snap.zeds) do
-        if e.dist <= Sense.WATCH_NEAR and not e.id:isDead() then watched(ctl, e.id, t) end
+    for _, e in ipairs(ctl.snap.nearby) do
+        if not e.id:isDead() then watched(ctl, e.id, t) end
     end
 end
 
@@ -1092,6 +1089,39 @@ end
 function Sense.body(player)
     local body = player:getBodyDamage()
     return body:getOverallBodyHealth(), body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
+end
+
+-- Path goals can survive cancellation and the end of a walk. Only read them while the
+-- zombie is following the path. A remote walk may supply a location without a character.
+function Sense.pursuit(z, player, me, entry)
+    local target = z:getTarget()
+    entry.targetsMe = target == player
+    entry.sees = entry.targetsMe and z:isTargetVisible()
+    entry.remote = z:isRemoteZombie()
+    entry.otherTarget = target ~= nil and target ~= player
+    if entry.otherTarget then entry.biting, entry.outcome = false, nil end
+    local state = entry.state
+    if not (state:find("WalkToward", 1, true) or state:find("PathFind", 1, true)) then return end
+    local path = z:getPathFindBehavior2()
+    if not path:isMovingUsingPathFind() then return end
+    local who = path:getTargetChar()
+    entry.pathToMe = who == player
+    if not target and who and who ~= player then entry.otherTarget = true end
+    local here = math.floor(path:getTargetZ()) == me.z and math.floor(path:getTargetX()) == math.floor(me.x)
+        and math.floor(path:getTargetY()) == math.floor(me.y)
+    local sound = path:isGoalSound()
+    -- On its way to a noise a player made (IsoZombie.isMovingToPlayerSound: the sound's source was a player). Its goal is
+    -- the sound's square scattered by up to a 2.5th of how far off it heard it (RespondToSound), so where it walks is no
+    -- test of whose sound it was. Where this client runs it, the engine says; a remote one's states are the network's,
+    -- and one going to the survivor's own square is going to it.
+    local fromPlayer = z:isMovingToPlayerSound()
+    entry.hears = sound and (fromPlayer or here)
+    -- (A sound no player made, where this client knows: an alarm, a car. Where it runs elsewhere, whose it was is unknown.)
+    entry.soundElsewhere = sound and not entry.hears and not entry.remote
+    entry.pathToMe = entry.pathToMe or (here and not who and path:isGoalLocation())
+    if here and entry.z ~= me.z and (entry.pathToMe or entry.hears) and z:hasPath() then
+        entry.pathLength = path:getPathLength()
+    end
 end
 
 function Sense.snapshot(player, ctl)
@@ -1148,7 +1178,8 @@ function Sense.snapshot(player, ctl)
     local nextPrev = {}
     ctl.watched = ctl.watched or {}
     local seen = {}
-    local zeds = {}
+    local zeds, nearby = {}, {}
+    local multiplayer = isClient()
     local list = getCell():getZombieList()
     local cell = getCell()
     -- (How fast a zombie burns, read live from one: Rules.burnSeconds.)
@@ -1161,11 +1192,21 @@ function Sense.snapshot(player, ctl)
         local d = math.sqrt(dx * dx + dy * dy)
         -- Every zombie this client knows of, whether or not the survivor could see it or has ever seen it: on every
         -- floor and however far (Threat decides which matter).
-        if not z:isDead() then
+        local online = multiplayer and z:getOnlineID()
+        local track = online and online >= 0 and online or z
+        if z:isDead() then
+            ctl.memory.engagedUntil[track] = nil
+        else
+            local p = prev[z]
+            if not p or p.track ~= track then
+                ctl.watched[z] = nil
+                if ctl.armour then ctl.armour[z] = nil end
+                p = nil
+            end
             local zz = math.floor(z:getZ())
             local w, state, down, reeling = watched(ctl, z, t)
             seen[z] = w
-            local entry = { id = z, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = down,
+            local entry = { id = z, track = track, x = zx, y = zy, z = zz, dist = d, class = Sense.zombieClass(z), down = down,
                 crawling = z:isCrawling(), prone = z:isProne() }
             -- On a multiplayer client the lunge state is "LungeNetworkState".
             entry.state = state
@@ -1183,6 +1224,7 @@ function Sense.snapshot(player, ctl)
             entry.outcome = entry.biting and z:getAttackOutcome() or nil
             entry.health = z:getHealth()
             entry.walk = z:getWalkType()
+            entry.look = z:getLookAngleRadians()
             -- The blows it has taken (the engine counts them: Rules.hitWeight), how it lies, if it is on
             -- the floor, and what its clothes let through.
             entry.hits = z:getHitTime()
@@ -1195,7 +1237,7 @@ function Sense.snapshot(player, ctl)
             end
             -- How long it has watched its target: a bite needs half a second of it.
             entry.seen = z:getTargetSeenTime()
-            if me.building or d <= Sense.NEAR_INDOORS then
+            do
                 local zsq = z:getCurrentSquare()
                 local building = zsq and zsq:getBuilding()
                 entry.indoors = building ~= nil
@@ -1203,8 +1245,7 @@ function Sense.snapshot(player, ctl)
             end
             -- Outside the room the survivor is shut in: on another floor, or on its own beyond the room's doors.
             if me.shut then entry.shutOut = zz ~= me.z or not me.shut.inside(zx, zy) end
-            local p = prev[z]
-            local window = { x = zx, y = zy, t = t }
+            local window = p and p.window or { x = zx, y = zy, t = t }
             -- How far it has come nearer by its own moving since gainT, when it last came a
             -- body's width (so jitter in where it is reported does not count as coming).
             local gain, gainT = 0, t
@@ -1212,36 +1253,33 @@ function Sense.snapshot(player, ctl)
                 local dt = t - p.t
                 entry.vx, entry.vy = (zx - p.x) / dt, (zy - p.y) / dt
                 if d > 0.01 then entry.approach = -(entry.vx * dx + entry.vy * dy) / d end
-                window = p.window
                 gain, gainT = math.max(0, p.gain + (entry.approach or 0) * dt), p.gainT
                 if gain > Rules.engine.bodyGap or entry.down or not freeToCome(state) then gain, gainT = 0, t end
             end
-            nextPrev[z] = { x = zx, y = zy, t = t, window = window, gain = gain, gainT = gainT }
+            local trackNow = { track = track, x = zx, y = zy, t = t, window = window, gain = gain, gainT = gainT }
+            nextPrev[z] = trackNow
             -- How long it has been free to come and come no nearer (Combat.standsOff).
             entry.stalledFor = t - gainT
             -- Seconds in the current engine state (a bite lands 0.51 s after it starts; a
             -- stagger or hit reaction lasts a known time, from the last blow).
             entry.stateFor = t - w.since
-            entry.targetsMe = z:getTarget() == player
+            Sense.pursuit(z, player, me, entry)
+            if entry.remote and not entry.down and (z:isMoving() or entry.lunging) then
+                Threat.remoteMotion(entry, me, p, trackNow)
+            end
+            -- Where it last knew the survivor to be (IsoZombie.isTargetLocationKnown), kept while it goes there.
             if entry.targetsMe and z:isTargetLocationKnown() then
                 entry.lastKnownX, entry.lastKnownY = me.x, me.y
             elseif p then
                 entry.lastKnownX, entry.lastKnownY = p.lastKnownX, p.lastKnownY
             end
-            nextPrev[z].lastKnownX, nextPrev[z].lastKnownY = entry.lastKnownX, entry.lastKnownY
-            -- On its way to a noise a player made (IsoZombie.isMovingToPlayerSound: its path's goal is the sound): coming,
-            -- though it has no target yet.
-            entry.hears = z:isMovingToPlayerSound()
-            entry.remote = z:isRemoteZombie()
+            trackNow.lastKnownX, trackNow.lastKnownY = entry.lastKnownX, entry.lastKnownY
             -- One on the floor: whether anyone stands on it, and, where this client runs it, what its reanimate timer
             -- has left (it gets up when that is out, unless it is stood on then: Rules.pinReach). In the lab's game the
             -- client ran every zombie near it.
             if entry.down and state == "ZombieOnGroundState" then
                 entry.pinned = z:isBeingSteppedOn()
                 if z:isLocal() then entry.lieLeft = math.max(0, z:getReanimateTimer()) / Rules.engine.thirty end
-            end
-            if entry.targetsMe and zz == me.z and d < 30 then
-                entry.sees = Sense.sightClear(cell, zx, zy, me.x, me.y, me.z)
             end
             -- Learn the real pursuit speed of each class from zombies actively closing in,
             -- measured over at least a second so lunges and position jitter average out.
@@ -1253,12 +1291,13 @@ function Sense.snapshot(player, ctl)
                 end
                 nextPrev[z].window = { x = zx, y = zy, t = t }
             end
+            if d <= Sense.WATCH_NEAR and zz == me.z then nearby[#nearby + 1] = entry end
             zeds[#zeds + 1] = entry
         end
     end
     ctl.prevZeds, ctl.watched = nextPrev, seen
     -- (How long a zombie goes on after the survivor out of sight, by the sandbox's lore: Rules.forget.)
-    return { t = t, me = me, zeds = zeds, forget = Rules.forget(Sense.lore()), fireKillRate = burn }
+    return { t = t, me = me, zeds = zeds, nearby = nearby, forget = me.forget, fireKillRate = burn }
 end
 
 -- Building entries near the player: doors and windows between an outside square and a

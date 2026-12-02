@@ -553,7 +553,7 @@ function Planner.decide(ctx)
     -- own side they come over to it, and lie on the floor as they land. (In the game a survivor hopped a fence to meet
     -- them, past the few tiles Sense looks for fences in: Sense.FENCE_NEAR.)
     local ground = world.step and Route.flood(me, world, speeds[jog]) or nil
-    for _, z in ipairs(s.all) do z.across = ground and Route.hops(ground, z) or nil end
+    for _, z in ipairs(s.population or s.all) do z.across = ground and Route.hops(ground, z) or nil end
     local doom, normal = Rollout.cast(v, Rules.doom), Rollout.cast(v, Rules.normal)
     local interval = ctx.interval or Rules.engine.think
     -- (Where the plan may be put down and taken up a frame later: `ctx.pause`, a coroutine's yield in the game. It is
@@ -946,7 +946,7 @@ function Planner.decide(ctx)
     -- none is it holding still.
     -- In the game a bare-handed survivor "held" and stood while a sprinter it could have shoved came on: run p4.)
     local hunted = #s.engaged > 0
-    for _, z in ipairs(s.all) do hunted = hunted or z.hunting or false end
+    for _, z in ipairs(s.population or s.all) do hunted = hunted or z.hunting or false end
     if best.kind == "fight" and (best.kills > 0 or not best.safe or hunted or best.doom.first and best.doom.first.kind == "strike") then
         choice.kind, choice.name, choice.meet, choice.kite = "fight", best.name, best.play.meet, best.play.kite
         choice.first = (best.normal and best.normal.first) or best.doom.first
