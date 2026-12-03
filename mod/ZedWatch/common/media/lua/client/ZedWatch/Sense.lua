@@ -24,6 +24,9 @@ end
 -- LosUtil.TestResults is an inner enum Lua cannot index, so results are compared by name.
 -- Sight passes through open doors and windows (zombies see through glass) but not walls or
 -- closed doors.
+-- The same, in the current cell.
+function Sense.lineClear(x0, y0, x1, y1, z, z1) return Sense.sightClear(getCell(), x0, y0, x1, y1, z, z1) end
+
 function Sense.sightClear(cell, x0, y0, x1, y1, z, z1)
     local r = tostring(LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z1 or z, false))
     return r ~= "Blocked" and r ~= "ClearThroughClosedDoor"
@@ -1276,11 +1279,17 @@ function Sense.snapshot(player, ctl)
             -- stagger or hit reaction lasts a known time, from the last blow).
             entry.stateFor = t - w.since
             Sense.pursuit(z, player, me, entry)
-            if entry.remote and not entry.down and (z:isMoving() or entry.lunging) then
+            entry.moving = z:isMoving()
+            if entry.remote and not entry.down and (entry.moving or entry.lunging) then
                 Threat.remoteMotion(entry, me, p, trackNow)
             end
+            -- Whether it knows where the survivor is (IsoZombie.isTargetLocationKnown: it saw it within its bonus, or
+            -- since its last update), and so what it is doing about the survivor (Threat.activity).
+            entry.knows = entry.targetsMe and z:isTargetLocationKnown()
+            entry.sameFloor = zz == me.z
+            entry.activity = Threat.activity(entry)
             -- Where it last knew the survivor to be (IsoZombie.isTargetLocationKnown), kept while it goes there.
-            if entry.targetsMe and z:isTargetLocationKnown() then
+            if entry.knows then
                 entry.lastKnownX, entry.lastKnownY = me.x, me.y
             elseif p then
                 entry.lastKnownX, entry.lastKnownY = p.lastKnownX, p.lastKnownY

@@ -10,6 +10,7 @@
 --            inside, then wait somewhere no pursuer can see; leave if the building is breached
 -- Tactics.decide is called from the controller's think step.
 
+local Log = require "ZedWatch/Log"
 local Rules = require "ZedWatch/Rules"
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
@@ -33,11 +34,7 @@ Tactics.BAD_GOAL_SECONDS = 8
 Tactics.STEP_GAP = 0.3   -- s from one of the game's actions to the next
 Tactics.FOOT = 0.35       -- tiles from the middle of the square at a tall fence's foot: there
 
-local function log(...)
-    local parts = {}
-    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
-    print("[ZedWatch] " .. table.concat(parts, " "))
-end
+local function log(...) Log.line(Log.join(...)) end
 
 function Tactics.entries(ctl, player, t, pause)
     if t - (ctl.entriesT or -1e9) >= Tactics.ENTRY_INTERVAL then
@@ -59,7 +56,7 @@ end
 
 -- What became of what the game offered, for the log (debugging): a rope or a window that is never taken says here why.
 local function logOffers(ctl, options)
-    if not ctl.opts.debug then return end
+    if not (ctl.opts.debug or ctl.opts.decisionLog) then return end
     -- (And the leading fight and way out, with what the play foretold of each: why one won.)
     local fight, go
     for _, o in ipairs(options) do
@@ -1735,7 +1732,7 @@ function Tactics.decide(ctl, player, snap, s, t)
             local choice = Tactics.choose(ctl, player, snap, s, t)
             if choice then
                 ctl.plan = choice
-                if ctl.opts.debug then log("plan:", choice.kind, choice.why) end
+                if ctl.opts.debug or ctl.opts.decisionLog then log("plan:", choice.kind, choice.why) end
             end
         end
     else

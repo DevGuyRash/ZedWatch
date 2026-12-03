@@ -49,6 +49,8 @@ if not combat then
 end
 local rest = tick("rest", "Sit down to recover endurance when safe", true,
     "With nothing close, ZedWatch sits on the ground to recover endurance faster, and stands up as soon as anything approaches.")
+local decisionLog = tick("decisionLog", "Write a decision log", true,
+    "Writes what ZedWatch sees and decides to Zomboid/Lua/ZedWatch/decisions.log: what each zombie is doing (idle, chasing, searching, coming to a noise), every plan with the options it weighed and why it chose, the weapon it equipped and why, and when it rests or gets up.")
 local swapWeapons = tick("swapWeapons", "Switch to a better or unbroken weapon", true,
     "When it is safe, ZedWatch switches to the melee weapon you would fight best with, from your hotbar, inventory, bags (and bags in them), or the floor and containers next to you. Bare hands count too: it keeps them, or what you hold, when nothing does better. A gun in your hands counts as empty hands.")
 
@@ -68,6 +70,8 @@ local fightTakeover = tick("fightTakeover", "Pull me out when overwhelmed in a f
 local assist = tick("assist", "Threat warnings while you play", true,
     "Show where pursuers are, what is behind you and the safest direction, without taking control.")
 local hud = tick("hud", "Show the ZedWatch status line", true, "A short status line at the top of the screen.")
+local threatRing = tick("threatRing", "Show where zombies are around you", true,
+    "Arrows around your character point at the zombies near you, on screen or not: red attacking, orange chasing, yellow searching for you, violet coming to a noise you made, faint grey not yet aware of you but near enough to see you. Bigger means it could reach you sooner; a number counts how many are that way. Shown with the status line.")
 local allowSprint = tick("allowSprint", "Allow sprinting", true,
     "ZedWatch sprints only when walking or jogging cannot keep a safe gap.")
 local minSprint = slider("minSprintEndurance", "Endurance reserve before sprinting (percent; below it, only to escape)", 0, 80, 5, 25,
@@ -126,6 +130,7 @@ function Options.values()
         fightTakeover = fightTakeover:getValue() == true,
         assist = assist:getValue() == true,
         hud = hud:getValue() == true,
+        threatRing = threatRing:getValue() == true,
         allowSprint = allowSprint:getValue() == true,
         minSprintEndurance = num(minSprint, 25) / 100,
         allowSneak = allowSneak:getValue() == true,
@@ -137,6 +142,7 @@ function Options.values()
         organize = organize:getValue() == true,
         afkSeconds = num(afk, 60),
         reclaimCooldown = 20,
+        decisionLog = decisionLog:getValue() == true,
         debug = false,
     }
     local values = Options._values

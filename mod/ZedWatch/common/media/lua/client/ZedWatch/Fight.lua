@@ -5,6 +5,8 @@
 --   arm      safe moment: equip the best melee weapon carried, replace a broken one
 -- Combat (pure) decides; Fight reads the controller's snapshot and acts through Motor.
 
+local Log = require "ZedWatch/Log"
+local Rollout = require "ZedWatch/Rollout"
 local Model = require "ZedWatch/Model"
 local Combat = require "ZedWatch/Combat"
 local Sim = require "ZedWatch/Sim"
@@ -29,11 +31,7 @@ Fight.REST_FULL = 0.95
 -- more than SPEED_TOLERANCE, the drift is logged and reported in ZedWatch.status.
 Fight.SPEED_CHECK_EVERY, Fight.SPEED_TOLERANCE = 10, 0.05
 
-local function log(...)
-    local parts = {}
-    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
-    print("[ZedWatch] " .. table.concat(parts, " "))
-end
+local function log(...) Log.line(Log.join(...)) end
 
 function Fight.newState()
     return { stats = {}, struck = {}, struckT = {}, notViable = 0, unreachable = {} }
@@ -748,8 +746,28 @@ function Fight.rest(ctl, player, snap, s, t)
         return false
     end
     if not sitting and (me.endurance or 1) >= Combat.REST_ENDURANCE then return false end
-    if #s.engaged > 0 or s.nearest < 15 then
-        if sitting then Motor.standUp(player) end
+    -- It stays down while nothing is coming at it (Threat.coming: attacking, chasing, closing in, on its way to a noise it
+    -- made or to where it lost it) and no zombie not after it could see it where it sits (Threat.mightSee, its line to the
+    -- survivor clear: Sense.sightClear). One standing about that has not noticed it, or has lost it and stands, does not get
+    -- it up.
+    local why
+    for _, z in ipairs(s.engaged) do
+        -- (Within what a plan looks at: one that could not be at it within the planner's horizon changes no plan yet.)
+        if Threat.coming(z) and (z.ttc or 0) <= Rollout.HORIZON then why = "a zombie " .. tostring(z.activity or "coming"); break end
+    end
+    if not why then
+        local radius = me.seeRadius and me.seeRadius.normal
+        for _, z in ipairs(s.all) do
+            if not z.engaged and Threat.mightSee(z, me, radius) and Sense.lineClear(z.x, z.y, me.x, me.y, me.z) then
+                why = "a zombie that could see it"; break
+            end
+        end
+    end
+    if why then
+        if sitting then
+            Motor.standUp(player)
+            log("getting up from resting: " .. why)
+        end
         return false
     end
     if not sitting and not Motor.actionBusy(ctl.motor, player) then
@@ -861,7 +879,7 @@ function Fight.arm(ctl, player, snap, s, t)
             if Planner.betterWeapon(c, best) then best = c end
         end
     end
-    if ctl.opts.debug then
+    if ctl.opts.debug or ctl.opts.decisionLog then
         local parts = {}
         for _, c in ipairs(judged) do
             parts[#parts + 1] = string.format("%s@%d %.1fs%s", tostring(c.item:getType()), c.source, c.seconds or -1,

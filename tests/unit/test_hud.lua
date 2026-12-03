@@ -59,7 +59,7 @@ T.case("a narrow strip drops the kill count before the pursuit details", functio
     -- exactly the kill count.
     local text = Hud.fit(Hud.parts(fighting(3, 0), player), true, 100, len)
     T.truthy(not text:find("killed"), "kills dropped: " .. text)
-    T.truthy(text:find("pursuing"), "pursuit kept: " .. text)
+    T.truthy(text:find("chasing"), "pursuit kept: " .. text)
     T.truthy(text:find("to take over$"), "hint kept: " .. text)
 end)
 
@@ -88,4 +88,28 @@ T.case("every tactic has a word; the climb label follows its phase", function()
     T.eq(headline("throw"), "ZedWatch: throwing", "throwing")
     T.eq(headline("climb", { tie = {} }), "ZedWatch: tying an escape rope", "tying")
     T.eq(headline("climb", { climb = { stage = "approach", opt = { kind = "ladder" } } }), "ZedWatch: heading for a ladder", "approach")
+end)
+
+T.case("the threat ring: one arrow a way, coloured by the most pressing, counting them, idle ones only within sight", function()
+    -- Screen: x to the right, y down; the survivor at the origin. Two east (one chasing, one searching), one west idle
+    -- at 5 tiles within a sight of 10, one north idle at 15 beyond it, one south attacking.
+    local me = { x = 0, y = 0, z = 0 }
+    local zeds = {
+        { x = 5, y = 0, dist = 5, activity = "chase", ttc = 2 },
+        { x = 6, y = 0, dist = 6, activity = "search" },
+        { x = -5, y = 0, dist = 5, activity = "idle" },
+        { x = 0, y = -15, dist = 15, activity = "idle" },
+        { x = 0, y = 1, dist = 1, activity = "attack", ttc = 0 },
+        { x = 3, y = 3, dist = 4.2, activity = "chase", down = true },
+    }
+    local arrows = Hud.arrows(me, zeds, function(x, y) return x, y end, 10)
+    local by = {}
+    for _, a in ipairs(arrows) do by[a.sector] = a end
+    T.eq(#arrows, 3, "east, south and west")
+    T.eq(by[0].activity, "chase", "east: the chasing one sets the colour")
+    T.eq(by[0].count, 2, "east counts both")
+    T.eq(by[0].ttc, 2, "east: the soonest")
+    T.eq(by[4].activity, "attack", "south (screen down)")
+    T.eq(by[8].activity, "idle", "west, idle within sight")
+    T.eq(by[12], nil, "north idle beyond sight is not drawn")
 end)

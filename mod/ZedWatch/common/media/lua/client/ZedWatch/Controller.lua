@@ -3,6 +3,7 @@
 --   every 0.2 s  - sense, assess, decide whether to take over, choose a tactic, plan a route
 -- Once engaged, ZedWatch keeps control until the player takes it back on purpose.
 
+local Log = require "ZedWatch/Log"
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Gait = require "ZedWatch/Gait"
@@ -35,11 +36,7 @@ function Controller.new(player)
     }
 end
 
-local function log(ctl, ...)
-    local parts = {}
-    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
-    print("[ZedWatch] " .. table.concat(parts, " "))
-end
+local function log(ctl, ...) Log.line(Log.join(...)) end
 Controller.log = log
 
 -- Per-engagement state that must never leak into the next engagement.
@@ -177,8 +174,47 @@ local function calibrate(ctl, player, snap, t)
     ctl.model:observePlayer(ctl.gait, Planner.dist(snap.me.x, snap.me.y, last.x, last.y) / dt)
 end
 
+-- What each zombie is doing about the survivor (Threat.activity), logged as it changes: which one (a short number of
+-- this session's), its kind, how far and which way it is, and from what to what.
+local CLASS_NAME = { [Model.SPRINTER] = "sprinter", [Model.FAST] = "fast", [Model.SHAMBLER] = "shambler", [Model.CRAWLER] = "crawler" }
+local COMPASS = { "E", "SE", "S", "SW", "W", "NW", "N", "NE" }
+local function bearing(me, z)
+    -- (Screen-wise: the game's y grows to the south-east of the screen; these are the world's compass points.)
+    return COMPASS[math.floor((math.atan2(z.y - me.y, z.x - me.x) / (2 * math.pi) * 8 + 0.5)) % 8 + 1]
+end
+-- (A change is logged once the new activity has held for two looks, so one flickering at the edge of sight writes nothing.)
+local function logActivity(ctl, snap)
+    ctl.roster = ctl.roster or { ids = {}, next = 0, last = {}, pending = {} }
+    local R, seen, keys = ctl.roster, {}, {}
+    for _, z in ipairs(snap.zeds) do
+        local key = z.track or z.id
+        keys[key] = true
+        local id = R.ids[key]
+        if not id then R.next = R.next + 1; id = R.next; R.ids[key] = id end
+        seen[id] = true
+        local a = z.activity or "?"
+        if R.last[id] == a then
+            R.pending[id] = nil
+        elseif R.pending[id] ~= a then
+            R.pending[id] = a
+        else
+            R.pending[id] = nil
+            if R.last[id] ~= nil or a ~= "idle" then
+                Log.line(string.format("zombie #%d %s %.1f tiles %s%s: %s -> %s%s", id, CLASS_NAME[z.class] or "?", z.dist, bearing(snap.me, z),
+                    (z.z ~= snap.me.z) and string.format(" (floor %d)", z.z) or "", R.last[id] or "new", a,
+                    z.remote and " (remote)" or ""))
+            end
+            R.last[id] = a
+        end
+    end
+    for id in pairs(R.last) do if not seen[id] then R.last[id] = nil end end
+    for id in pairs(R.pending) do if not seen[id] then R.pending[id] = nil end end
+    for key in pairs(R.ids) do if not keys[key] then R.ids[key] = nil end end
+end
+
 local function think(ctl, player, t)
     ctl.opts = Options.values()
+    Log.enabled = ctl.opts.decisionLog == true
     local snap = Sense.snapshot(player, ctl)
     -- In a refuge reached by rope or ladder, zombies on other floors are not coming (they
     -- cannot climb); one that reaches our floor some other way ends the refuge.
@@ -195,6 +231,7 @@ local function think(ctl, player, t)
     end
     local s = Threat.assess(snap, ctl.model, ctl.memory)
     ctl.snap, ctl.summary = snap, s
+    if ctl.opts.decisionLog then logActivity(ctl, snap) end
     -- The tally of this session's encounters, the player's own and ZedWatch's (Score.lua): one line as each ends.
     local biting = false
     for _, z in ipairs(s.all) do
@@ -238,9 +275,14 @@ local function think(ctl, player, t)
     end
     ctl.outOfCar = car == nil
     if ctl.mode == "engaged" then
+        local before = ctl.tactic
         Tactics.decide(ctl, player, snap, s, t)
         ctl.used = ctl.used or {}
         ctl.used[ctl.tactic] = true
+        if ctl.opts.decisionLog and ctl.tactic ~= before then
+            log(ctl, string.format("tactic %s -> %s: %s (pursuers %d, nearest %.1f, contact in %.1fs)", tostring(before), tostring(ctl.tactic),
+                tostring(ctl.planWhy or ctl.gaitReason or ""), #s.engaged, math.min(s.nearestEngaged, 999), math.min(s.minTtc, 999)))
+        end
     end
     if ctl.opts.debug then
         local line = string.format("%s/%s/%s level=%s pursuers=%d nearest=%.1f ttc=%.1f %s", ctl.mode,
@@ -283,6 +325,10 @@ function Controller.update(ctl, player)
     if ctl.frameStamp then ctl.frameMs = (ctl.frameMs or 16) * 0.8 + math.min(200, stamp - ctl.frameStamp) * 0.2 end
     ctl.frameStamp = stamp
     checkReclaim(ctl, player, t)
+    if t - (ctl.flushT or -1e9) >= 1 then
+        ctl.flushT = t
+        guarded(ctl, t, "writing the log", Log.flush)
+    end
     -- A broken weapon's parts are noted as they fall, whoever has the controls, and their marks kept true.
     if t - (ctl.watchT or -1e9) >= Controller.THINK_INTERVAL / 2 then
         ctl.watchT = t
@@ -309,7 +355,7 @@ function Controller.update(ctl, player)
             local choice = Tactics.planStep(ctl)
             if choice then
                 ctl.plan = choice
-                if ctl.opts.debug then log(ctl, "debug", "plan: " .. choice.kind .. " " .. choice.why) end
+                if ctl.opts.debug or ctl.opts.decisionLog then log(ctl, "plan: " .. choice.kind .. " " .. choice.why) end
             end
         end
         local gait = ctl.moving and ctl.gait or ctl.holdGait or "walk"

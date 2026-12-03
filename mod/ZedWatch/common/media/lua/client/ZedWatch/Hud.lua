@@ -68,7 +68,7 @@ function Hud.parts(ctl, player)
         local parts = { "ZedWatch: " .. word }
         if ctl.moving and ctl.gait then parts[#parts + 1] = GAIT_WORD[ctl.gait] or ctl.gait end
         if pursuing > 0 then
-            parts[#parts + 1] = string.format("%d pursuing, nearest %.1f tiles", pursuing, s.nearestEngaged or 0)
+            parts[#parts + 1] = Hud.doing(s) .. string.format(", nearest %.1f tiles", s.nearestEngaged or 0)
             if s.fastestClass then parts[#parts + 1] = Model.CLASS_NAME[s.fastestClass] end
         end
         -- Kills since ZedWatch last took control, not a running total.
@@ -83,7 +83,7 @@ function Hud.parts(ctl, player)
         for _, z in ipairs(s.engaged) do
             if z.x and z.y and Hud.bearing(player, z.x, z.y) == "behind" then behind = behind + 1 end
         end
-        local parts = { string.format("ZedWatch: %d pursuing, nearest %.1f tiles", pursuing, s.nearestEngaged or 0) }
+        local parts = { "ZedWatch: " .. Hud.doing(s) .. string.format(", nearest %.1f tiles", s.nearestEngaged or 0) }
         if behind > 0 then parts[#parts + 1] = behind .. " behind you" end
         if (s.coverage or 0) > 0.6 then parts[#parts + 1] = "nearly surrounded" end
         local a = ctl.advice
@@ -92,6 +92,25 @@ function Hud.parts(ctl, player)
         return parts, danger and { 1, 0.45, 0.35 } or { 1, 0.85, 0.4 }, false
     end
     return nil
+end
+
+-- What the zombies after the survivor are doing, most pressing first: "2 chasing, 1 coming to a noise, 1 searching".
+local DOING = { { "attack", "attacking" }, { "chase", "chasing" }, { "closing", "closing in" }, { "noise", "coming to a noise" }, { "search", "searching" } }
+function Hud.doing(s)
+    local counts = {}
+    for _, z in ipairs(s.engaged or {}) do
+        local a = z.activity or "chase"
+        counts[a] = (counts[a] or 0) + 1
+    end
+    local words = {}
+    for _, d in ipairs(DOING) do
+        if counts[d[1]] then words[#words + 1] = counts[d[1]] .. " " .. d[2] end
+    end
+    -- (One remembered as after the survivor but standing where it lost it is still counted: Threat's memory.)
+    local others = #(s.engaged or {})
+    for _, d in ipairs(DOING) do others = others - (counts[d[1]] or 0) end
+    if others > 0 then words[#words + 1] = others .. " lost you" end
+    return #words > 0 and table.concat(words, ", ") or "0 pursuing"
 end
 
 -- Join parts, dropping details (never the headline or the release hint) until the text fits
@@ -164,6 +183,11 @@ end
 -- Called from the controller's player update: decide what to show, then show or hide.
 function Hud.refresh(ctl, player)
     if not ctl or not player then return end
+    local okRing, errRing = pcall(Hud.refreshRing, ctl, player)
+    if not okRing and getTimestampMs() - (Hud.lastRingErrorT or 0) > 5000 then
+        Hud.lastRingErrorT = getTimestampMs()
+        print("[ZedWatch] threat ring error: " .. tostring(errRing))
+    end
     local num = player:getPlayerNum()
     local hud = Hud.instances[num]
     local parts, color, keepLast
@@ -206,6 +230,184 @@ function Hud.remove(playerNum)
         hud:removeFromUIManager()
         Hud.instances[playerNum] = nil
     end
+    local ring = Hud.rings[playerNum]
+    if ring then
+        ring:removeFromUIManager()
+        Hud.rings[playerNum] = nil
+    end
+end
+
+-- The threat ring: around the survivor on screen, one arrow for each way zombies are, pointing at them, whether they are on
+-- screen or not. Its colour says what the most pressing of them is doing about the survivor (Threat.activity), its size
+-- how soon the nearest could be at it, its brightness how near; a number beside it how many there are that way.
+-- Idle ones are drawn faint, and only those near enough to see the survivor (Sense's sight radius): one that has not
+-- noticed it is no threat yet, but where they stand is where a way out must not lead.
+
+Hud.SECTORS = 16
+Hud.rings = {}
+
+-- What each activity is drawn as: its colour and how pressing it is (the most pressing of a way gives the arrow its colour).
+-- Each also has a shape, so the ring reads without telling colours apart: a solid arrow for one coming at the survivor
+-- (attacking, chasing, closing in), an outline for one searching where it lost it, a dotted arrow for one coming to a
+-- noise, a small mark for one not after it.
+Hud.ACTIVITY = {
+    attack    = { rank = 6, shape = "solid",   color = { 1.0, 0.18, 0.18 } },
+    chase     = { rank = 5, shape = "solid",   color = { 1.0, 0.55, 0.15 } },
+    closing   = { rank = 5, shape = "solid",   color = { 1.0, 0.55, 0.15 } },
+    noise     = { rank = 3, shape = "dotted",  color = { 0.72, 0.52, 1.0 } },
+    search    = { rank = 2, shape = "outline", color = { 1.0, 0.9, 0.3 } },
+    elsewhere = { rank = 1, shape = "mark",    color = { 0.6, 0.7, 0.85 } },
+    idle      = { rank = 1, shape = "mark",    color = { 0.75, 0.75, 0.75 } },
+}
+
+-- The arrows for the zombies in `zeds` (entries with x, y, z, dist, activity, ttc), the survivor at `me`, `toScreen(x, y, z)`
+-- giving a point's place on screen, `sight` how far an idle one may see the survivor. Each arrow: its angle on screen
+-- (radians), its activity, its count, the nearest one's distance (tiles) and time to contact (s, when after the survivor).
+function Hud.arrows(me, zeds, toScreen, sight)
+    local px, py = toScreen(me.x, me.y, me.z)
+    local ways = {}
+    for _, z in ipairs(zeds) do
+        local a = z.activity
+        local look = Hud.ACTIVITY[a]
+        local after = look and look.shape ~= "mark"
+        if look and not z.down and (after or Threat.mightSee(z, me, sight)) then
+            local sx, sy = toScreen(z.x, z.y, z.z or me.z)
+            local angle = math.atan2(sy - py, sx - px)
+            local k = math.floor((angle / (2 * math.pi)) * Hud.SECTORS + 0.5) % Hud.SECTORS
+            local w = ways[k]
+            if not w then
+                w = { sector = k, angle = k * 2 * math.pi / Hud.SECTORS, count = 0, others = 0, rank = 0, nearest = math.huge, ttc = math.huge }
+                ways[k] = w
+            end
+            -- (The number counts those after the survivor; those not after it are only marked.)
+            if after then w.count = w.count + 1 else w.others = w.others + 1 end
+            if look.rank > w.rank then w.rank, w.activity = look.rank, a end
+            if z.dist < w.nearest then w.nearest = z.dist end
+            if after and (z.ttc or math.huge) < w.ttc then w.ttc = z.ttc end
+        end
+    end
+    local out = {}
+    for k = 0, Hud.SECTORS - 1 do
+        if ways[k] then out[#out + 1] = ways[k] end
+    end
+    return out
+end
+
+local Ring = ISUIElement:derive("ZedWatchRing")
+
+function Ring:new(playerNum)
+    local o = ISUIElement.new(self, 0, 0, 0, 0)
+    o.playerNum = playerNum
+    o.arrows = {}
+    return o
+end
+
+function Ring:instantiate()
+    ISUIElement.instantiate(self)
+    self.javaObject:setConsumeMouseEvents(false)
+end
+function Ring:onMouseDown() return false end
+function Ring:onMouseUp() return false end
+function Ring:onRightMouseDown() return false end
+function Ring:onRightMouseUp() return false end
+function Ring:onMouseMove() return false end
+function Ring:onMouseWheel() return false end
+
+-- A line as a thin quad, in the ring's own coordinates (drawLine2 draws in the screen's, wrong in a split screen's other
+-- panes).
+function Ring:edge(x1, y1, x2, y2, w, r, g, b, a)
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 1e-6 then return end
+    local nx, ny = -dy / len * w / 2, dx / len * w / 2
+    self:drawPolygon(nil, x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny, r, g, b, a)
+end
+
+-- Drawn every frame from the arrows the last think made, around where the survivor stands on screen now.
+function Ring:render()
+    local player = getSpecificPlayer(self.playerNum)
+    if not player or #self.arrows == 0 then return end
+    local cx = isoToScreenX(self.playerNum, player:getX(), player:getY(), player:getZ()) - self:getAbsoluteX()
+    local cy = isoToScreenY(self.playerNum, player:getX(), player:getY(), player:getZ()) - self:getAbsoluteY()
+    local unit = math.min(self.vw, self.vh) / 18
+    local radius = unit * 3
+    for _, w in ipairs(self.arrows) do
+        local look = Hud.ACTIVITY[w.activity]
+        local c = look.color
+        -- (Nearer is brighter; one that could be at the survivor within a few seconds, bigger.)
+        local alpha = look.shape == "mark" and 0.35 or math.max(0.45, math.min(0.95, 1.1 - w.nearest / 40))
+        local size = unit * ((look.shape == "mark" and 0.35) or (w.ttc < 3 and 1.0) or (w.ttc < 8 and 0.8) or 0.6)
+        local ux, uy = math.cos(w.angle), math.sin(w.angle)
+        local vx, vy = -uy, ux
+        -- (Kept inside this player's view: near its edge the ring is drawn closer in on that side.)
+        local reach = radius
+        local room = unit * 1.5 + size
+        if ux > 1e-6 then reach = math.min(reach, (self.vw - room - cx) / ux) elseif ux < -1e-6 then reach = math.min(reach, (room - cx) / ux) end
+        if uy > 1e-6 then reach = math.min(reach, (self.vh - room - cy) / uy) elseif uy < -1e-6 then reach = math.min(reach, (room - cy) / uy) end
+        reach = math.max(unit, reach)
+        local bx, by = cx + ux * reach, cy + uy * reach
+        local tx, ty = bx + ux * size, by + uy * size
+        local half = size * 0.55
+        local lx1, ly1, rx1, ry1 = bx + vx * half, by + vy * half, bx - vx * half, by - vy * half
+        if look.shape == "solid" then
+            self:drawPolygon(nil, tx, ty, lx1, ly1, bx + ux * size * 0.25, by + uy * size * 0.25, rx1, ry1, c[1], c[2], c[3], alpha)
+        elseif look.shape == "outline" then
+            local thick = math.max(1.5, unit * 0.08)
+            self:edge(tx, ty, lx1, ly1, thick, c[1], c[2], c[3], alpha)
+            self:edge(lx1, ly1, rx1, ry1, thick, c[1], c[2], c[3], alpha)
+            self:edge(rx1, ry1, tx, ty, thick, c[1], c[2], c[3], alpha)
+        elseif look.shape == "dotted" then
+            self:drawPolygon(nil, tx, ty, lx1, ly1, bx + ux * size * 0.25, by + uy * size * 0.25, rx1, ry1, c[1], c[2], c[3], alpha * 0.6)
+            local d = unit * 0.15
+            for k = 1, 3 do
+                local px, py = bx - ux * (k * d * 2), by - uy * (k * d * 2)
+                self:drawRect(px - d / 2, py - d / 2, d, d, alpha, c[1], c[2], c[3])
+            end
+        else
+            self:drawRect(bx - size / 2, by - size / 2, size, size, alpha, c[1], c[2], c[3])
+        end
+        if w.count > 1 then
+            local lx, ly = bx + ux * (size + unit * 0.5), by + uy * (size + unit * 0.5)
+            self:drawTextCentre(tostring(w.count), lx, ly - 7, c[1], c[2], c[3], math.min(1, alpha + 0.1), UIFont.Small)
+        end
+    end
+end
+
+-- Called with the status line: keep this player's ring's arrows current, and show it while there is anything to show.
+function Hud.refreshRing(ctl, player)
+    local num = player:getPlayerNum()
+    local ring = Hud.rings[num]
+    local arrows = {}
+    -- (Worked out once for each new look at the world, a think's, not every frame, whether there is a ring yet or not.)
+    local shown = ctl.opts and ctl.opts.hud and ctl.opts.threatRing ~= false
+    if ctl.ringSnap == ctl.snap and ctl.ringShown == shown then return end
+    ctl.ringSnap, ctl.ringShown = ctl.snap, shown
+    if ctl.opts and ctl.opts.hud and ctl.opts.threatRing ~= false and ctl.snap then
+        local snap = ctl.snap
+        local me = snap.me
+        local sight = me.seeRadius and me.seeRadius.normal
+        local ok, out = pcall(Hud.arrows, me, snap.zeds, function(x, y, z) return isoToScreenX(num, x, y, z), isoToScreenY(num, x, y, z) end, sight)
+        if ok then arrows = out end
+    end
+    if #arrows == 0 then
+        if ring then
+            ring.arrows, ring.snap, ring.shown = arrows, ctl.snap, ctl.opts and ctl.opts.hud
+            if ring:isVisible() then ring:setVisible(false) end
+        end
+        return
+    end
+    if not ring then
+        ring = Ring:new(num)
+        ring:initialise()
+        ring:addToUIManager()
+        ring:backMost()
+        Hud.rings[num] = ring
+    end
+    local l, t, w, h = getPlayerScreenLeft(num), getPlayerScreenTop(num), getPlayerScreenWidth(num), getPlayerScreenHeight(num)
+    ring:setX(l); ring:setY(t); ring:setWidth(0); ring:setHeight(0)
+    ring.vw, ring.vh = w, h
+    ring.arrows, ring.snap, ring.shown = arrows, ctl.snap, ctl.opts and ctl.opts.hud
+    if not ring:isVisible() then ring:setVisible(true) end
 end
 
 return Hud

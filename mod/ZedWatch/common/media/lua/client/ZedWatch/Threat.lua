@@ -89,14 +89,61 @@ end
 -- A zombie whose AI this client runs reports its target reliably, so wandering toward us is
 -- not pursuit. For zombies simulated elsewhere (remote) the target may not be replicated and
 -- closing speed is the evidence instead.
-local function engagedEvidence(z, me)
+-- What zombie z is doing about the survivor, as the engine has it (Sense's reads):
+--   "down"      on the floor;
+--   "attack"    lunging or biting;
+--   "chase"     it targets the survivor and sees it or knows where it is (IsoZombie.isTargetLocationKnown), or follows a
+--               path to it;
+--   "search"    it targets the survivor but has lost where it is: it goes to where it last knew it to be (moving) or
+--               stands where it lost it;
+--   "noise"     on its way to a noise the survivor made;
+--   "closing"   simulated by another client, its measured course through the survivor's reach (Threat.remoteMotion);
+--   "elsewhere" after another target, or on its way to a sound no player made;
+--   "idle"      none of these: it has not noticed the survivor.
+function Threat.activity(z)
+    if z.down then return "down" end
+    if z.otherTarget and not z.targetsMe then return "elsewhere" end
+    if z.lunging or z.biting then return "attack" end
+    if z.targetsMe then return (z.sees or z.knows or z.pathToMe) and "chase" or "search" end
+    if z.pathToMe then return "chase" end
+    if z.hears then return "noise" end
+    if z.soundElsewhere then return "elsewhere" end
+    -- (Simulated by another client its target may not be replicated: coming at the survivor by its replicated places,
+    -- its course through its reach, or closing in from near enough to matter, it is taken to be after it. A pursuer
+    -- missed is a bite; one wrongly counted, only a plan too careful. Until a lab with two clients shows what the server
+    -- replicates, the old reading stands.)
+    if z.remote and not z.soundElsewhere and z.sameFloor ~= false
+        and (z.onCourse or (z.approach or 0) > 0.35 and (z.dist or math.huge) < 25) then
+        return "closing"
+    end
+    return "idle"
+end
+
+-- Is z coming at the survivor now (not merely remembered as after it)?
+function Threat.coming(z)
     if z.down then return false end
-    if z.targetsMe or z.sees then return true end
-    if z.otherTarget then return false end
-    if z.pathToMe then return true end
+    local a = z.activity or "chase"
+    if a == "noise" then return z.approach == nil or z.approach > 0 end
+    return a == "attack" or a == "chase" or a == "closing" or (a == "search" and z.moving ~= false)
+end
+
+-- Could z, not after the survivor, see it where it is: on its floor and within sight (`radius`, Rules.visionRadius as
+-- Sense reads it: the light, the weather, the sandbox)? (Whether its line is clear is the caller's to ask the world.)
+function Threat.mightSee(z, me, radius)
+    return not z.down and radius ~= nil and (z.z == nil or z.z == me.z) and (z.dist or math.huge) <= radius
+end
+
+-- Is z after the survivor now? Coming at it, or on its way to where it was or to a noise it made; one that has lost it
+-- and stands where it did is not coming (it is remembered for as long as the engine remembers: Threat.assess), nor one
+-- that merely wanders the survivor's way (in multiplayer a remote zombie's target may not be replicated: only a measured
+-- course through its reach counts there).
+local function engagedEvidence(z, me)
+    local a = z.activity or Threat.activity(z)
+    if a == "attack" or a == "chase" or a == "closing" then return true end
+    if a == "search" then return z.moving ~= false end
     -- (On its way to a noise a player made, which in multiplayer may be another's: coming, unless it is going away.)
-    if z.hears and (z.approach == nil or z.approach > 0) then return true end
-    return (z.z == nil or z.z == me.z) and not z.soundElsewhere and z.remote and (z.onCourse or z.approach ~= nil and z.approach > 0.35 and z.dist < 25) or false
+    if a == "noise" then return z.approach == nil or z.approach > 0 end
+    return false
 end
 
 local function angleOf(dx, dy)
@@ -172,7 +219,9 @@ function Threat.assess(snap, model, memory)
         local track = z.track or z.id
         if engagedEvidence(z, me) then
             memory.engagedUntil[track] = now + span
-        elseif z.otherTarget then
+        elseif z.otherTarget or (not z.remote and z.activity and not z.targetsMe and not z.pathToMe and not z.hears) then
+            -- (One this client runs reports its target as it is: once it has none of the survivor, it has forgotten it,
+            -- and so does ZedWatch, rather than going on after it for the rest of the memory span.)
             memory.engagedUntil[track] = nil
         end
         z.hunting = (memory.engagedUntil[track] or -1) > now

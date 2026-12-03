@@ -43,9 +43,13 @@ T.case("targeting zombie is engaged and timed", function()
 end)
 
 T.case("approaching remote zombie counts as a pursuer", function()
+    -- (Its target may not be replicated: closing in from near enough, or on a course through the survivor's reach, it is
+    -- taken to be after it until a lab with two clients shows what the server replicates.)
     local s = assess({ T.zed(1, 10, 0, Model.SHAMBLER, { approach = 0.5, remote = true }) })
     T.eq(#s.engaged, 1, "engaged")
     T.eq(s.level, Threat.THREAT, "level")
+    s = assess({ T.zed(1, 40, 0, Model.SHAMBLER, { approach = 0.5, remote = true, onCourse = true }) })
+    T.eq(#s.engaged, 1, "far, but on course")
 end)
 
 T.case("a locally simulated zombie wandering closer is not a pursuer", function()
@@ -202,4 +206,60 @@ T.case("in a car none is at hand before its seat gives, and at once when it is o
     local s2 = Threat.assess({ t = 0, me = { x = 0, y = 0, z = 0, vehicle = open }, zeds = { T.zed(1, 1.2, 0, Model.FAST, { targetsMe = true }) } },
         Model.new(), Threat.newMemory())
     T.eq(s2.adjacent, 1, "through an open door it is at hand")
+end)
+
+T.case("what a zombie is doing about the survivor, as the engine has it", function()
+    -- IsoZombie: a target it sees or whose place it knows (isTargetLocationKnown) it walks at; a target it has lost it
+    -- goes to where it last was; a path to the survivor, or to a noise the survivor made, is coming; another target, or a
+    -- sound nobody made, is elsewhere; nothing of these, it has not noticed the survivor.
+    T.eq(Threat.activity({ down = true, targetsMe = true }), "down")
+    T.eq(Threat.activity({ lunging = true }), "attack")
+    T.eq(Threat.activity({ targetsMe = true, knows = true }), "chase")
+    T.eq(Threat.activity({ targetsMe = true, sees = true }), "chase")
+    T.eq(Threat.activity({ targetsMe = true }), "search")
+    T.eq(Threat.activity({ pathToMe = true }), "chase")
+    T.eq(Threat.activity({ hears = true }), "noise")
+    T.eq(Threat.activity({ otherTarget = true }), "elsewhere")
+    T.eq(Threat.activity({ soundElsewhere = true }), "elsewhere")
+    T.eq(Threat.activity({ remote = true, onCourse = true }), "closing")
+    T.eq(Threat.activity({ remote = true, approach = 1.0, dist = 10 }), "closing", "a remote one closing in from near enough")
+    T.eq(Threat.activity({ remote = true, approach = 1.0, dist = 40 }), "idle", "a remote one walking this way from afar")
+    T.eq(Threat.activity({ otherTarget = true, lunging = true }), "elsewhere", "lunging at someone else")
+    T.eq(Threat.activity({}), "idle")
+end)
+
+T.case("one that has lost the survivor and stands is no pursuer; one that wanders this way is none either", function()
+    local function engaged(z)
+        z.id, z.x, z.y, z.z, z.dist, z.class = z.id or 1, 8, 0, 0, 8, Model.SHAMBLER
+        local s = assess({ z })
+        return #s.engaged
+    end
+    T.eq(engaged({ targetsMe = true, knows = true, moving = true }), 1, "chasing")
+    T.eq(engaged({ targetsMe = true, moving = true }), 1, "going to where it lost it")
+    T.eq(engaged({ targetsMe = true, moving = false }), 0, "standing where it lost it")
+    T.eq(engaged({ targetsMe = false, moving = true }), 0, "one that wanders this way, no target")
+end)
+
+T.case("a pursuer that has paused with its path to the survivor still live is still after it", function()
+    -- (isMoving and isTargetLocationKnown both false while its path to the survivor stands: it is still coming.)
+    T.eq(Threat.activity({ targetsMe = true, pathToMe = true, moving = false }), "chase")
+    local s = assess({ T.zed(1, 8, 0, Model.SHAMBLER, { targetsMe = true, pathToMe = true, moving = false }) })
+    T.eq(#s.engaged, 1, "engaged")
+end)
+
+T.case("one this client runs that no longer has the survivor for its target is forgotten at once", function()
+    local memory = Threat.newMemory()
+    local s = assess({ T.zed(1, 8, 0, Model.SHAMBLER, { targetsMe = true, knows = true, activity = "chase" }) }, memory, 0)
+    T.eq(#s.engaged, 1, "chasing")
+    s = assess({ T.zed(1, 8, 0, Model.SHAMBLER, { activity = "idle" }) }, memory, 1)
+    T.eq(#s.engaged, 0, "forgotten the moment the engine has")
+    -- (A remote one's target may not be replicated: it is remembered as before.)
+    memory = Threat.newMemory()
+    assess({ T.zed(2, 8, 0, Model.SHAMBLER, { remote = true, onCourse = true, activity = "closing" }) }, memory, 0)
+    s = assess({ T.zed(2, 8, 0, Model.SHAMBLER, { remote = true, activity = "idle" }) }, memory, 1)
+    T.eq(#s.engaged, 1, "a remote one is remembered")
+end)
+
+T.case("a remote zombie walking this way on another floor is not closing in", function()
+    T.eq(Threat.activity({ remote = true, approach = 1.0, dist = 3, sameFloor = false }), "idle")
 end)
