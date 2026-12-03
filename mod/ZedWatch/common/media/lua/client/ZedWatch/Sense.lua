@@ -632,6 +632,7 @@ end
 
 -- The endurance a blow with `item` costs this survivor (Rules.swingEndurance), read live.
 function Sense.swingEndurance(player, item, wrongHands)
+    if not item:isUseEndurance() then return 0 end
     return Rules.swingEndurance({
         weight = answer("weight", 1, function() return item:getWeight() end),
         fatigue = answer("fatigueMod", 1, function() return item:getFatigueMod(player) * player:getFatigueMod() end),
@@ -772,12 +773,20 @@ function Sense.walkInjury(player)
     return ok and injury or 0, okS and speed or nil
 end
 
--- The engine's wear (InventoryItem.damageCheck, from CombatManager.processMaintenanceCheck on each hit): a hit takes a
--- point of condition one time in the weapon's ConditionLowerChance and half the survivor's maintenance modifier
--- together, so it has that many hits for each point it has left, as a rule.
+-- InventoryItem.damageCheck rolls ConditionLowerChance plus the item's maintenance
+-- modifier on each melee contact. A separate head roll can also break the weapon
+-- (setHeadCondition at zero). Use the prospective wielder for items in loot or a bag.
 function Sense.hitsLeft(player, item)
-    local per = (item:getConditionLowerChance() or 0) + math.floor((player:getMaintenanceMod() or 0) / 2)
-    return math.max(0, item:getCondition() or 0) * math.max(1, per)
+    local maintenance = item:getMaintenanceMod(false, player)
+    local body, per = item:getCondition(), math.max(1, item:getConditionLowerChance() + maintenance)
+    local budget = body * per
+    local wear = { { points = body, chance = 1 / per } }
+    if item:hasHeadCondition() then
+        local head, headPer = item:getHeadCondition(), math.max(1, item:getHeadConditionLowerChance() + maintenance)
+        wear[2] = { points = head, chance = 1 / headPer }
+        budget = math.min(budget, head * headPer)
+    end
+    return budget, wear
 end
 
 -- In a car (nil outside one): its seat, whether the survivor drives it and it is moving or its engine running, and what

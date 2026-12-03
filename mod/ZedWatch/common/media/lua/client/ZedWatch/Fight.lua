@@ -833,63 +833,75 @@ function Fight.treat(ctl, player, s, t)
     return true
 end
 
--- With nothing after the survivor, a weapon is judged against as many zombies as the most this session has had after it at
--- once (ctl.mostEngaged, one at the least), of the sandbox's own kind (Sense.lore: a random lore's as Sense.zombieClass
--- takes an unknown one, fast), coming from one side a tile apart from the edge of close combat (Brain.CLOSE) on. Against
--- one, bare hands do about as well as most weapons; what a weapon is worth shows against several.
-function Fight.reference(ctl, snap, t)
-    local me, lore = snap.me, Sense.lore()
-    local class = (lore.speed and lore.speed >= Model.SPRINTER and lore.speed <= Model.SHAMBLER) and lore.speed or Model.FAST
-    local memory, zeds = Threat.newMemory(), {}
-    for k = 1, math.max(1, ctl.mostEngaged or 1) do
-        local id, d = "reference" .. k, Brain.CLOSE + (k - 1)
-        memory.engagedUntil[id] = t + 60
-        zeds[k] = { id = id, x = me.x + d, y = me.y + ((k % 2 == 0) and 1 or -1) * math.floor(k / 2), z = me.z, dist = d,
-            class = class, down = false, targetsMe = true, seen = 1 }
-    end
-    return Threat.assess({ t = t, me = me, zeds = zeds }, ctl.model, memory)
+-- When nobody is pursuing, forecast the zombies the client actually knows on this floor
+-- as possible arrivals. Keep their positions, kinds, and barriers without marking them as pursuers.
+function Fight.reference(v)
+    return setmetatable({ weaponReference = true }, { __index = v })
 end
 
--- Equip the weapon the survivor fares best with (Planner.betterWeapon over Planner.weaponPlay: the fight played out with
--- each, from wherever it is, Sense.weaponSources), when getting it into the hands, the game's own way (Motor.fetchSeconds),
--- is done before anything could reach the survivor. Bare hands are the one to beat when the hands are empty, the weapon
--- held otherwise; only a better one is taken. With nothing after the survivor (zombies about that have not noticed it
--- would only stand in the play), it is judged against what may come (Fight.reference), and getting it is done before
--- any of that arrives. Returns true when an equip was queued.
+local function armOutcome(c)
+    if not c.play then return "cannot draw before contact" end
+    local p = c.play
+    return string.format("safe=%s depleted=%s kills=%d/%d (doom/normal) damage=%.2f clear=%.2fs endurance=%.3f " ..
+        "hits=%d wear budget=%g ready after two fights=%.2f%% kill rate=%.3f", tostring(p.safe), tostring(p.breaks),
+        p.doomKills, p.kills, p.dealt, p.cleared, p.spent, p.contacts, p.hitsLeft, 100 * p.reserve, p.rate)
+end
+
+-- Draw only if the forecast is better than continuing with the item already in hand.
 function Fight.arm(ctl, player, snap, s, t)
     if not ctl.opts.swapWeapons or t < (ctl.fight.armRetryT or 0) then return false end
     ctl.fight.armRetryT = t + Fight.ARM_INTERVAL
-    local v = Fight.view(ctl, player, snap, s, t)
-    local quiet = #(s.engaged or {}) == 0
-    if quiet then v = setmetatable({ summary = Fight.reference(ctl, snap, t) }, { __index = v }) end
     local held = player:getPrimaryHandItem()
-    local hands = { prof = Sense.unarmed(player), source = 0, seconds = 0 }
-    hands.play = Planner.weaponPlay(v, hands.prof)
-    local incumbent, best = hands, hands
-    local time = (s.minTtc or math.huge) - Rules.engine.think
     local judged = Sense.weaponSources(player)
+    if not (ctl.opts.debug or ctl.opts.decisionLog) and (#judged == 0 or (#judged == 1 and judged[1].item == held)) then return false end
+    local v = Fight.view(ctl, player, snap, s, t)
+    if #s.engaged == 0 then v = Fight.reference(v) end
+    local time = (s.minTtc or math.huge) - Rules.engine.think
+    local incumbent
     for _, c in ipairs(judged) do
         local both
         if c.item == held then c.seconds = 0 else c.seconds, both = Motor.fetchSeconds(player, c.item) end
-        if c.seconds < time then
-            -- (One not in the hands is judged as it would be held: both hands for a two-hander.)
+        if c.seconds < time or c.item == held then
             c.prof = Sense.weaponProfile(player, c.item, both)
-            c.play = Planner.weaponPlay(v, c.prof, Sense.hitsLeft(player, c.item), (not quiet) and c.seconds or 0)
+            local character = c.prof.character
+            if c.item == held and character and character.engineSpeed then
+                -- Carry the measured share into the formula when the forecast changes moodle.
+                character.privateShare = Sense.privateShare(player)
+            end
+            local hits, wear = Sense.hitsLeft(player, c.item)
+            c.prof.wear = wear
+            local learned = Combat.learned(ctl.fight.stats[c.prof.name]) or 1
+            local candidate = setmetatable({ learned = learned }, { __index = v })
+            c.play = Planner.weaponPlay(candidate, c.prof, hits, c.seconds)
             if c.item == held then incumbent = c end
-            if Planner.betterWeapon(c, best) then best = c end
         end
     end
+    if not incumbent then
+        local hands = { prof = Sense.unarmed(player), source = 0, seconds = 0 }
+        hands.play = Planner.weaponPlay(setmetatable({ learned = 1 }, { __index = v }), hands.prof)
+        judged[#judged + 1], incumbent = hands, hands
+    end
+    local alternative
+    for _, c in ipairs(judged) do
+        if c.play and c ~= incumbent and (not alternative or Planner.betterWeapon(c, alternative)) then alternative = c end
+    end
+    local best, compared = incumbent, alternative
+    if alternative and Planner.betterWeapon(alternative, incumbent) then best, compared = alternative, incumbent end
     if ctl.opts.debug or ctl.opts.decisionLog then
         local parts = {}
         for _, c in ipairs(judged) do
-            parts[#parts + 1] = string.format("%s@%d %.1fs%s", tostring(c.item:getType()), c.source, c.seconds or -1,
-                c.play and string.format(" %s/%d/%.2f/%.1f", tostring(c.play.safe), c.play.kills, c.play.dealt, c.play.cleared) or " (no time)")
+            parts[#parts + 1] = string.format("%s@%d draw=%.2fs %s", c.prof and c.prof.name or c.item:getType(), c.source,
+                c.seconds, armOutcome(c))
         end
-        log(string.format("arm: hands %s/%d/%.1f, best %s (%s, %.1fs: %s/%d/%.1f), to contact %.1fs, %s", tostring(hands.play.safe),
-            hands.play.kills, hands.play.cleared, best.prof.name or "hands", tostring(best.source), best.seconds or 0,
-            tostring(best.play.safe), best.play.kills, best.play.cleared, time, table.concat(parts, " ")))
+        local better, reason
+        if compared then better, reason = Planner.betterWeapon(best, compared) end
+        if not compared then reason = "only available choice"
+        elseif not better then reason = "equal forecast, keeps current choice" end
+        log(string.format("arm: %s %s, %d known on this floor, %d played, %s%s | %s", best == incumbent and "keep" or "draw",
+            best.prof.name, #(s.population or s.all), best.play.known, reason,
+            compared and (" over " .. compared.prof.name) or "", table.concat(parts, " | ")))
     end
-    if best == incumbent or not best.item or not Planner.betterWeapon(best, incumbent) then return false end
+    if best == incumbent then return false end
     Motor.stop(ctl.motor, player)
     ctl.moving = false
     if not Motor.equip(ctl.motor, player, best.item, best.source == Sense.SOURCES.attached) then return false end

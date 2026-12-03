@@ -275,17 +275,16 @@ T.case("against several an axe beats bare hands, and a fetch with one at hand is
     T.truthy(Planner.weaponPlay(near, axe, 100, 0).safe, "in the hands already, it is met")
 end)
 
-T.case("with nothing after the survivor, a weapon got now beats bare hands against what may come", function()
-    -- Fight.arm with nobody pursuing: one fast shambler of the reference kind at the edge of close combat, the weapon in
-    -- the hands before it comes (no fetch played). An axe kills it sooner than fists and feet (the game's run p34: 12.2 s
-    -- against 13.1 s with a second's fetch counted), however long getting it takes.
-    local Brain = require "ZedWatch/Brain"
-    local ref = { me = me, summary = summaryFor({ pursuer("reference1", me.x + Brain.CLOSE, me.y, Model.FAST) }), prof = axe,
-        level = Combat.WINNABLE, walk = 1.9, run = 3.7, sprint = 4.6 }
+T.case("with no known zombies an available axe beats bare hands without forecasting a fight", function()
+    -- No target can be killed here. At equal safety, the axe can turn a standing target's
+    -- health into damage with each swing. Bare hands rely on knocking it down first.
+    local empty = { me = me, summary = summaryFor({}), prof = axe, level = Combat.WINNABLE }
     local hands = { unarmed = true, range = 1.1, maxRange = 1.1, minRange = 0, swing = 0.86, damage = 0, hits = 1, angle = 0.5, endurance = 0.006 }
-    local bare = { play = Planner.weaponPlay(ref, hands), seconds = 0, source = 0 }
-    local slow = { play = Planner.weaponPlay(ref, axe, 100, 0), seconds = 4, source = 5 }
-    T.truthy(slow.play.safe and slow.play.kills == 1, "the axe kills it unbitten")
+    local bare = { play = Planner.weaponPlay(empty, hands), seconds = 0, source = 0 }
+    local slow = { play = Planner.weaponPlay(empty, axe, 100, 4), seconds = 4, source = 5 }
+    T.truthy(slow.play.safe, "nothing can bite")
+    T.eq(slow.play.known, 0, "no targets are fabricated")
+    T.eq(slow.play.kills, 0)
     T.truthy(Planner.betterWeapon(slow, bare), "the axe, four seconds away in a bag in a bag")
 end)
 
