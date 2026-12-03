@@ -47,6 +47,7 @@ local function clearTransient(ctl)
     ctl.hideFailed = nil
     ctl.lastPlanT = -1e9
     ctl.fight.waitFor, ctl.plan, ctl.planning = nil, nil, nil
+    ctl.fight.arming, ctl.fight.armUntil = nil, nil
     ctl.watch, ctl.blockedT, ctl.motor.noSteerUntil = nil, nil, nil
     ctl.fight.struck, ctl.fight.struckT, ctl.fight.step = {}, {}, nil
     ctl.fight.approach, ctl.fight.unreachable = nil, {}
@@ -229,7 +230,9 @@ local function think(ctl, player, t)
         end
         snap.zeds = kept
     end
-    local s = Threat.assess(snap, ctl.model, ctl.memory)
+    local proof = ctl.fight.arming and ctl.fight.arming.proof
+    local arming = ctl.mode == "engaged" and (ctl.opts.swapWeapons or ctl.fight.armUntil)
+    local s = Threat.assess(snap, ctl.model, ctl.memory, proof and proof.done and proof or nil, arming)
     ctl.snap, ctl.summary = snap, s
     if ctl.opts.decisionLog then logActivity(ctl, snap) end
     -- The tally of this session's encounters, the player's own and ZedWatch's (Score.lua): one line as each ends.
@@ -239,8 +242,6 @@ local function think(ctl, player, t)
     end
     local health, wounds = Sense.body(player)
     ctl.score = ctl.score or Score.new()
-    -- (The most zombies after the survivor at once this session: what a weapon is judged against when none are about.)
-    ctl.mostEngaged = math.max(ctl.mostEngaged or 0, #s.engaged)
     if Score.note(ctl.score, t, { engaged = #s.engaged, auto = ctl.mode == "engaged", health = health, wounds = wounds, biting = biting,
         kills = ctl.fight.kills or 0 }) then
         log(ctl, "score", Score.line(ctl.score))
@@ -350,9 +351,11 @@ function Controller.update(ctl, player)
             if choice then ctl.plan = choice end
         end
     elseif ctl.mode == "engaged" then
+        local share = Tactics.SLICE_SHARE / (ctl.planning and ctl.fight.arming and 2 or 1)
+        Fight.armStep(ctl, t, math.max(2, (ctl.frameMs or 16) * share))
         -- A plan being made goes on a slice a frame, and takes over when it is done.
         if ctl.planning then
-            local choice = Tactics.planStep(ctl)
+            local choice = Tactics.planStep(ctl, share)
             if choice then
                 ctl.plan = choice
                 if ctl.opts.debug or ctl.opts.decisionLog then log(ctl, "plan: " .. choice.kind .. " " .. choice.why) end

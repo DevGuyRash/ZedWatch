@@ -22,11 +22,9 @@ local Model = require "ZedWatch/Model"
 local Rules = require "ZedWatch/Rules"
 local Route = require "ZedWatch/Route"
 local Combat = require "ZedWatch/Combat"
+local Threat = require "ZedWatch/Threat"
 local Rollout = require "ZedWatch/Rollout"
 local Order = require "ZedWatch/Order"
-local Brain = require "ZedWatch/Brain"
-local Sim = require "ZedWatch/Sim"
-local Threat = require "ZedWatch/Threat"
 
 local Planner = {}
 
@@ -528,6 +526,12 @@ local function hide(ctx)
     return best
 end
 
+local function leavesSafe(out, onward, interval)
+    if out.bites > 0 then return false end
+    if onward == false then return out.time + out.slack >= Rollout.HORIZON end
+    return out.slack >= interval and out.caught > Rollout.HORIZON
+end
+
 -- Decide. ctx: { view (Brain's view of the moment), world, pois, current (the choice under way), avoid (goals the path
 --   finder failed on: { x, y }), extras (what the game offers here, as options: { name, x, y, z, way, act = { seconds, away,
 --   landing }, fall (its chance to end in one), ... }), risks (what crossing fences may cost: Planner.path), interval (s
@@ -578,13 +582,10 @@ function Planner.decide(ctx)
             then_ = speeds[jog], sprintLeast = sprintLeast, act = extra }
         local out = Rollout.play(doom, play)
         breathe()
-        local safe, at = out.bites == 0, out.at
-        if safe and c.onward == false then
-            safe = out.time + out.slack >= Rollout.HORIZON
-            at = not safe and out.time + out.slack or nil
-        elseif safe then
-            safe = out.slack >= interval and out.caught > Rollout.HORIZON
-            at = out.caught <= Rollout.HORIZON and out.caught or nil
+        local safe, at = leavesSafe(out, c.onward, interval), out.at
+        if out.bites == 0 then
+            if c.onward == false then at = not safe and out.time + out.slack or nil
+            else at = out.caught <= Rollout.HORIZON and out.caught or nil end
         end
         return play, out, safe, at
     end
@@ -1087,175 +1088,497 @@ function Planner.throws(v, doom, normal, world, tw)
     return out
 end
 
--- A weapon uses the coarse forecast's arrivals and shelter, with Sim resolving the exchanges:
--- a swing takes only the bodies it can actually reach in its cone, up to its engine hit count.
-local function weaponFight(v, prof, R, hitsLeft, delay)
-    local busy = (v.busy or 0) + delay
-    local c = Rollout.cast(setmetatable({ prof = prof, character = prof.character or v.character }, { __index = v }), R)
-    local opts = { rules = R, character = prof.character or v.character, learned = v.learned, busy = busy, sight = v.sight,
-        strikeIn = math.max(busy, v.strikeIn or 0), shoveIn = math.max(busy, v.shoveIn or 0),
-        guard = delay == 0 and v.guard or 0, shoving = v.shoving, floor = v.floor, idleFor = v.idleFor, carry = v.carry,
-        walk = v.walk, run = v.run, sprint = v.sprint,
-        toughness = v.toughness, proneIgnore = v.me.proneIgnore,
-        horizon = Rollout.HORIZON + Rollout.APPROACH, near = huge }
-    local state = Brain.state(v.me, {}, prof, opts)
-    local arrivals, meet = {}, {}
-    for i = 1, c.n do
-        local entry = c.ref[i]
-        if c.zh[i] > 0 and c.zw[i] < huge and (not c.zs[i] or c.zm[i] or v.weaponReference) then
-            -- The fine forecast normally keeps just the nearest few. Convert each entry that
-            -- the coarse forecast kept, in the same arrival order, so later zombies still count.
-            local one = Brain.state(v.me, { entry }, prof, opts)
-            local z = one.zeds[1]
-            if z then
-                z.noticeIn = (entry.hunting or entry.engaged or entry.targetsMe) and 0 or Threat.NOTICE
-                if c.zd[i] then
-                    arrivals[#arrivals + 1] = { at = c.zw[i], x = c.zx[i], y = c.zy[i], zombie = z }
-                else
-                    state.zeds[#state.zeds + 1] = z
-                    meet[#state.zeds] = c.zm[i] and (not c.inside or c.inside(z.x, z.y))
-                end
-            end
+-- Resume the chosen route from its closest point on the current leg. Keep the
+-- remaining times and bars of the very route the planner proved.
+local function remainingPath(path, me, speed)
+    local x0, y0, t0 = path.x0 or me.x, path.y0 or me.y, 0
+    local at, best = 0, huge
+    for i = 1, path.n do
+        local dx, dy = path.x[i] - x0, path.y[i] - y0
+        local span = dx * dx + dy * dy
+        local part = span > 0 and math.max(0, math.min(1, ((me.x - x0) * dx + (me.y - y0) * dy) / span)) or 0
+        local off = dist(me.x, me.y, x0 + dx * part, y0 + dy * part)
+        if off < best then at, best = t0 + (path.t[i] - t0) * part, off end
+        x0, y0, t0 = path.x[i], path.y[i], path.t[i]
+    end
+    if best > Route.THERE then return nil end
+    local walk = best / (speed * Rules.facts.trees.run)
+    local out = { n = 0, x = {}, y = {}, t = {}, bars = {} }
+    for i = 1, path.n do
+        if path.t[i] > at then
+            local n = out.n + 1
+            out.n, out.x[n], out.y[n], out.t[n] = n, path.x[i], path.y[i], path.t[i] - at + walk
         end
     end
-    Order.sort(arrivals, function(a, b) return a.at < b.at end)
-    local horizon = Rollout.HORIZON
-    local w = Sim.world(state, R, { horizon = horizon, latency = (R.latency or 0) + (R.jitter or 0) })
-    local n = #w.zs + #arrivals
-    local nextArrival, contacts, dealt, effort, firstHit, remaining = 1, 0, 0, 0, nil, n
-    local health, hits = {}, {}
-    for i, z in ipairs(w.zs) do health[i], hits[i] = z.health, z.hits end
-    local baseDamage, baseStomp = state.prof.damage, state.prof.stomp
-    local endurance = v.me.endurance or 1
-    local level, initialCut = Rules.enduranceLevel(endurance), Rules.enduranceDamage(endurance)
-    local breaks = false
-    while w.t < horizon and remaining > 0 and w.out.bites == 0 do
-        while arrivals[nextArrival] and arrivals[nextArrival].at <= w.t do
-            local a = arrivals[nextArrival]
-            local z = a.zombie
-            z.x, z.y, z.noticeIn, z.biteAt, z.outcome = a.x, a.y, 0, nil, nil
-            local i = #w.zs + 1
-            Sim.add(w, z, i)
-            health[i], hits[i] = z.health, z.hits
-            nextArrival = nextArrival + 1
-        end
-        if Sim.isFree(w) then
-            if hitsLeft and contacts >= hitsLeft then breaks = true; break end
-            state.prof.minRange = Combat.minRange(prof, remaining) or 0
-            local target, eta
-            for _, z in ipairs(w.zs) do
-                if not z.dead and (c.canStomp or not Sim.prone(w, z)) then
-                    local at = Sim.eta(w, z, w.me.x, w.me.y)
-                    if not eta or at < eta then target, eta = z, at end
-                end
-            end
-            if target then
-                local m = w.me
-                local kind = prof.unarmed and "stomp" or "swing"
-                if Sim.prone(w, target) and Sim.canPress(w, kind) and Sim.strikeLands(w, target, kind, true) then
-                    Sim.act(w, { kind = kind, target = target.i })
-                elseif w.ambush ~= target or m.till <= w.t then
-                    local walk = meet[target.i] and Sim.sees(w, target)
-                        and (not v.canMove or v.canMove(m.x, m.y, target.x, target.y, m.walk))
-                    Sim.act(w, { kind = walk and "engage" or "ambush", target = target.i, dur = horizon - w.t })
-                end
-            elseif w.ambush then
-                -- The target went to the floor after the ambush was set. With automatic
-                -- floor attacks off, cancel it and wait for another opening.
-                Sim.act(w, { kind = "wait" })
-            end
-        end
-        Sim.step(w)
-        if w.out.effort ~= effort then
-            effort = w.out.effort
-            local left = math.max(0, endurance - effort)
-            local nextLevel = Rules.enduranceLevel(left)
-            if nextLevel ~= level then
-                level = nextLevel
-                local cut = Rules.enduranceDamage(left) / initialCut
-                state.prof.damage = baseDamage * cut
-                if baseStomp then state.prof.stomp = baseStomp * cut end
-                if opts.character then
-                    -- Rules.timed copies the character's own fields to time the new weapon.
-                    local changed = { endurance = level }
-                    for k, val in pairs(opts.character) do if changed[k] == nil then changed[k] = val end end
-                    changed.engineSpeed = nil
-                    for k, val in pairs(Rules.timed(prof, changed, R)) do state.prof[k] = val end
-                end
-            end
-        end
-        remaining, dealt = #arrivals - nextArrival + 1, 0
-        for i, z in ipairs(w.zs) do
-            if not z.dead then remaining = remaining + 1 end
-            dealt = dealt + (1 - math.max(0, z.health) / health[i])
-            contacts = contacts + z.hits - hits[i]
-            hits[i] = z.hits
-        end
-        if not firstHit then
-            if contacts > 0 or w.out.damage > 0 then firstHit = w.t end
-            horizon = math.min(w.t, Rollout.APPROACH) + Rollout.HORIZON
+    for _, bar in ipairs(path.bars or {}) do
+        if bar.t >= at then
+            local copy = {}
+            for key, value in pairs(bar) do copy[key] = value end
+            copy.t = bar.t - at + walk
+            out.bars[#out.bars + 1] = copy
         end
     end
-    return { safe = w.out.bites == 0 and not breaks, at = w.out.firstBite or huge, kills = w.out.kills,
-        breaks = breaks, dealt = dealt, contacts = contacts, spent = effort, known = n,
-        cleared = n > 0 and remaining == 0 and w.t or huge }
+    return out
 end
 
--- Each landed weapon hit rolls a point of wear independently. Keep the chance of still
--- having condition after this workload and another like it (binomial, fewer losses than points).
-local function conditionReserve(trials, condition, p)
-    if condition > trials then return 1 end
-    if condition <= 0 or p == 1 then return 0 end
-    local logHit, logMiss = math.log(p), math.log(1 - p)
-    local term = trials * logMiss
-    local ready = math.exp(term)
-    for k = 1, condition - 1 do
-        term = term + math.log((trials - k + 1) / k) + logHit - logMiss
-        ready = ready + math.exp(term)
+-- Arming interrupts the current decision. Check its continuation in Doom
+-- with no motion or blows until the draw finishes. Without a published
+-- continuation, only a hold through the next decision can be certified.
+function Planner.drawSafe(v, plan, seconds, pause, walking, reserve, lead)
+    local interval = Rules.engine.think
+    local delay = (v.busy or 0) + seconds
+    if plan and not plan.safe then return false end
+    if not plan or plan.kind == "hold" then
+        local required = delay + interval
+        local horizon = required + (reserve or 0)
+        local cast = Rollout.cast(v, Rules.doom, nil, pause, horizon)
+        local out = Rollout.hold(cast, horizon, pause)
+        if out.bites > 0 and (not reserve or not out.at or out.at <= required) then return false end
+        return true, nil, (out.at or horizon) - required
     end
-    return math.min(1, ready)
+    if not plan.option or not plan.option.play or plan.kind == "throw" then return false end
+    local cast = Rollout.cast(v, Rules.doom, nil, pause)
+    local option, play = plan.option, {}
+    for key, value in pairs(option.play) do play[key] = value end
+    if play.path then
+        play.path = remainingPath(play.path, v.me, play.speed or v.walk)
+        if not play.path then return false end
+    end
+    play.delay, play.hold, play.pause = delay, delay, pause
+    if walking and plan.kind == "go" then
+        play.delay, play.hold = 0, 0
+        play.drawStop = { after = lead or interval, seconds = delay }
+    end
+    if play.leave then play.leave = play.leave + delay end
+    local out = Rollout.play(cast, play)
+    if plan.kind == "go" then
+        local onward = option.c and option.c.onward
+        local safe = leavesSafe(out, onward, interval)
+        if safe and play.drawStop then
+            -- The survivor can coast as it comes to a stop. Play that path
+            -- and the one that stops immediately, as with the strike guard.
+            play.drawStop.after = (lead or interval) + Rules.doom.moveStop
+            safe = leavesSafe(Rollout.play(cast, play), onward, interval)
+        end
+        return safe, out.drawPosition
+    end
+    if plan.kind == "extra" then return out.bites == 0 and out.slack >= interval and not plan.extra.deadly end
+    if out.bites == 0 then return true end
+    -- A fight whose certificate includes a way out can use that same way after the draw.
+    local exit = option.exit
+    if not exit then return false end
+    local route = {}
+    for key, value in pairs(exit.play) do route[key] = value end
+    route.path = route.path and remainingPath(route.path, v.me, route.speed or v.walk)
+    if not route.path then return false end
+    route.delay, route.pause = delay, pause
+    return leavesSafe(Rollout.play(cast, route), exit.c and exit.c.onward, interval)
 end
 
-function Planner.weaponPlay(v, prof, hitsLeft, delay)
-    local doom = weaponFight(v, prof, Rules.doom, hitsLeft, delay or 0)
-    local normal = weaponFight(v, prof, Rules.normal, hitsLeft, delay or 0)
-    local contacts, seconds = normal.contacts, normal.cleared
-    if doom.known == 0 and normal.known == 0 and not prof.unarmed then
-        -- With no known threat, price a zombie's worth of health using the engine's normal
-        -- toughness. There is no invented opponent, arrival, layout or speed class.
-        local R = Rules.normal
-        local tm = Rules.timed(prof, prof.character or v.character, R)
-        local damage = (prof.damage or 0) * (v.learned or 1) * R.damage * Rules.enduranceDamage(v.me.endurance)
-        if damage > 0 then
-            contacts = Rules.blowsToKill(Rules.zombieHealth(R, v.toughness), damage, 0, R)
-            seconds = (delay or 0) + contacts * (tm.swing + tm.delay)
-            if hitsLeft and contacts > hitsLeft then normal.breaks = true end
+-- Arming uses the same bounded close set as the rest of the planner, ordered
+-- by the lunge-aware time to reach the survivor.
+function Planner.weaponContext(me, summary, sight, pause)
+    local ctx = { me = me, targets = {}, arrival = {}, time = huge, second = huge, chasing = 0 }
+    for _, z in ipairs(summary.all) do
+        pause()
+        if not z.dead and not z.otherFloor then
+            if z.targetsMe then ctx.chasing = ctx.chasing + 1 end
+            if not z.shutOut and not z.unreachable and not z.fence and not z.across
+                and (not sight or sight(me.x, me.y, z.x, z.y, z)) then
+                local at = z.armArrival or Threat.reachTime(me, z)
+                ctx.targets[#ctx.targets + 1], ctx.arrival[z] = z, at
+            end
         end
     end
-    local reserve = 1
-    for _, wear in ipairs(prof.wear or {}) do
-        reserve = reserve * conditionReserve(2 * contacts, wear.points, wear.chance)
+    Order.sort(ctx.targets, function(a, b) return ctx.arrival[a] < ctx.arrival[b] end)
+    ctx.nearest = ctx.targets[1]
+    ctx.time = ctx.nearest and ctx.arrival[ctx.nearest] or huge
+    ctx.second = ctx.targets[2] and ctx.arrival[ctx.targets[2]] or huge
+    -- Rollout extends a fight's horizon to its first opening, up to APPROACH.
+    -- Use that same window rather than treating the entire seen floor as work.
+    local last = Rollout.HORIZON + math.min(ctx.time, Rollout.APPROACH)
+    for i = #ctx.targets, 1, -1 do
+        if ctx.arrival[ctx.targets[i]] <= last then break end
+        ctx.targets[i] = nil
     end
-    return { safe = doom.safe, at = doom.at, doomKills = doom.kills, kills = normal.kills, dealt = normal.dealt,
-        breaks = normal.breaks or doom.breaks, cleared = normal.cleared, spent = normal.spent, known = math.max(doom.known, normal.known),
-        contacts = contacts, reserve = reserve, hitsLeft = hitsLeft or huge,
-        rate = seconds < huge and reserve * (normal.kills > 0 and normal.kills or 1) / seconds or 0 }
+    ctx.wearCache = {}
+    return ctx
 end
 
--- Return the deciding comparison as well, so the debug log follows the actual ranking.
+function Planner.weaponRear(ctx, prof)
+    local z = ctx.nearest
+    return z and ctx.rear and prof.rearKill and ctx.chasing <= 1 and z.dist < (prof.minRange or 0)
+end
+
+function Planner.weaponDeadline(ctx, prof, pursuit)
+    return math.min(pursuit or huge, Planner.weaponRear(ctx, prof) and ctx.second or ctx.time) - Rules.engine.think
+end
+
+-- Wear rolls with the same odds and contact count share their distribution,
+-- even when the handles or heads have different condition.
+local function wearRow(ctx, chance, n, upto, pause)
+    local byChance = ctx.wearRolls[chance]
+    if not byChance then byChance = {}; ctx.wearRolls[chance] = byChance end
+    local row = byChance[n]
+    if not row then
+        local first = (1 - chance) ^ n
+        row = { mass = {[0] = first}, cdf = {[0] = first}, last = 0 }
+        byChance[n] = row
+    end
+    local ratio = chance / (1 - chance)
+    for k = row.last + 1, upto do
+        pause()
+        local q = row.mass[k - 1] * (n - k + 1) / k * ratio
+        row.mass[k], row.cdf[k] = q, math.min(1, row.cdf[k - 1] + q)
+    end
+    row.last = math.max(row.last, upto)
+    return row
+end
+
+local function binomial(ctx, n, points, chance, pause)
+    if points <= 0 then return 0 end
+    if points > n then return 1 end
+    if chance == 1 then return 0 end
+    return wearRow(ctx, chance, n, points - 1, pause).cdf[points - 1]
+end
+
+-- The sharpness roll spends the remaining edge first, then takes points from the same
+-- part as the ordinary wear roll. Condition on the ordinary losses for that part.
+local function partReady(ctx, wear, n, pause)
+    if not wear.edge or n <= wear.edge then return binomial(ctx, n, wear.points, wear.chance, pause) end
+    if wear.points > n + n - wear.edge then return 1 end
+    if wear.chance == 1 then return binomial(ctx, n, wear.points - n + wear.edge, wear.edgeChance, pause) end
+    local upto = math.min(n, wear.points - 1)
+    local row = wearRow(ctx, wear.chance, n, upto, pause)
+    local total = 0
+    for k = 0, upto do
+        pause()
+        total = total + row.mass[k] * binomial(ctx, n, wear.edge + wear.points - k, wear.edgeChance, pause)
+    end
+    return math.min(1, total)
+end
+
+local function weaponReady(ctx, wear, pause)
+    ctx.wearRolls = ctx.wearRolls or {}
+    local key = ""
+    for _, part in ipairs(wear) do
+        key = key .. string.format("|%.17g:%.17g:%.17g:%.17g", part.points, part.chance, part.edge or -1, part.edgeChance or 0)
+    end
+    ctx.wearCache = ctx.wearCache or {}
+    local cache = ctx.wearCache[key] or {}
+    ctx.wearCache[key] = cache
+    return function(n)
+        local ready = cache[n]
+        if ready ~= nil then return ready end
+        ready = 1
+        for _, part in ipairs(wear) do
+            pause()
+            ready = ready * partReady(ctx, part, n, pause)
+        end
+        cache[n] = ready
+        return ready
+    end
+end
+
+local function prone(z)
+    return z.down or z.crawling or z.prone
+end
+
+-- A sweep spends one swing on contacts that can share this opening. No
+-- subsequent swing gets credit for the first swing's neighbours.
+local function weaponSweep(ctx, target, reach, prof, tagged, hitAt, pause, first, optimistic)
+    local contacts = { { zombie = target } }
+    if (prof.hits or 1) <= 1 or prone(target) then return contacts end
+    local me = ctx.me
+    local d = dist(me.x, me.y, target.x, target.y)
+    if d == 0 then return contacts end
+    local dx, dy = (target.x - me.x) / d, (target.y - me.y) / d
+    local contact = math.max(prof.minRange or 0, reach - Rules.doom.hitPushMost)
+    local step = math.max(0, d - contact)
+    local x, y = me.x + dx * step, me.y + dy * step
+    contacts[1].distance = dist(x, y, target.x, target.y)
+    local uncertain = false
+    local untilT = ctx.arrival[target] + hitAt
+    for j = first + 1, #ctx.targets do
+        local other = ctx.targets[j]
+        pause()
+        if ctx.arrival[other] > untilT then break end
+        if other ~= target and not tagged[other] and not prone(other) then
+            local ox, oy = other.x - x, other.y - y
+            local off = sqrt(ox * ox + oy * oy)
+            local dot = off > 0 and (ox * dx + oy * dy) / off or 1
+            local margin = Rules.doom.rangeMargin
+            local angle = prof.angle or Rules.doom.shoveCone
+            local along = ox * dx + oy * dy
+            local maxAngle = prof.maxAngle or 1
+            local sure = off + margin <= reach and along - margin >= angle * off and dot <= maxAngle
+            local possible = off - margin <= reach and along + margin >= angle * off and dot <= maxAngle
+            uncertain = uncertain or (possible and not sure)
+            if sure or (optimistic and possible) then contacts[#contacts + 1] = { zombie = other, distance = off } end
+        end
+    end
+    Order.sort(contacts, function(a, b) return a.distance < b.distance end)
+    for i = #contacts, prof.hits + 1, -1 do contacts[i] = nil end
+    return contacts, uncertain
+end
+
+-- Share Sim's mean weapon damage and hit weights. Use the earliest possible
+-- edge loss for damage (at most one increment per contact), and the actual
+-- independent wear rolls for break risk. No predicted position is advanced.
+local function armDamage(prof, R, contacts, endurance, floor, z, me, rank, distance)
+    local base = prof.damage
+    local edge = prof.edge
+    if edge and edge.sharpness > 0 and contacts > 0 then
+        local sharpness = math.max(0, edge.sharpness - contacts * edge.step)
+        local maximum = Rules.edgeDamage(edge.minimum, edge.maximum, edge.sharpness, sharpness)
+        base = Rules.damage(edge.minimum, maximum, prof.level, edge.rules, edge.mods)
+            * Rules.rangeDel(prof.damageAt, prof.maxRange, edge.rules)
+    end
+    distance = distance or prof.damageAt or prof.range - Rules.doom.rangeMargin
+    if floor then
+        local reach = prof.unarmed and R.stompReach or Rules.floorReach(prof, R)
+        distance = math.min(reach, dist(me.x, me.y, z.x, z.y))
+        return Rules.floorBlow(prof, z, me, distance, rank, R, base) * Rules.enduranceDamage(endurance)
+    end
+    return Rules.weaponBlow(prof, distance, rank, R, base) * (z.takes or 1) * Rules.enduranceDamage(endurance)
+end
+
+local function armTiming(prof, character, floor, R)
+    local t = Rules.timed(prof, character, R)
+    if prof.unarmed then return R.stompTime + R.stompDelay / R.delayRate, t end
+    if floor then return t.floorSwing + t.floorDelay, t end
+    return t.swing + t.delay, t
+end
+
+-- Ordering only: an opening can clear at most the hit count, and no
+-- foreknown target clears before its arrival. Partial scores give the
+-- tighter bound used to discard work.
+function Planner.weaponPriority(ctx, prof)
+    local R = Rules.normal
+    local tm = Rules.timed(prof, prof.character, R)
+    return (prof.hits or 1) * (prof.damage or 0) / (tm.swing + tm.delay)
+end
+
+-- Evaluate each reachable target by its own health, posture and clothes. Work
+-- is a sum of runs of identical contacts, split only where condition or the
+-- endurance moodle changes the next contact. It is not a fight simulation.
+function Planner.weaponValue(ctx, prof, seconds, pause, incumbent, optimistic)
+    local R, D, me = Rules.normal, Rules.doom, ctx.me
+    local result = { score = 0, ready = 0, contacts = 0, expected = 0, work = huge, spent = 0 }
+    local reach = prof.range - D.rangeMargin
+    if reach <= 0 then return result end
+    local character = {}
+    for key, value in pairs(prof.character or {}) do character[key] = value end
+    character.weaponLevel = prof.level or character.weaponLevel
+    local n = #ctx.targets
+    if n == 0 then return result end
+    local typical = Rules.zombieHealth(R, Combat.toughness)
+    local rear = Planner.weaponRear(ctx, prof)
+    local minRange = Combat.minRange(prof, ctx.chasing) or 0
+    local pace = ctx.walk or Model.playerPrior.walk
+    local fatigue = prof.endurance or 0
+    local contacts, work, expected, endurance = 0, 0, 0, me.endurance or 1
+    local odds = { [0] = 1 }
+    local mostSaved = 0
+    local counted = 0
+    local attackTime, tagged = 0, {}
+    local ready = weaponReady(ctx, prof.wear or {}, pause)
+    local function available(rolls, distribution, last)
+        if ready(rolls) == 1 then return 1 end
+        local sum = 0
+        for saved = 0, last do
+            if distribution[saved] then
+                pause()
+                sum = sum + distribution[saved] * ready(math.max(0, rolls - saved))
+            end
+        end
+        return sum
+    end
+    -- Every new draw takes the decision out of the controller's hands until it
+    -- can take up the plan. Moving also loses the stop and start of the gait.
+    local transition = seconds > 0 and (Rules.engine.think + (ctx.moving and (D.moveStop + D.moveStart) or 0)) or 0
+    local draw = math.max(0, seconds - ctx.time) + transition
+    result.draw, result.rear = draw, rear
+    local horizon, fightingWork = Rollout.HORIZON, 0
+    local timings = {}
+    local function timing(floor)
+        character.endurance = Rules.enduranceLevel(endurance)
+        local key = 2 * character.endurance + (floor and 1 or 0)
+        local t = timings[key]
+        if not t then
+            local cycle, tm = armTiming(prof, character, floor, R)
+            local late = Rules.timed(prof, character, D)
+            t = { cycle, tm, late.hitAt }
+            timings[key] = t
+        end
+        return t
+    end
+    for i, z in ipairs(ctx.targets) do
+        pause()
+        local floor = prone(z) or prof.unarmed
+        local at = ctx.arrival[z] - ctx.time
+        local idle = math.max(0, at - work)
+        if idle > 0 then
+            -- Recovery belongs to Rules; wire the game's recovery into this
+            -- interval when the endurance model joins the encounter model.
+            if ctx.recoverEndurance then endurance = ctx.recoverEndurance(endurance, idle) end
+            work = at
+        end
+        if fightingWork + draw >= horizon then break end
+        local start = work
+        local e = Rules.enduranceLevel(endurance)
+        if prof.exhausted and e == Rules.enduranceLevel(0) then
+            result.reason = "engine forbids a swing at this exhaustion"
+            break
+        end
+        if floor and me.canStomp == false then
+            result.reason = "automatic floor attacks disabled"
+        else
+            local closeKill = i == 1 and rear
+            local go, opening = true, 0
+            local cycle, tm, lateAt = unpack(timing(floor))
+            if not floor and z.dist < minRange then
+                local step = minRange - z.dist + D.rangeMargin
+                local dx, dy = (me.x - z.x) / math.max(z.dist, 1e-6), (me.y - z.y) / math.max(z.dist, 1e-6)
+                go = not ctx.canMove or ctx.canMove(me.x, me.y, me.x + dx * step, me.y + dy * step, pace)
+                if go then opening = R.moveTurn + step / pace
+                else result.reason = "no room to get outside its minimum reach" end
+            end
+            if go then
+                if not floor and not closeKill then
+                    local speed = math.max(z.lunge or 0, z.speed or 0, D.lungeSpeed)
+                    local ahead = (reach - D.biteReach) / speed + D.biteDecide - D.timing - lateAt - D.latency
+                    if ahead < 0 then opening = opening + tm.shove + tm.shoveDelay - ahead * speed / pace end
+                elseif prof.unarmed and not prone(z) then
+                    local knock = Rules.shoveKnock(character) * R.knockdown
+                    if knock <= 0 then return result end
+                    opening = opening + (tm.shove + tm.shoveDelay) / knock
+                end
+                local initial = tagged[z]
+                local health, taken = z.health or typical, z.hits or 0
+                local lastContact
+                if initial then
+                    health, taken = health - initial.damage, taken + 1
+                    lastContact = initial.at
+                end
+                if not initial and not floor and not closeKill then
+                    local batch, uncertain = weaponSweep(ctx, z, reach, prof, tagged, tm.hitAt, pause, i, optimistic)
+                    result.uncertainSweep = result.uncertainSweep or uncertain
+                    if #batch > 1 then
+                        work, attackTime = work + opening, attackTime + opening + cycle
+                        for rank, contact in ipairs(batch) do
+                            local other = contact.zombie
+                            local damage = armDamage(prof, R, contacts, endurance, false, other, me, rank, contact.distance)
+                            contacts = contacts + 1
+                            tagged[other] = { damage = damage * Rules.hitWeight((other.hits or 0) + 1, R),
+                                at = contacts, odds = odds, saved = mostSaved }
+                        end
+                        endurance = math.max(0, endurance - fatigue - (#batch - 1) * (prof.hitEndurance or 0))
+                        work = work + cycle
+                        initial = tagged[z]
+                        opening = 0
+                        if initial then
+                            health, taken = health - initial.damage, taken + 1
+                            lastContact = initial.at
+                        end
+                    end
+                end
+                if health > 1e-9 then
+                    work, attackTime = work + opening, attackTime + opening
+                end
+                local startingHealth, startingHits, startingContact, startingEndurance = health, taken, contacts, endurance
+                local runs = prof.critical and not (floor or closeKill) and {} or nil
+                while health > 1e-9 do
+                    pause()
+                    local e = Rules.enduranceLevel(endurance)
+                    if prof.exhausted and e == Rules.enduranceLevel(0) then break end
+                    local t = timing(floor)
+                    cycle = t[1]
+                    local damage = armDamage(prof, R, contacts, endurance, floor, z, me, 1)
+                    if damage <= 0 then break end
+                    local more = closeKill and 1 or Rules.blowsToKill(health, damage, taken, R)
+                    local threshold = Rules.facts.moodles.ENDURANCE[e + 1]
+                    if fatigue > 0 and endurance > threshold then
+                        more = math.min(more, math.max(1, math.ceil((endurance - threshold) / fatigue)))
+                    end
+                    if prof.edge and prof.edge.step > 0 and contacts * prof.edge.step < prof.edge.sharpness then more = 1 end
+                    if runs then
+                        runs[#runs + 1] = { damage = damage, cycle = cycle, contacts = more,
+                            chance = prof.alwaysKnockdown and 1 or Rules.critChance(prof.critical, character, Combat.toughness) }
+                    end
+                    health = closeKill and 0 or health - damage * Rules.hitWeights(more, taken, R)
+                    taken, contacts = taken + more, contacts + more
+                    endurance = math.max(0, endurance - more * fatigue)
+                    work, attackTime = work + more * cycle, attackTime + more * cycle
+                    lastContact = contacts
+                end
+                if health <= 1e-9 and lastContact then
+                    local readiness
+                    if runs and contacts > startingContact then
+                        local saved, time, finishes = Rules.criticalSavings(startingHealth, startingHits, runs,
+                            Rules.weaponCriticalMultiplier(prof, R), Rollout.HORIZON, R, pause)
+                        local nextOdds, maxSaved = {}, 0
+                        readiness = 0
+                        for _, finish in ipairs(finishes) do
+                            local earlier = contacts - startingContact - finish.contacts
+                            local chance = finish.probability
+                            if chance > 0 then
+                                readiness = readiness + chance * available(startingContact + finish.contacts - 1, odds, mostSaved)
+                                for old = 0, mostSaved do
+                                    if odds[old] then
+                                        local k = old + earlier
+                                        nextOdds[k] = (nextOdds[k] or 0) + chance * odds[old]
+                                        maxSaved = math.max(maxSaved, k)
+                                    end
+                                end
+                            end
+                        end
+                        odds, mostSaved = nextOdds, maxSaved
+                        work = work - time
+                        endurance = math.max(0, startingEndurance - (contacts - startingContact - saved) * fatigue)
+                    elseif initial and lastContact == initial.at then
+                        readiness = available(lastContact - 1, initial.odds, initial.saved)
+                    else
+                        readiness = available(lastContact - 1, odds, mostSaved)
+                    end
+                    -- Only the part of this service inside the planner's encounter
+                    -- earns credit. A target at the boundary contributes smoothly.
+                    local service = work - start
+                    local fraction = service > 0 and math.max(0, math.min(1, (horizon - draw - fightingWork) / service)) or 1
+                    expected = expected + readiness * fraction
+                    work = start + service * fraction
+                    if counted == 0 then result.ready = readiness end
+                    counted = counted + 1
+                end
+            end
+        end
+        tagged[z] = tagged[z] or true
+        fightingWork = fightingWork + work - start
+        if fightingWork + draw >= horizon then break end
+        -- Future targets cannot improve the probability of still holding the
+        -- weapon, or reduce the time already committed to this encounter.
+        local upper = work > 0 and (expected + (n - i)) / (work + draw) or huge
+        if incumbent and upper < incumbent and i < n then
+            result.reason = "remaining targets cannot beat the leading weapon"
+            result.bounded = upper
+            break
+        end
+    end
+    result.contacts, result.work, result.expected = contacts, attackTime, expected
+    result.redraw = seconds > 0 and ctx.redraw and (1 - available(contacts, odds, mostSaved)) * ctx.redraw or 0
+    result.elapsed = work + draw + result.redraw
+    result.score = result.elapsed > 0 and expected / result.elapsed or 0
+    result.spent = (me.endurance or 1) - endurance
+    if rear then result.reason = "rear knife close kill" end
+    return result
+end
+
 function Planner.betterWeapon(a, b)
-    local pa, pb = a.play, b.play
-    if pa.safe ~= pb.safe then return pa.safe, "safe under doom" end
-    if pa.breaks ~= pb.breaks then return not pa.breaks, "lasts through the fight" end
-    if pa.doomKills ~= pb.doomKills then return pa.doomKills > pb.doomKills, "kills more under doom" end
-    if pa.kills ~= pb.kills then return pa.kills > pb.kills, "kills more under normal" end
-    if math.abs(pa.dealt - pb.dealt) > 1e-9 then return pa.dealt > pb.dealt, "deals more damage" end
-    if pa.at ~= pb.at then return pa.at > pb.at, "bitten later under doom" end
-    if pa.rate ~= pb.rate then return pa.rate > pb.rate, "higher kill rate after wear and draw time" end
-    if pa.kills > 0 and pa.spent ~= pb.spent then return pa.spent < pb.spent, "uses less endurance" end
+    if a.value.score ~= b.value.score then return a.value.score > b.value.score, "more expected clears per second including draw and wear" end
+    if a.current ~= b.current then return a.current == true, "equal clear rate; keep the held weapon" end
     if a.seconds ~= b.seconds then return a.seconds < b.seconds, "quicker draw" end
     if a.source ~= b.source then return a.source < b.source, "closer to hand" end
-    return false, "equal forecast"
+    return false, "equal value"
 end
 
 return Planner

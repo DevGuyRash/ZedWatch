@@ -256,16 +256,23 @@ function Brain.state(me, entries, prof, opts)
     end
     -- Damage a hit does: the weapon's, by what this session has seen of it and the endurance
     -- moodle.
-    local perHit = (prof.damage or 0) * (opts.learned or 1) * Rules.enduranceDamage(me.endurance)
+    -- Live weapon profiles carry their character. Advance their endurance
+    -- during the play. Recorded arena fixtures supply their authored scale.
+    local liveEndurance = prof.item and me.endurance or nil
+    local scale = liveEndurance ~= nil and 1 or Rules.enduranceDamage(me.endurance)
+    local perHit = (prof.damage or 0) * (opts.learned or 1) * scale
     local sp = {
         range = prof.range, minRange = prof.minRange or 0, damage = perHit, hits = prof.hits or 1, shoveHits = prof.shoveHits,
-        angle = prof.angle or 0.7, unarmed = prof.unarmed, endurance = prof.endurance, weaponType = cw.weaponType,
+        angle = prof.angle or 0.7, maxAngle = prof.maxAngle, unarmed = prof.unarmed, weaponType = cw.weaponType,
+        endurance = prof.endurance, hitEndurance = prof.hitEndurance,
         maxRange = prof.maxRange, damageAt = prof.damageAt, critMultiplier = prof.critMultiplier,
-        length = prof.length, stomp = prof.stomp and prof.stomp * Rules.enduranceDamage(me.endurance) or nil,
+        length = prof.length, stomp = prof.stomp and prof.stomp * scale or nil,
     }
     for key, v in pairs(timed) do sp[key] = v end
     local state = {
+        character = c,
         me = {
+            endurance = liveEndurance,
             x = me.x, y = me.y, fx = me.fx or 1, fy = me.fy or 0, lx = me.lx, ly = me.ly,
             busy = opts.busy or 0, strikeIn = opts.strikeIn, shoveIn = opts.shoveIn, guard = opts.guard or 0, shoving = opts.shoving or false, floorUntil = opts.floor or 0,
             idleFrom = opts.idleFor and -opts.idleFor or nil, carry = opts.carry,

@@ -30,6 +30,52 @@ Threat.SECTORS = 16            -- bearings the horde count is split into (matche
 -- may bite, is Rules').
 Threat.NOTICE = 1.2
 
+-- Time until zombie z could touch us. Zombies that have not noticed us need a moment first;
+-- downed ones need to stand up and climbing ones to be done with it.
+function Threat.reachTime(me, z)
+    local dx, dy = me.x - z.x, me.y - z.y
+    local d = math.max(0, math.sqrt(dx * dx + dy * dy) - Model.REACH)
+    local R = Rules.doom
+    local delay = not (z.engaged or z.hunting) and Threat.NOTICE or 0
+    if z.climbing then delay = delay + math.max(0, Rules.climbing(z.climb or { kind = "window" }, z.stateFor or 0, R).over)
+    elseif z.down or (z.state or ""):find("GetUp", 1, true) then delay = delay + Rules.downLeft(z.state, z.stateFor, R, z.lieLeft) end
+    if z.staggered then
+        local hit = z.state and z.state:find("HitReaction", 1, true)
+        local bumped = z.state and z.state:find("Bumped", 1, true)
+        delay = delay + (hit and R.hitReaction or bumped and R.bumpStagger or R.shoveStagger) - math.min(z.stateFor or 0, 0.5)
+    end
+    local pace = math.max(z.speed or Model.zombiePrior[Model.SHAMBLER], 0.05)
+    local lunge = not z.crawling and (z.lunging and d or math.min(d, math.max(0, R.lungeRange - Model.REACH))) or 0
+    return delay + (d - lunge) / pace + lunge / math.max(pace, z.lunge or R.lungeSpeed)
+end
+
+-- During the handoff Doom has already allowed an earlier, direct approach
+-- toward the standing survivor. Sideways movement changes the route that
+-- was proved. Keep the proof only within its own positional margin.
+function Threat.sameArmApproach(was, z, me, elapsed)
+    if z.z ~= was.z or z.state ~= was.state or z.outcome ~= was.outcome
+        or z.crawling ~= was.crawling or z.down ~= was.down or z.prone ~= was.prone
+        or z.health ~= was.health or z.hits ~= was.hits or z.takes ~= was.takes
+        or z.shutOut ~= was.shutOut or (z.speed or 0) > (was.speed or 0)
+        or (z.lunge or 0) > (was.lunge or 0) then return false end
+    if (z.hunting or z.engaged) and not (was.hunting or was.engaged) then return false end
+    local oldFence, fence = was.fence, z.fence
+    if (oldFence == nil) ~= (fence == nil)
+        or (fence and (fence.x ~= oldFence.x or fence.y ~= oldFence.y or fence.kind ~= oldFence.kind
+            or fence.nx ~= oldFence.nx or fence.ny ~= oldFence.ny or fence.lunges ~= oldFence.lunges)) then return false end
+    local margin = Rules.doom.rangeMargin
+    local dx, dy = z.x - was.x, z.y - was.y
+    if dx * dx + dy * dy <= margin * margin then return true end
+    if not (was.hunting or was.engaged) or was.biting or was.down or was.staggered or was.climbing then return false end
+    local x, y = me.x - was.x, me.y - was.y
+    local distance = math.sqrt(x * x + y * y)
+    if distance <= margin then return false end
+    local along = (dx * x + dy * y) / distance
+    local sideways = (dx * y - dy * x) / distance
+    local pace = math.max(was.speed or 0, (not was.crawling and was.lunge) or 0) * elapsed
+    return math.abs(sideways) <= margin and along >= 0 and along <= math.min(pace, distance) + margin
+end
+
 -- Sector (1..n) of the bearing (dx, dy): sector k is centred on angle (k - 1) * 2pi / n.
 function Threat.sector(dx, dy, n)
     n = n or Threat.SECTORS
@@ -173,13 +219,13 @@ function Threat.coverage(me, zeds, radius)
     return blocked / steps
 end
 
-function Threat.assess(snap, model, memory)
+function Threat.assess(snap, model, memory, armProof, arming)
     local me, now = snap.me, snap.t
     -- (s a pursuer stays one without fresh evidence: as long as the game's zombies remember.)
     local span = snap.forget or Rules.forget(nil)
     local s = {
         engaged = {}, idle = {}, all = {},
-        nearest = 1e9, nearestEngaged = 1e9, minTtc = 1e9,
+        nearest = 1e9, nearestEngaged = 1e9, minTtc = 1e9, armTtc = arming and math.huge or nil,
         fastestClass = nil, pursuitSpeed = 0, seen = false, adjacent = 0,
         level = Threat.CALM, coverage = 0,
         -- Every standing zombie within the relevant radius by bearing, counted before the
@@ -214,6 +260,7 @@ function Threat.assess(snap, model, memory)
         s.carFor = carFor
     end
     local sightNearby = false
+    s.armWitness = armProof and true or nil
     for _, z in ipairs(snap.zeds) do
         if z.dist <= maxSight then sightNearby = true end
         local track = z.track or z.id
@@ -229,6 +276,11 @@ function Threat.assess(snap, model, memory)
         z.otherFloor = z.z ~= nil and z.z ~= me.z
         if z.sees and not z.down then s.seen = true end
         z.speed, z.lunge = model:zombieSpeed(z.class, z.walk), model:lungeSpeed(z.class, z.walk)
+        if arming and not z.otherFloor then z.armArrival = Threat.reachTime(me, z) end
+        if armProof and s.armWitness and not z.otherFloor then
+            local was = armProof.seen[z.id]
+            s.armWitness = was ~= nil and Threat.sameArmApproach(was, z, armProof.me, now - armProof.at)
+        end
         z.lean, z.leanMost = Rules.lean(z.walk or Model.walkOf(z.class))
         local d = z.dist
         if z.otherFloor then
@@ -242,6 +294,10 @@ function Threat.assess(snap, model, memory)
             s.engaged[#s.engaged + 1] = z
             s.nearestEngaged = math.min(s.nearestEngaged, d)
             s.minTtc = math.min(s.minTtc, z.ttc)
+            if arming then
+                local arrival = z.otherFloor and z.ttc or z.armArrival + (z.shutOut and shutFor or 0) + carFor
+                s.armTtc = math.min(s.armTtc, arrival)
+            end
         end
         if not z.otherFloor then
             s.all[#s.all + 1] = z
@@ -271,7 +327,13 @@ function Threat.assess(snap, model, memory)
         local nearest = {}
         for i, z in ipairs(s.population) do nearest[i] = z end
         Order.sort(nearest, function(a, b) return a.dist < b.dist end)
-        for i = #nearest, Threat.MAX_CONSIDERED + 1, -1 do nearest[i] = nil end
+        for i = #nearest, Threat.MAX_CONSIDERED + 1, -1 do
+            local z = nearest[i]
+            if arming and not z.hunting and not z.shutOut then
+                s.armIdleTail = math.min(s.armIdleTail or math.huge, z.armArrival)
+            end
+            nearest[i] = nil
+        end
         s.all = nearest
     end
     if s.seen then

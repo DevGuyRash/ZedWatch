@@ -383,6 +383,136 @@ function Motor.equip(m, player, item, attached)
     return true
 end
 
+-- Preview only the hotbar path that queues actions without dropping an item.
+-- The inventory menu remains the path for a regrip, bag in hand or remote loot.
+local function armHotbar(player, item, attached)
+    if not attached or not getPlayerHotbar or item:getContainer() ~= player:getInventory() then return false end
+    local primary, secondary = player:getPrimaryHandItem(), player:getSecondaryHandItem()
+    if primary == item or secondary == item or (primary and isForceDropHeavyItem(primary))
+        or instanceof(primary, "InventoryContainer") or instanceof(secondary, "InventoryContainer") then return false end
+    local bar = getPlayerHotbar(player:getPlayerNum())
+    return bar and bar:isItemAttached(item) and bar
+end
+
+-- Vanilla previews run synchronously. Restore the routine's environment
+-- before any subsequent action or UI event can use it.
+local function previewWith(fn, globals, ...)
+    local environment = getfenv(fn)
+    setfenv(fn, setmetatable(globals, { __index = environment }))
+    local ok, result = pcall(fn, ...)
+    setfenv(fn, environment)
+    return ok, result
+end
+
+-- For a single transfer from a worn bag to the main inventory the server's
+-- Transaction.getDuration uses the same weight/trait formula as the vanilla
+-- constructor's local mode. The constructor sets -1 in client mode. Ask it
+-- for the nominal local duration in a temporary environment, without sending
+-- a transaction. World-item transfers take a different server path.
+local function armTransferSeconds(action, ping)
+    local player, source = action.character, action.srcContainer
+    if not source or action.destContainer ~= player:getInventory() or not source:isInCharacterInventory(player)
+        or action.item:getWorldItem() then return math.huge end
+    if ping == nil then return math.huge end
+    local ok, localAction = previewWith(ISInventoryTransferAction.new, { isClient = function() return false end },
+        ISInventoryTransferAction, player, action.item, source, action.destContainer)
+    if not ok or not localAction or localAction.maxTime < 0 then return math.huge end
+    -- A game tick at the planner's clock is slightly longer than the
+    -- transaction server's 20 ms tick. Include the observed round trip.
+    return localAction.maxTime / Motor.TICKS + ping
+end
+
+function Motor.armPrice(player, item, attached, ping)
+    local actions
+    local bar = armHotbar(player, item, attached)
+    if bar then
+        actions = Motor.captured(function()
+            -- equipItem refreshes the inventory UI after adding the actions.
+            -- The real equip action updates the inventory when it performs.
+            local previewData = { playerInventory = { refreshBackpacks = function() end } }
+            local ok, err = previewWith(bar.equipItem, { getPlayerData = function() return previewData end }, bar, item)
+            if not ok then error(err, 0) end
+        end)
+    else
+        actions = Motor.captured(equipping(player, item, false))
+    end
+    if not actions or #actions == 0 then return math.huge end
+    local seconds, both = Motor.armDuration(actions, item, ping)
+    return seconds, both, actions
+end
+
+-- Recheck the actual actions we will queue. Moodles, temperature and
+-- transaction estimates can change after the stop was played.
+function Motor.armDuration(actions, item, ping)
+    if not actions then return math.huge end
+    local seconds, both = 0, nil
+    for _, action in ipairs(actions) do
+        local duration
+        if isClient() and action.srcContainer and action.destContainer then
+            duration = armTransferSeconds(action, ping)
+            action.zwTransferSeconds = duration
+        elseif (action.maxTime or 0) < 0 then
+            duration = math.huge
+        else
+            duration = Motor.seconds(action)
+        end
+        seconds = seconds + duration
+        if action.item == item and action.twoHands ~= nil then both = action.twoHands and true or false end
+    end
+    return seconds, both
+end
+
+function Motor.armEquip(m, player, item, actions)
+    local queue = ISTimedActionQueue.getTimedActionQueue(player)
+    if not actions or #actions == 0 or #queue.queue > 0 then return false end
+    for i, action in ipairs(actions) do
+        action.zedwatch = true
+        if not ISTimedActionQueue.add(action) or queue.queue[#queue.queue] ~= action then
+            if i > 1 then ISTimedActionQueue.clear(player) end
+            return false
+        end
+    end
+    m.action = { action = actions[#actions], label = "equip" }
+    return true
+end
+
+-- A queued action still needs the preview adjustment. A running action's
+-- maxTime was adjusted by the engine already.
+function Motor.equipRemaining(m, player)
+    if not m.action or m.action.label ~= "equip" then return nil end
+    local queue = ISTimedActionQueue.getTimedActionQueue(player)
+    local remaining = 0
+    for i, action in ipairs(queue.queue) do
+        if not action.zedwatch then return math.huge end
+        local running = i == 1 and action.action and action.getJobDelta
+        local ticks = action.maxTime or 0
+        local seconds
+        if action.zwTransferSeconds then
+            local granted = running and action.transactionId and action.transactionId ~= 0
+                and getItemTransactionDuration(action.transactionId)
+            if granted and granted > 0 then seconds = granted / Motor.TICKS
+            else
+                seconds = action.zwTransferSeconds
+                if running then
+                    local now = getTimestampMs()
+                    action.zwWaitingAt = action.zwWaitingAt or now
+                    local elapsed = (now - action.zwWaitingAt) / 1000
+                    if elapsed > seconds then return math.huge end
+                end
+                running = false
+            end
+        elseif ticks < 0 then
+            return math.huge
+        else
+            seconds = running and ticks / Motor.TICKS or Motor.seconds(action)
+        end
+        if running then seconds = seconds * (1 - math.max(0, math.min(1, action:getJobDelta()))) end
+        remaining = remaining + seconds
+        if action == m.action.action then return remaining end
+    end
+    return math.huge
+end
+
 -- Sit on the ground to recover endurance faster (vanilla action).
 function Motor.sit(m, player)
     Motor.stop(m, player)

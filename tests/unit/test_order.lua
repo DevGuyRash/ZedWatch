@@ -32,3 +32,13 @@ T.case("many equals stay in order", function()
         T.truthy(a.d < b.d or (a.d == b.d and tonumber(a.name) < tonumber(b.name)), "sorted at " .. i)
     end
 end)
+
+T.case("a suspended sort keeps the order of equal candidates", function()
+    local list = { { d = 2, name = "a" }, { d = 1, name = "b" }, { d = 2, name = "c" },
+        { d = 2, name = "d" }, { d = 1, name = "e" } }
+    local co = coroutine.create(function()
+        Order.sort(list, function(a, b) return a.d < b.d end, function() coroutine.yield() end)
+    end)
+    while coroutine.status(co) ~= "dead" do T.truthy(coroutine.resume(co)) end
+    T.eq(names(list), "b e a c d")
+end)

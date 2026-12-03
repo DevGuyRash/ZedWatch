@@ -74,7 +74,7 @@ end
 
 -- The moment as a coarse world. `v` is a view (Brain's: me, summary, prof, character, learned, toughness, walk, run,
 -- sprint, busy).
-function Rollout.cast(v, R, watchers, pause)
+function Rollout.cast(v, R, watchers, pause, holdUntil)
     local me, prof = v.me, v.prof
     local tm = Rules.timed(prof, v.character, R)
     local doom = R.name == "doom"
@@ -139,15 +139,29 @@ function Rollout.cast(v, R, watchers, pause)
         c.inside, c.gate = shut.inside, gate
     end
     local list, key = {}, {}
-    local sort = not watchers or gate or #population > Rollout.ZEDS
+    local sort = gate or not v.armProof and (not watchers or #population > Rollout.ZEDS)
     for _, z in ipairs(population) do
+        if v.armProof and pause then pause() end
         if (watchers or not z.otherFloor) and not z.dead and (watchers or not z.shutOut or gate) then
-            list[#list + 1] = z
-            if sort then key[z] = Combat.reachTime(me, z) + (z.shutOut and opens or 0) end
+            -- For a hold, even a pursuer that lunges the entire way cannot
+            -- intercept beyond its travel plus bite reach. A fence, door
+            -- or bite in progress still needs the stepper.
+            local reached = true
+            if holdUntil and not (gate or z.biting or z.climbing or z.fence) then
+                local speed = max(z.speed or 0.6, R.lungeSpeed, (z.lunge or 0) * R.lungeShare)
+                local reach = max(R.biteReach, R.crawlerReach, Model.REACH) + R.rangeMargin
+                local dx, dy = z.x - me.x, z.y - me.y
+                reached = dx * dx + dy * dy <= (speed * holdUntil + reach)^2
+            end
+            if reached and (not v.armVisible or z.hunting or z.engaged or z.climbing or z.fence
+                or v.armVisible(me.x, me.y, z.x, z.y)) then
+                list[#list + 1] = z
+                if sort then key[z] = (v.armProof and Threat.reachTime(me, z) or Combat.reachTime(me, z)) + (z.shutOut and opens or 0) end
+            end
         end
     end
-    if sort then Order.sort(list, function(a, b) return key[a] < key[b] end) end
-    local n = min(#list, Rollout.ZEDS)
+    if sort then Order.sort(list, function(a, b) return key[a] < key[b] end, v.armProof and pause or nil) end
+    local n = v.armProof and #list or min(#list, Rollout.ZEDS)
     if not watchers and #list > n then
         -- The first arrivals can all come from the same street. Keep the first arrival
         -- from each remaining bearing as well, so leaving down it plays that zombie, and
@@ -244,7 +258,7 @@ function Rollout.cast(v, R, watchers, pause)
         if z.biting then c.zb[i] = math.max(0, (z.crawling and R.crawlerReact or R.biteLand) - held) end
         c.ref[i] = z
     end
-    c.n = n
+    c.n, c.complete = n, v.armProof
     return c
 end
 
@@ -383,6 +397,29 @@ local function updatePursuit(track, opt, R, z, ox, oy, sx, sy, x, y, t, t1, dt, 
     if track.searching then out.huntTime = out.huntTime + dt end
 end
 
+local function openArrival(d, reach, walk, lunge, lungeRange)
+    return max(0, d - max(lungeRange, reach)) / walk
+        + max(0, min(d, lungeRange) - reach) / max(walk, lunge)
+end
+
+-- On open ground the stationary tail reaches the same contact bound without
+-- ticking through the whole wait. Crossings and bites in flight still use play.
+function Rollout.hold(c, horizon, pause)
+    local R, first = c.R, huge
+    for i = 1, c.n do
+        if pause then pause() end
+        if c.walkers or c.zd[i] or c.zcr[i] or c.zfa[i] or c.zb[i] or c.zno[i] or c.zs[i] then
+            return Rollout.play(c, { delay = horizon, horizon = horizon, pause = pause })
+        end
+        local d = dist(c.x, c.y, c.zx[i], c.zy[i])
+        local reach = c.zc[i] and R.crawlerReach or R.biteReach
+        local lead = R.biteNear + (c.zc[i] and R.crawlerReact or R.biteLand)
+        first = min(first, c.zw[i] + openArrival(d, reach, c.zv[i], c.zl[i], R.lungeRange) + lead)
+    end
+    if first <= horizon then return { bites = 1, at = first } end
+    return { bites = 0 }
+end
+
 function Rollout.play(c, opt)
     local R = c.R
     local H = opt.horizon or Rollout.HORIZON
@@ -421,6 +458,7 @@ function Rollout.play(c, opt)
     end
     local zfa, zfb, zno, zcr = {}, {}, {}, {}
     for i = 1, n do
+        if c.complete and opt.pause then opt.pause() end
         zx[i], zy[i], zw[i], zh[i], zk[i], zs[i], zf[i] = c.zx[i], c.zy[i], c.zw[i], c.zh[i], c.zk[i], c.zs[i], c.zf[i]
         held[i], drop[i] = 0, 0
         bite[i] = c.zb[i]
@@ -437,7 +475,8 @@ function Rollout.play(c, opt)
     local path = opt.path
     local pt, pk, pathEnd = 0, 1, path and path.t[path.n] or 0
     local bars, bar = path and path.bars, 1
-    local going, goFrom, gvx, gvy = false, 0, 0, 0
+    local stop = opt.drawStop
+    local going, goFrom, gvx, gvy = stop ~= nil, 0, 0, 0
     local act, actTill, soundAt = opt.act, nil, nil
     -- (What it is committed to keeps it where it is until it is free.)
     local fight, kite, meet, delay = opt.fight, opt.kite, opt.meet, max(opt.delay or 0, c.busy)
@@ -479,6 +518,10 @@ function Rollout.play(c, opt)
     local leave = opt.leave
     while t < H - 1e-9 do
         if opt.pause then opt.pause() end
+        if stop and t >= stop.after - 1e-9 then
+            out.drawPosition = { x = x, y = y }
+            delay, going, stop = t + stop.seconds, false, nil
+        end
         -- Out of the room, its door is open to those behind it: they come on from where they are.
         if inRoom and not c.inside(x, y) then
             inRoom = false
@@ -511,6 +554,7 @@ function Rollout.play(c, opt)
         local coming = 0
         -- Hide plays always step at DT and have no combat target to select.
         for i = 1, opt.notice and 0 or n do
+            if c.complete and opt.pause then opt.pause() end
             if not dead[i] then
                 local dx, dy = zx[i] - x, zy[i] - y
                 local d = sqrt(dx * dx + dy * dy)
@@ -581,8 +625,7 @@ function Rollout.play(c, opt)
                                 end
                                 hazard[i] = accumulated + rate * (H - t)
                             end
-                            local arrival = max(0, d - max(lungeRange, reach)) / zv[i]
-                                + max(0, min(d, lungeRange) - reach) / max(zv[i], zl[i])
+                            local arrival = openArrival(d, reach, zv[i], zl[i], lungeRange)
                             local at = t + max(start, zw[i], 0) + arrival + (zc[i] and crawlLead or biteLead)
                             if (not c.ref[i].z or c.ref[i].z == opt.floor) and at <= H and (not out.at or at < out.at) then out.at, out.bites = at, 1 end
                         end
@@ -599,6 +642,7 @@ function Rollout.play(c, opt)
         if fight and firstIn > 0.05 and firstIn < dt then dt = firstIn end
         -- (A step ends as a sound the survivor makes is heard, so what hears it starts then.)
         if soundAt and soundAt > t + 1e-9 and soundAt < t + dt then dt = soundAt - t end
+        if stop and stop.after < t + dt then dt = stop.after - t end
         local t1 = t + dt
         local move, tx, ty, treach
 
@@ -990,6 +1034,7 @@ function Rollout.play(c, opt)
     local hx, hy = heading and (x - c.x) / moved or 0, heading and (y - c.y) / moved or 0
     local sprintEnds = (gaitCost > 0 and opt.gait == "sprint") and t + max(0, e - (opt.sprintLeast or 0)) / gaitCost or huge
     for i = 1, n do
+        if c.complete and opt.pause then opt.pause() end
         if not dead[i] then
             left = left + 1
             if not zs[i] then

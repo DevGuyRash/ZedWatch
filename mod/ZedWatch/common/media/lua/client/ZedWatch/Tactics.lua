@@ -160,11 +160,11 @@ end
 Tactics.SLICE_SHARE = 0.5
 
 -- One more slice of the plan being made. Returns the choice once it is done.
-function Tactics.planStep(ctl)
+function Tactics.planStep(ctl, share)
     local p = ctl.planning
     if not p then return nil end
     local t0 = getTimestampMs()
-    p.t0, p.budget = t0, math.max(2, (ctl.frameMs or 16) * Tactics.SLICE_SHARE)
+    p.t0, p.budget = t0, math.max(2, (ctl.frameMs or 16) * (share or Tactics.SLICE_SHARE))
     -- Leave headroom for a non-interruptible engine call and the millisecond clock.
     if p.hide then p.budget = math.max(1, p.budget / 2) end
     local ok, choice, options = coroutine.resume(p.co)
@@ -1588,9 +1588,13 @@ function Tactics.decide(ctl, player, snap, s, t)
     if state == "ClimbOverFenceState" or state == "ClimbOverWallState" then return end
     -- Our own timed actions (window, inventory) own the turn while they run.
     if Motor.actionBusy(ctl.motor, player) then
+        local arming = ctl.tactic == "arm" and ctl.fight.armUntil
+        local remaining = arming and Motor.equipRemaining(ctl.motor, player)
+        local margin = arming and (remaining or math.max(0, arming - t)) + Rules.engine.think or Tactics.PACK_MARGIN
         if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat"
             or ctl.tactic == "salvage" or ctl.tactic == "drop")
-            and s.minTtc < Tactics.PACK_MARGIN then
+            and (arming and Fight.armContact(snap, s, margin, nil,
+                getTimestampMs() + math.max(2, (ctl.frameMs or 16) * Tactics.SLICE_SHARE)) or s.minTtc) < margin then
             Motor.clearActions(player)
             ctl.motor.action = nil
             -- (A pickup danger calls off is no sign the game would not hand the part over.)
@@ -1621,14 +1625,16 @@ function Tactics.decide(ctl, player, snap, s, t)
     if ctl.fight.swingStart then return end
     -- Lighten the load whenever there is time: nobody pursuing, or contact far enough away
     -- and no ring forming (a closing ring needs the time for getting out).
-    if s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3 then
+    ctl.fight.armUntil = nil
+    local packing = s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3
+    if packing then
         local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
         if Fight.treat(ctl, player, s, t) then return end
         if Tactics.organize(ctl, player, t, budget) then return end
         if Tactics.dropBroken(ctl, player, t) then return end
-        if Fight.arm(ctl, player, snap, s, t) then return end
-        if Tactics.salvage(ctl, player, snap, s, t) then return end
     end
+    if Fight.arm(ctl, player, snap, s, t) then return end
+    if packing and Tactics.salvage(ctl, player, snap, s, t) then return end
     -- One plan for the moment (Planner.decide): fight, leave along a way at a gait, or take what the game offers here.
     -- Anew every PLAN_INTERVAL and whenever the way under way has failed, never in the middle of a strike.
     local level = ctl.opts.combatLevel or Combat.WINNABLE

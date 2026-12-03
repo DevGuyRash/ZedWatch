@@ -12,3 +12,4 @@ setGameSpeed UIFont Vector2 Vector3f WeaponCategory WeaponType ZedWatch
 ISInventoryPaneContextMenu
 getPlayerHotbar
 getPlayerLoot
+getfenv setfenv isForceDropHeavyItem getItemTransactionDuration getMPStatus

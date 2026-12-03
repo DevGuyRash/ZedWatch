@@ -27,9 +27,20 @@ end
 -- The same, in the current cell.
 function Sense.lineClear(x0, y0, x1, y1, z, z1) return Sense.sightClear(getCell(), x0, y0, x1, y1, z, z1) end
 
-function Sense.sightClear(cell, x0, y0, x1, y1, z, z1)
+function Sense.sightClear(cell, x0, y0, x1, y1, z, z1, melee)
     local r = tostring(LosUtil.lineClear(cell, math.floor(x0), math.floor(y0), z, math.floor(x1), math.floor(y1), z1 or z, false))
-    return r ~= "Blocked" and r ~= "ClearThroughClosedDoor"
+    return r ~= "Blocked" and r ~= "ClearThroughClosedDoor" and (not melee or r ~= "ClearThroughWindow")
+end
+
+-- The engine emits container changes for door and window toggles as well.
+-- A stop certificate cannot carry sight or inventory assumptions across them.
+local armRevision = 0
+function Sense.armRevision() return armRevision end
+if Events then
+    local function changed() armRevision = armRevision + 1 end
+    if Events.OnContainerUpdate then Events.OnContainerUpdate.Add(changed) end
+    if Events.OnObjectAdded then Events.OnObjectAdded.Add(changed) end
+    if Events.OnObjectAboutToBeRemoved then Events.OnObjectAboutToBeRemoved.Add(changed) end
 end
 
 -- What zombie `zed` at (zx, zy) has to climb to come straight at (px, py): the first low fence, or open or broken
@@ -70,15 +81,15 @@ end
 -- (CombatManager.calcValidTarget, calculateHitListWeapon, calcHitListShove), by the squares each stands
 -- in: a wall blocks it, and so does a tree whose square blocks sight, on a diagonal past it. Returns that
 -- as a function which keeps each answer, for the plans of one moment.
-function Sense.sight(z)
+function Sense.sight(z, melee)
     local cell, known = getCell(), {}
     return function(x0, y0, x1, y1)
         local ax, ay, bx, by = math.floor(x0), math.floor(y0), math.floor(x1), math.floor(y1)
         if ax == bx and ay == by then return true end
-        local key = (bx - ax + 40) * 81 + (by - ay + 40) + ((ax % 1000) * 1000 + ay % 1000) * 6561
+        local key = ax .. "," .. ay .. ":" .. bx .. "," .. by
         local v = known[key]
         if v == nil then
-            v = Sense.sightClear(cell, ax, ay, bx, by, z)
+            v = Sense.sightClear(cell, ax, ay, bx, by, z, nil, melee)
             known[key] = v
         end
         return v
@@ -632,7 +643,7 @@ end
 
 -- The endurance a blow with `item` costs this survivor (Rules.swingEndurance), read live.
 function Sense.swingEndurance(player, item, wrongHands)
-    if not item:isUseEndurance() then return 0 end
+    if not item:isUseEndurance() then return 0, 0 end
     return Rules.swingEndurance({
         weight = answer("weight", 1, function() return item:getWeight() end),
         fatigue = answer("fatigueMod", 1, function() return item:getFatigueMod(player) * player:getFatigueMod() end),
@@ -652,16 +663,20 @@ function Sense.stompPower(player)
     return ok and type(power) == "number" and power or nil
 end
 
-local function profileOf(player, item, name, unarmed, both)
+local function profileOf(player, item, name, unarmed, both, armShare)
     local speed = item:getBaseSpeed()
     if not speed or speed <= 0 then speed = 1 end
     local level = player:getWeaponLevel(item) or 0
+    local minDamage, maxDamage = not unarmed and item:getMinDamage(), not unarmed and item:getMaxDamage()
     -- Its strikes timed for this survivor under doom (Rules.timing): its type's animations at
     -- the survivor's combat speed with it, in the hands it is (or would be: `both`) held in.
-    local c = Sense.character(player, (not unarmed) and item or nil, both)
+    local c = Sense.character(player, (not unarmed) and item or nil, both, armShare)
     c.unarmed = unarmed
+    local damageRules = Sense.damageRules()
+    local mods = not unarmed and Sense.blowMods(player, item, c)
     local tm = Rules.timing(c, Rules.doom)
-    return {
+    local endurance, hitEndurance = Sense.swingEndurance(player, item, c.oneHandedTwoHander)
+    local prof = {
         -- (The survivor with this weapon, its strikes timed by: a weapon not in the hands is played with its own.)
         character = c,
         swing = tm.swing, hitAt = tm.hitAt, hitEarly = tm.hitEarly, floorSwing = tm.floorSwing,
@@ -681,19 +696,32 @@ local function profileOf(player, item, name, unarmed, both)
         level = level, maxRange = item:getMaxRange(player), critMultiplier = item:getCriticalDamageMultiplier(),
         length = (not unarmed) and Sense.weaponLength(item) or nil,
         stomp = unarmed and Rules.stomp({ strength = c.strength, stompPower = Sense.stompPower(player), tired = c.tired },
-            Sense.damageRules()) or nil,
+            damageRules) or nil,
         damageAt = item:getMaxRange(player) * (item:getRangeMod(player) or 1) - Rules.doom.rangeMargin,
-        damage = unarmed and 0 or Rules.damage(item:getMinDamage(), item:getMaxDamage(), level, Sense.damageRules(), Sense.blowMods(player, item, c))
+        damage = unarmed and 0 or Rules.damage(minDamage, maxDamage, level, damageRules, mods)
             * Rules.rangeDel(item:getMaxRange(player) * (item:getRangeMod(player) or 1) - Rules.doom.rangeMargin, item:getMaxRange(player)),
         -- How many zombies a swing and a shove hit: several only where the sandbox lets blows do that.
         hits = Sense.lore().multiHit and item:getMaxHitCount() or 1,
         shoveHits = Sense.lore().multiHit and (unarmed and Rules.unarmedShoveHits or Rules.shoveHits) or 1,
-        endurance = Sense.swingEndurance(player, item, c.oneHandedTwoHander),
+        endurance = endurance, hitEndurance = hitEndurance,
         -- A blow hits zombies within this dot of where the survivor looks (MinAngle: 0.72 is
         -- about 44 degrees; a zombie on the floor within 0.72 / 1.5, Rules.engine.proneCone).
-        angle = item:getMinAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
+        angle = item:getMinAngle(), maxAngle = item:getMaxAngle(), knockdown = item:getKnockdownMod(), pushBack = item:getPushBackMod(),
         condition = item:getCondition(), conditionMax = item:getConditionMax(),
     }
+    if armShare and not unarmed then
+        prof.wear = Sense.weaponWear(player, item)
+        prof.armMaxDamage = maxDamage
+        prof.critical = not item:hasTag(ItemTag.NO_CRITICALS) and item:getCriticalChance() or nil
+        prof.alwaysKnockdown = item:isAlwaysKnockdown()
+        prof.exhausted = item:isCantAttackWithLowestEndurance()
+        if item:hasSharpness() then
+            prof.edge = { sharpness = item:getSharpness(), step = item:getSharpnessIncrement(),
+                minimum = minDamage, maximum = maxDamage, mods = mods, rules = damageRules }
+        end
+        prof.rearKill = prof.weaponType == "knife" and not item:hasTag(ItemTag.NO_CRITICALS) and not item:hasTag(ItemTag.FAKE_SPEAR)
+    end
+    return prof
 end
 
 -- Bare hands, from the game's own BareHands weapon.
@@ -711,9 +739,9 @@ function Sense.usable(item)
 end
 
 -- `both` as Sense.character's, for a weapon not yet in the hands.
-function Sense.weaponProfile(player, item, both)
+function Sense.weaponProfile(player, item, both, armShare)
     if not Sense.usable(item) then return Sense.unarmed(player) end
-    return profileOf(player, item, nil, nil, both)
+    return profileOf(player, item, nil, nil, both, armShare)
 end
 
 -- Every usable melee weapon the survivor carries (hands, main inventory, worn bags).
@@ -722,11 +750,12 @@ end
 -- about it (what the game's own loot window shows: the floor and the containers by it, and the bags in those). Each
 -- { item, source (a rank: Sense.SOURCES) }; only usable ones (Sense.usable).
 Sense.SOURCES = { hands = 1, attached = 2, inventory = 3, worn = 4, nested = 5, nearby = 6 }
-function Sense.weaponSources(player)
+function Sense.weaponSources(player, pause)
     local out, seen = {}, {}
     local R = Sense.SOURCES
     local hotbar = getPlayerHotbar and getPlayerHotbar(player:getPlayerNum()) or nil
     local function add(item, source)
+        if pause then pause() end
         if item and not seen[item] and Sense.usable(item) then
             seen[item] = true
             out[#out + 1] = { item = item, source = source }
@@ -736,6 +765,7 @@ function Sense.weaponSources(player)
     local function within(container, source, depth)
         local items = container:getItems()
         for i = 0, items:size() - 1 do
+            if i >= items:size() then break end
             local item = items:get(i)
             add(item, source)
             if instanceof(item, "InventoryContainer") and depth < 8 then within(item:getInventory(), math.max(source, R.nested), depth + 1) end
@@ -745,10 +775,13 @@ function Sense.weaponSources(player)
     add(player:getSecondaryHandItem(), R.hands)
     local items = player:getInventory():getItems()
     for i = 0, items:size() - 1 do
+        if pause then pause() end
+        if i >= items:size() then break end
         local item = items:get(i)
         if player:isAttachedItem(item) or (hotbar and hotbar:isInHotbar(item)) then add(item, R.attached) end
     end
     for i = 0, items:size() - 1 do
+        if i >= items:size() then break end
         local item = items:get(i)
         add(item, R.inventory)
         if instanceof(item, "InventoryContainer") then
@@ -758,6 +791,7 @@ function Sense.weaponSources(player)
     end
     local loot = getPlayerLoot and getPlayerLoot(player:getPlayerNum()) or nil
     for _, button in ipairs(loot and loot.backpacks or {}) do
+        if pause then pause() end
         if button.inventory and button.inventory ~= player:getInventory() then within(button.inventory, R.nearby, 1) end
     end
     return out
@@ -773,20 +807,62 @@ function Sense.walkInjury(player)
     return ok and injury or 0, okS and speed or nil
 end
 
--- InventoryItem.damageCheck rolls ConditionLowerChance plus the item's maintenance
--- modifier on each melee contact. A separate head roll can also break the weapon
--- (setHeadCondition at zero). Use the prospective wielder for items in loot or a bag.
-function Sense.hitsLeft(player, item)
+-- InventoryItem.damageCheck rolls once per ordinary weapon contact. Handle and head
+-- roll separately. Dulling rolls use half the inputs and double the denominator.
+function Sense.weaponWear(player, item)
     local maintenance = item:getMaintenanceMod(false, player)
-    local body, per = item:getCondition(), math.max(1, item:getConditionLowerChance() + maintenance)
-    local budget = body * per
-    local wear = { { points = body, chance = 1 / per } }
+    local base = item:getConditionLowerChance()
+    local wear = { { points = item:getCondition(), chance = 1 / math.max(1, base + maintenance) } }
+    local edgePart = wear[1]
     if item:hasHeadCondition() then
-        local head, headPer = item:getHeadCondition(), math.max(1, item:getHeadConditionLowerChance() + maintenance)
-        wear[2] = { points = head, chance = 1 / headPer }
-        budget = math.min(budget, head * headPer)
+        edgePart = { points = item:getHeadCondition(), chance = 1 / math.max(1, item:getHeadConditionLowerChance() + maintenance) }
+        wear[2] = edgePart
     end
-    return budget, wear
+    if item:hasSharpness() then
+        local step = item:getSharpnessIncrement()
+        edgePart.edge = step > 0 and math.ceil(item:getSharpness() / step) or math.huge
+        edgePart.edgeChance = 1 / math.max(1, 2 * math.floor(base / 2 + math.floor(maintenance / 2)))
+    end
+    return wear
+end
+
+-- The search yields between candidates. A blow or a repair while it was running
+-- can change the value of a weapon even when the item and its container are the same.
+function Sense.armWeaponCurrent(player, prof)
+    local item = prof.item
+    if not prof.wear or not Sense.usable(item) or item:getMaxDamage() ~= prof.armMaxDamage then return false end
+    local live = Sense.weaponWear(player, item)
+    if #live ~= #prof.wear then return false end
+    for i, part in ipairs(live) do
+        local was = prof.wear[i]
+        if part.points ~= was.points or part.chance ~= was.chance or part.edge ~= was.edge
+            or part.edgeChance ~= was.edgeChance then return false end
+    end
+    return true
+end
+
+-- The local connection's round trip, as displayed by the multiplayer HUD.
+function Sense.armPing()
+    if not isClient() then return nil end
+    local ok, status = pcall(getMPStatus)
+    local ping = ok and status and tonumber(status.lastPing)
+    return ping and ping >= 0 and ping / 1000 or nil
+end
+
+function Sense.armChasing(player, fallback)
+    local ok, count = pcall(function() return player:getStats():getNumChasingZombies() end)
+    return ok and type(count) == "number" and count or fallback
+end
+
+function Sense.armRear(player, z, reach, sightKnown)
+    if not z or z.fence or not z.id:isStanding() or z.id:getTarget() ~= nil or not player:isBehind(z.id) then return false end
+    if not reach then return true end
+    local x, y, floor = player:getX(), player:getY(), math.floor(player:getZ())
+    local zx, zy = z.id:getX(), z.id:getY()
+    if math.floor(z.id:getZ()) ~= floor or (x - zx)^2 + (y - zy)^2 >= reach^2 then return false end
+    if sightKnown then return true end
+    local sight = Sense.sight(floor, true)
+    return not sight or sight(x, y, zx, zy)
 end
 
 -- In a car (nil outside one): its seat, whether the survivor drives it and it is moving or its engine running, and what
@@ -1399,7 +1475,7 @@ end
 -- traits, and the held weapon's speed facts. Climb, Rules and Brain all read this one table.
 -- `both` is for a weapon not in the hands: whether it would be held in both once equipped
 -- (Motor.fetchSeconds, the game's own equip action), as its swings are then timed; nil as now.
-function Sense.character(player, item, both)
+function Sense.character(player, item, both, armShare)
     local moodles = player:getMoodles()
     local function trait(t) return t ~= nil and player:hasTrait(t) end
     local c = {
@@ -1426,14 +1502,16 @@ function Sense.character(player, item, both)
         c.axe = item:isOfWeaponCategory(WeaponCategory.AXE)
         c.twoHanded = item:isTwoHandWeapon()
         local held = item == player:getPrimaryHandItem()
-        if held or both == nil then c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
+        if both == nil or (held and not armShare) then
+            c.oneHandedTwoHander = c.twoHanded and player:getSecondaryHandItem() ~= item
         else c.oneHandedTwoHander = c.twoHanded and not both end
         c.weaponType = Sense.weaponType(item)
         c.weaponLevel = player:getWeaponLevel(item)
-        if held then c.engineSpeed = Sense.engineSpeed(player, item)
+        if armShare then c.privateShare = armShare
+        elseif held then c.engineSpeed = Sense.engineSpeed(player, item)
         else c.privateShare = Sense.privateShare(player) end
         -- Held in both, it takes the bag's hand.
-        if not held and both then c.bagInHand = false end
+        if both and (not held or armShare) then c.bagInHand = false end
     end
     if c.bagInHand == nil then c.bagInHand = instanceof(player:getSecondaryHandItem(), "InventoryContainer") end
     -- Body temperature slows or speeds every swing (calculateCombatSpeed multiplies by the

@@ -1038,7 +1038,83 @@ Played again with the whole console kept (run p28), five of those six passed unt
 
 The arena has fifteen hurt scenarios: the fast pair, the trio and the road horde, each with a light limp, a heavy one on the left, a broken forearm in pain, all of them at once, and injuries drawn each round from the stages the engine's rules give. The trio and the pair are survived in every round but one (a light-limped pair, pinned in one round); the road horde with a limp is not (two rounds of ten light, none heavy): its sprinters are not outrun once a limp takes the sprint to 0.88 of itself. The lab's catalog has six hurt scenarios, the survivor hurt through the game's own body-part setters on the server (`injure`: a fresh shin fracture, a splinted one, a broken forearm, glass and a deep wound, random draws); in the game (run p30) all six were survived untouched.
 
-**Weapons.** The weapon equipped is now the one the survivor fares best with, played out: every melee weapon it has is found (its hands, the hotbar's and the belt's, its main inventory, the bags it wears, bags in those at any depth, the floor and containers the game's loot window shows), each played in the coarse world against the zombies about, or, with none, as many as the session has had after it at once of the sandbox's kind, with its stats, the survivor's skills, traits, moodles and endurance, the engine's wear (`InventoryItem.damageCheck`: hits a condition point lasts) and the time the game's own equip takes it (captured from the inventory menu's routine, `Motor.fetchSeconds`) as time the hands are busy. The one unbitten at the worst, that does not break, removes the most (kills, then what its blows did before the first bite), is bitten latest, clears soonest and spends least wins, then the one quicker to get and nearer to hand; only a better one replaces what is held, and only when getting it is done before anything could arrive. The formula it replaces (`Combat.score`, typed weights) is gone. In the game the first form chose bare hands over an axe in the pack against one shambler (run p31: against one, bare hands do as well, and the axe's second to get it counted against it). Two more mends came of reading what it judged. A weapon not in the hands was played with the strikes of the one that was (run p32: each profile now carries its own survivor, `Sense.weaponProfile`'s character), and a two-hander not yet in them was judged as held in one hand (run p33: an empty off hand reads as "not in both", so the engine's one-handed two-hander rule slowed its swing, cut its damage and knockdown and raised its endurance; the axe in the pack cleared a lone shambler in 19.8 s against bare hands' 15.3 s). A weapon not in the hands is now judged as the game's own equip would leave it held (`Motor.fetchSeconds` reads the captured `ISEquipWeaponAction`'s `twoHands`; held in both, it also frees a hand holding a bag). In the game (run p34) all three arming scenarios were survived untouched and took the axe: from the pack empty-handed (12.2 s against bare hands' 13.1 s, the second to get it counted), over a plank in the hands, and from the floor (0.4 s to get). A review then found the quiet case unmet: with nothing after the survivor but a zombie about that has not noticed it, that zombie stood in the play, every weapon removed nothing, and the second to get one lost it to bare hands. With nothing after the survivor a weapon is now judged against what may come (the session's largest group of the sandbox's kind, `Fight.reference`), got before any of it arrives; the new lab scenario `arm-while-quiet` (an axe in the pack, a shambler 15 tiles off that has not noticed) took the axe with the shambler still 16 tiles away (run p35, with `arm-from-inventory` again beside it). Only melee weapons are judged: a gun in the hands counts as empty hands, as the option's text now says.
+**Weapons.** Arming compares the expected clears it can earn within Rollout's encounter horizon. The horizon limits both the arrivals it considers and the active fight it estimates, so an unbroken string of early shamblers cannot price either weapon by exhaustion after the planner would decide again. A target straddling the service boundary contributes proportionately and idle gaps still count in elapsed time. The eight healthy shamblers at one-tile intervals had no idle gaps in the estimate. Injecting the engine's standing recovery, at fitness five, changed no score. Charging only the active service within the horizon made the Axe the strongest choice in that fixture. Critical hit distributions weight wear at each possible finishing contact. Near a sweep edge, a prospective weapon must beat the held weapon even with its possible sweep included. Each profile is still read from the item, including the invented weapon exercised by the live arming fixture.
+
+The search shares the controller's frame budget with the tactical planner. Snapshot changes can trigger a fresh score even when a draw was previously deferred, and the handoff checks the current scene, proofed position and vanilla action price. The proof includes the stationary contact deadline from Rollout, so a certificate can survive longer than one think when the same hold remains safe. The live guard checks reachable idle zombies during a draw too. An action whose fresh price changes before proof is reranked, and a refusal stays valid while the scene and plan still match. Vanilla supplies the hotbar and bag action prices. The multiplayer bag estimate uses the game's shared transfer formula and the connection ping from `getMPStatus`. A floor pickup still needs the server transaction duration before arming can price it.
+
+**Earlier arming runs.** Runs p31 through p35 exercised the older selection. Run p34 took the axe from a pack, over a plank, and from the floor in three untouched runs. Run p35 drew an axe while a shambler 16 tiles away had yet to notice the survivor. The Kahlua fixture now also stages the quiet case from p35 at its original offset with a bare-handed survivor and a carried axe. It observes a draw while the shambler remains idle. The original runs were game sessions and this rerun is a fixture.
+
+#### Weapon arming verification
+
+The packaged build passed. The installed game's Kahlua interpreter passed 363 unit cases across 19 files, including 53 weapon cases. The full fast arena passed with 488 of 560 survived, 318 bites across 63 rounds, and 607 of 4,704 zombies killed. The hunted set had 9 of 10 surviving. Arena rounds exercise the planner and shared combat rules. The weapon fixture exercises stock item profiles and the live arming handoff, including movement between nested containers during a stop proof and hotbar pricing without an inventory window refresh.
+
+| Scenario | Profile | Survived | Bites | Kills |
+| --- | --- | ---: | ---: | ---: |
+| `sprinter-behind` | doom | 9/10 | 7 | 6/10 |
+| `fast-pincer` | doom | 10/10 | 0 | 0/20 |
+| `shambler-file` | doom | 9/10 | 7 | 5/30 |
+| `crawler-underfoot` | doom | 10/10 | 0 | 20/20 |
+| `crawler-stunlock` | doom | 10/10 | 0 | 18/20 |
+| `crawler-pair` | doom | 10/10 | 0 | 20/20 |
+| `fast-ring` | doom | 10/10 | 0 | 0/60 |
+| `unarmed-fast` | doom | 10/10 | 0 | 0/10 |
+| `exhausted-trio` | doom | 10/10 | 0 | 0/30 |
+| `sprinter-pair` | doom | 10/10 | 0 | 0/20 |
+| `window-breach` | doom | 10/10 | 0 | 12/50 |
+| `fence-file` | doom | 10/10 | 0 | 8/40 |
+| `fence-pair` | doom | 10/10 | 0 | 16/20 |
+| `endless-minute` | doom | 10/10 | 0 | 17/240 |
+| `fighting-off-fast` | doom | 10/10 | 0 | 0/10 |
+| `hesitant-shambler` | doom | 10/10 | 0 | 10/10 |
+| `hesitant-pair` | doom | 10/10 | 0 | 3/20 |
+| `unaware-shambler` | doom | 10/10 | 0 | 10/10 |
+| `standoff-shambler` | doom | 10/10 | 0 | 10/10 |
+| `standoff-still` | doom | 10/10 | 0 | 10/10 |
+| `standoff-crawler` | doom | 10/10 | 0 | 10/10 |
+| `standoff-and-fast` | doom | 10/10 | 0 | 20/20 |
+| `unarmed-sprinters` | doom | 9/10 | 3 | 0/30 |
+| `unarmed-crowd` | doom | 10/10 | 0 | 0/70 |
+| `sprinter-horde` | doom | 0/10 | 20 | 0/80 |
+| `sprinter-pack-waves` | normal | 10/10 | 0 | 0/120 |
+| `sprinter-horde-tired` | doom | 0/10 | 24 | 0/60 |
+| `yard-fast` | doom | 7/10 | 7 | 0/80 |
+| `road-horde` | doom | 9/10 | 3 | 2/480 |
+| `town-wave` | normal | 9/10 | 0 | 54/190 |
+| `normal-lone-shambler` | normal | 10/10 | 0 | 10/10 |
+| `normal-crawler-stunlock` | normal | 10/10 | 0 | 20/20 |
+| `normal-trio` | normal | 8/10 | 0 | 24/30 |
+| `normal-fast-pair` | normal | 8/10 | 0 | 16/20 |
+| `normal-mixed` | normal | 9/10 | 0 | 28/30 |
+| `normal-all-four` | normal | 10/10 | 0 | 40/40 |
+| `normal-stragglers` | normal | 9/10 | 0 | 57/60 |
+| `normal-unarmed-shambler` | normal | 10/10 | 0 | 10/10 |
+| `happy-veteran-pair` | happy | 10/10 | 0 | 20/20 |
+| `road-horde-limp` | doom | 1/10 | 91 | 1/456 |
+| `road-horde-limp-heavy` | doom | 0/10 | 36 | 0/456 |
+| `road-horde-arm` | doom | 10/10 | 0 | 0/480 |
+| `road-horde-hurt` | doom | 0/10 | 49 | 0/472 |
+| `road-horde-random` | doom | 3/10 | 71 | 0/480 |
+| `normal-trio-limp` | normal | 10/10 | 0 | 30/30 |
+| `normal-trio-limp-heavy` | normal | 10/10 | 0 | 25/30 |
+| `normal-trio-arm` | normal | 10/10 | 0 | 8/30 |
+| `normal-trio-hurt` | normal | 10/10 | 0 | 5/30 |
+| `normal-trio-random` | normal | 10/10 | 0 | 13/30 |
+| `normal-fast-pair-limp` | normal | 10/10 | 0 | 20/20 |
+| `normal-fast-pair-limp-heavy` | normal | 10/10 | 0 | 14/20 |
+| `normal-fast-pair-arm` | normal | 10/10 | 0 | 4/20 |
+| `normal-fast-pair-hurt` | normal | 10/10 | 0 | 2/20 |
+| `normal-fast-pair-random` | normal | 10/10 | 0 | 9/20 |
+| `shake-shamblers` | doom | 10/10 | 0 | 0/40 |
+| `shake-fast` | doom | 8/10 | 0 | 0/30 |
+
+The timing fixture uses the installed Kahlua interpreter, vanilla action constructors and the production proof view. It advances 100 hunting shamblers on each tactics turn and varies condition and sharpness across the inventory. Pass `measure` as the script argument to `test_weapon.lua` for the time from the first snapshot to the queue. The arming samples include search, proof and handoff calls. The separate fixture measurements also include the synthetic snapshot construction. CPU time measures the interpreter thread and wall time includes JVM and host scheduling. The 100-profile case also took 7.60 s at 30 Hz and 3.80 s at 60 Hz in an earlier wall-clock run.
+
+| Simulated FPS | Known zombies | Distinct weapons | Frames to queue | Simulated seconds | Arming CPU p95 (ms) | Largest arming CPU frame (ms) | Arming wall p95 (ms) | Largest arming wall frame (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | 100 | 20 | 24 | 0.80 | 12.838 | 16.171 | 19.153 | 23.585 |
+| 30 | 100 | 100 | 90 | 3.00 | 14.227 | 16.309 | 23.811 | 27.464 |
+| 60 | 100 | 20 | 48 | 0.80 | 5.807 | 8.310 | 11.010 | 11.588 |
+| 60 | 100 | 100 | 132 | 2.20 | 8.190 | 8.276 | 12.927 | 33.291 |
 
 **A lab bug that stopped a run.** The server fixture's new `drop` command was written above the table it joins, so the fixture failed as it loaded and no scenario of run p29 started. `zw-lab unit` now checks the fixtures' globals too (`tests/unit/fixture-globals.txt`).
 

@@ -18,6 +18,7 @@ local Route = require "ZedWatch/Route"
 local Gait = require "ZedWatch/Gait"
 local Sense = require "ZedWatch/Sense"
 local Motor = require "ZedWatch/Motor"
+local Order = require "ZedWatch/Order"
 
 local Fight = {}
 
@@ -54,11 +55,14 @@ local function approaching(f, e, t)
 end
 
 -- Mark the snapshot's entries of zombies lately found unreachable.
-local function markUnreachable(f, entries, t)
+local function markUnreachable(f, entries, t, pause)
     for id, untilT in pairs(f.unreachable) do
         if untilT <= t then f.unreachable[id] = nil end
     end
-    for _, e in ipairs(entries) do e.unreachable = f.unreachable[e.id] ~= nil or nil end
+    for _, e in ipairs(entries) do
+        if pause then pause() end
+        e.unreachable = f.unreachable[e.id] ~= nil or nil
+    end
 end
 
 local function statsFor(f, name)
@@ -536,10 +540,12 @@ end
 
 -- Brain's view of the moment (see Brain.lua): the snapshot, the survivor's state, the
 -- weapon as this session knows it, the character, the fighting level, the escape route.
-function Fight.view(ctl, player, snap, s, t, exit)
+function Fight.view(ctl, player, snap, s, t, exit, pause, armingProfile)
     local f = ctl.fight
-    markUnreachable(f, s.all, t)
-    local prof, learned = Fight.profile(ctl, player)
+    markUnreachable(f, s.all, t, pause)
+    local prof, learned = armingProfile, nil
+    if not prof then prof, learned = Fight.profile(ctl, player) end
+    if pause then pause() end
     local R = Rules.doom
     local busy = 0
     local recoil, free = Sense.recoilLeft(player), Sense.canAct(player)
@@ -547,6 +553,7 @@ function Fight.view(ctl, player, snap, s, t, exit)
     -- at the floor keeps the body from turning instead.
     local up, shoving, floor = Sense.guarding(player)
     local strikeIn, shoveIn = Sense.strikeIn(player, f.handLast)
+    if pause then pause() end
     if recoil then
         busy = recoil
         strikeIn, shoveIn = math.max(busy, strikeIn), math.max(busy, shoveIn)
@@ -833,81 +840,431 @@ function Fight.treat(ctl, player, s, t)
     return true
 end
 
--- When nobody is pursuing, forecast the zombies the client actually knows on this floor
--- as possible arrivals. Keep their positions, kinds, and barriers without marking them as pursuers.
-function Fight.reference(v)
-    return setmetatable({ weaponReference = true }, { __index = v })
+-- Work quota is elapsed milliseconds, checked between candidates, inventory entries,
+-- zombies and probability terms. Java calls and vanilla action construction are atomic.
+Fight.ARM_SLICE_MS = 2
+
+local function armContext(ctl, player, me, s, t, pause)
+    local sight = Sense.sight(me.z, true)
+    local ctx = Planner.weaponContext(me, s, function(x, y, zx, zy, z)
+        local untilT = ctl.fight.unreachable[z.id]
+        return (not untilT or untilT <= t) and (not sight or sight(x, y, zx, zy))
+    end, pause)
+    ctx.canMove = canMove(me.z)
+    ctx.walk = ctl.model:playerSpeed("walk")
+    ctx.moving = ctl.moving
+    ctx.chasing = Sense.armChasing(player, ctx.chasing)
+    local z = ctx.nearest
+    if z and z.dist <= Rules.engine.lungeRange then ctx.rear = Sense.armRear(player, z) end
+    return ctx
 end
 
-local function armOutcome(c)
-    if not c.play then return "cannot draw before contact" end
-    local p = c.play
-    return string.format("safe=%s depleted=%s kills=%d/%d (doom/normal) damage=%.2f clear=%.2fs endurance=%.3f " ..
-        "hits=%d wear budget=%g ready after two fights=%.2f%% kill rate=%.3f", tostring(p.safe), tostring(p.breaks),
-        p.doomKills, p.kills, p.dealt, p.cleared, p.spent, p.contacts, p.hitsLeft, 100 * p.reserve, p.rate)
-end
-
--- Draw only if the forecast is better than continuing with the item already in hand.
-function Fight.arm(ctl, player, snap, s, t)
-    if not ctl.opts.swapWeapons or t < (ctl.fight.armRetryT or 0) then return false end
-    ctl.fight.armRetryT = t + Fight.ARM_INTERVAL
-    local held = player:getPrimaryHandItem()
-    local judged = Sense.weaponSources(player)
-    if not (ctl.opts.debug or ctl.opts.decisionLog) and (#judged == 0 or (#judged == 1 and judged[1].item == held)) then return false end
-    local v = Fight.view(ctl, player, snap, s, t)
-    if #s.engaged == 0 then v = Fight.reference(v) end
-    local time = (s.minTtc or math.huge) - Rules.engine.think
-    local incumbent
-    for _, c in ipairs(judged) do
-        local both
-        if c.item == held then c.seconds = 0 else c.seconds, both = Motor.fetchSeconds(player, c.item) end
-        if c.seconds < time or c.item == held then
-            c.prof = Sense.weaponProfile(player, c.item, both)
-            local character = c.prof.character
-            if c.item == held and character and character.engineSpeed then
-                -- Carry the measured share into the formula when the forecast changes moodle.
-                character.privateShare = Sense.privateShare(player)
-            end
-            local hits, wear = Sense.hitsLeft(player, c.item)
-            c.prof.wear = wear
-            local learned = Combat.learned(ctl.fight.stats[c.prof.name]) or 1
-            local candidate = setmetatable({ learned = learned }, { __index = v })
-            c.play = Planner.weaponPlay(candidate, c.prof, hits, c.seconds)
-            if c.item == held then incumbent = c end
+-- Copies of an item can share work only when their live combat inputs match.
+local function sameWeaponProfile(a, b)
+    for key, value in pairs(a) do
+        if key ~= "item" and value ~= b[key]
+            and (type(value) ~= "table" or type(b[key]) ~= "table" or not sameWeaponProfile(value, b[key])) then
+            return false
         end
+    end
+    for key in pairs(b) do
+        if key ~= "item" and a[key] == nil then return false end
+    end
+    return true
+end
+
+-- Reprice only the queued actions when the live draw window changes. Evaluate
+-- the strongest remaining candidate after each refused proof.
+local function rankWeapons(job, ctx, pursuit, pause, rejected)
+    local incumbent, candidates = job.incumbent, job.candidates
+    incumbent.value = ctx.incumbent or Planner.weaponValue(ctx, incumbent.prof, 0, pause)
+    ctx.incumbent = incumbent.value
+    if not ctx.keepScore then
+        ctx.keepScore = incumbent.value.score
+        if incumbent.value.uncertainSweep then
+            local favourable = Planner.weaponValue(ctx, incumbent.prof, 0, pause, nil, true)
+            ctx.keepScore = math.max(ctx.keepScore, favourable.score)
+        end
+    end
+    local best, values = incumbent, {}
+    ctx.nextDraw = math.huge
+    local lead = ctx.lead
+    if lead and not (rejected and lead.rejected) and lead.context == ctx and lead.value
+        and lead.seconds < Planner.weaponDeadline(ctx, lead.prof, pursuit) then best = lead end
+    for _, c in ipairs(candidates) do
+        pause()
+        if not c.current and c.prof and not (rejected and c.rejected) then
+            c.deadline = Planner.weaponDeadline(ctx, c.prof, pursuit)
+            if c.seconds < c.deadline then
+                local kind = c.item:getFullType()
+                local copies = values[kind] or {}
+                values[kind] = copies
+                local bound = math.max(best.value.score, ctx.keepScore)
+                local value = c.context == ctx and c.value and (not c.value.bounded or c.value.bounded < bound)
+                    and c.value or nil
+                for _, other in ipairs(copies) do
+                    pause()
+                    if c.seconds == other.seconds and sameWeaponProfile(c.prof, other.prof) then
+                        value = other.value
+                        break
+                    end
+                end
+                c.value = value or Planner.weaponValue(ctx, c.prof, c.seconds, pause, bound)
+                c.context = ctx
+                copies[#copies + 1] = c
+                if not c.value.bounded and c.value.score >= ctx.keepScore and Planner.betterWeapon(c, best) then best = c end
+            else
+                ctx.nextDraw = math.min(ctx.nextDraw, c.seconds + Rules.engine.think)
+                c.value, c.context = nil, nil
+                if rejected then c.rejected = "draw skipped as contact closed" end
+            end
+        end
+    end
+    ctx.lead = best ~= incumbent and best or nil
+    return best
+end
+
+local function armSearch(job, ctl, player, s, pause)
+    local ctx = armContext(ctl, player, job.me, s, job.started, pause)
+    job.ctx = ctx
+    local share = Sense.privateShare(player) or 1
+    local candidates = Sense.weaponSources(player, pause)
+    local held, off = job.held, job.off
+    local incumbent
+    for _, c in ipairs(candidates) do
+        pause()
+        if c.item == held then
+            c.seconds, c.current = 0, true
+            c.prof = Sense.weaponProfile(player, held, nil, share)
+            incumbent = c
+            break
+        end
+    end
+    if incumbent and incumbent.prof.twoHanded and off ~= held then
+        candidates[#candidates + 1] = { item = held, source = Sense.SOURCES.hands }
     end
     if not incumbent then
-        local hands = { prof = Sense.unarmed(player), source = 0, seconds = 0 }
-        hands.play = Planner.weaponPlay(setmetatable({ learned = 1 }, { __index = v }), hands.prof)
-        judged[#judged + 1], incumbent = hands, hands
+        incumbent = { prof = Sense.unarmed(player), current = true, seconds = 0, source = 0 }
+        candidates[#candidates + 1] = incumbent
     end
-    local alternative
-    for _, c in ipairs(judged) do
-        if c.play and c ~= incumbent and (not alternative or Planner.betterWeapon(c, alternative)) then alternative = c end
+    local ping = Sense.armPing()
+    if incumbent.item then
+        pause()
+        local redraw, _, actions = Motor.armPrice(player, incumbent.item, false, ping)
+        job.redrawActions = actions
+        if redraw < math.huge then ctx.redraw = redraw + Rules.engine.think end
     end
-    local best, compared = incumbent, alternative
-    if alternative and Planner.betterWeapon(alternative, incumbent) then best, compared = alternative, incumbent end
-    if ctl.opts.debug or ctl.opts.decisionLog then
-        local parts = {}
-        for _, c in ipairs(judged) do
-            parts[#parts + 1] = string.format("%s@%d draw=%.2fs %s", c.prof and c.prof.name or c.item:getType(), c.source,
-                c.seconds, armOutcome(c))
+    for _, c in ipairs(candidates) do
+        pause()
+        if not c.current then
+            c.container = c.item:getOutermostContainer()
+            c.storage = c.item:getContainer()
+            c.seconds, c.both, c.actions = Motor.armPrice(player, c.item, c.source == Sense.SOURCES.attached, ping)
+            pause()
+            if c.seconds < math.huge then
+                c.prof = Sense.weaponProfile(player, c.item, c.both, share)
+                c.grip = c.both
+                c.priority = Planner.weaponPriority(ctx, c.prof)
+            end
         end
-        local better, reason
-        if compared then better, reason = Planner.betterWeapon(best, compared) end
-        if not compared then reason = "only available choice"
-        elseif not better then reason = "equal forecast, keeps current choice" end
-        log(string.format("arm: %s %s, %d known on this floor, %d played, %s%s | %s", best == incumbent and "keep" or "draw",
-            best.prof.name, #(s.population or s.all), best.play.known, reason,
-            compared and (" over " .. compared.prof.name) or "", table.concat(parts, " | ")))
     end
-    if best == incumbent then return false end
+    Order.sort(candidates, function(a, b) return (a.priority or 0) > (b.priority or 0) end, pause)
+    job.incumbent, job.candidates = incumbent, candidates
+    job.choice = rankWeapons(job, ctx, s.armTtc or s.minTtc, pause)
+    coroutine.yield()
+    if ctl.opts.debug or ctl.opts.decisionLog then
+        local best = job.selected or job.incumbent
+        log(string.format("arm: %s %s, %d reachable targets", job.outcome, best.prof.name, #ctx.targets))
+        for _, c in ipairs(candidates) do
+            pause()
+            if c ~= best then
+                local name = c.prof and c.prof.name or c.item:getType()
+                if c.rejected then
+                    log(string.format("arm: %s over %s: %s", best.prof.name, name, c.rejected))
+                elseif c.value then
+                    local _, reason = Planner.betterWeapon(best, c)
+                    log(string.format("arm: %s over %s (%s%s): value %.3f vs %.3f, first clear %.1f%% vs %.1f%%, contacts %d vs %d, elapsed %.1fs vs %.1fs, draw charged %.2fs vs %.2fs, redraw risk %.2fs vs %.2fs",
+                        best.prof.name, name, c.value.reason and (c.value.reason .. "; ") or "", reason,
+                        best.value.score, c.value.score, 100 * best.value.ready, 100 * c.value.ready,
+                        best.value.contacts, c.value.contacts, best.value.elapsed or 0, c.value.elapsed or 0,
+                        best.value.draw or 0, c.value.draw or 0, best.value.redraw or 0, c.value.redraw or 0))
+                elseif c.seconds == math.huge then
+                    log(string.format("arm: %s over %s: unknown draw duration", best.prof.name, name))
+                else
+                    log(string.format("arm: %s over %s: %.2fs draw does not fit %.2fs to contact", best.prof.name, name, c.seconds, c.deadline))
+                end
+            end
+        end
+    end
+end
+
+local function armPause(job)
+    local now = getTimestampMs()
+    if now < job.sliceStart or now - job.sliceStart >= job.sliceBudget then coroutine.yield() end
+end
+
+-- Called once per frame. Score, check the stop and log in slices. Only the
+-- tactics turn may queue a draw.
+function Fight.armStep(ctl, t, budget)
+    local f = ctl.fight
+    local job = f.arming
+    if not job then return end
+    if not ctl.opts.swapWeapons or (t and not job.outcome and t < job.started) then
+        f.arming = nil
+        return
+    end
+    local proof = job.proof
+    if job.choice and not job.outcome and (not proof or proof.done) then return end
+    job.sliceStart = getTimestampMs()
+    job.sliceBudget = budget or math.max(Fight.ARM_SLICE_MS, (ctl.frameMs or 16) / 2)
+    local co = proof and not proof.done and proof.co or job.co
+    local ok, err = coroutine.resume(co)
+    if not ok or (co == job.co and coroutine.status(co) == "dead") then f.arming = nil end
+    if not ok then log("arming check failed:", tostring(err)) end
+end
+
+-- Admission and an action under way use the same reachable idle arrivals.
+-- Threat.all is bounded; any still-earlier unclassified tail remains a
+-- conservative veto, including when the first sixty all stand behind walls.
+function Fight.armContact(snap, s, limit, skip, finishBy)
+    local me = snap.me
+    local first = math.min(s.armTtc or s.minTtc or math.huge, s.armIdleTail or math.huge)
+    local sight
+    for _, z in ipairs(s.all) do
+        if z.id ~= skip and not (z.hunting or z.engaged or z.otherFloor or z.dead or z.shutOut) then
+            local arrival = z.armArrival or Threat.reachTime(me, z)
+            if arrival <= limit and arrival < first then
+                -- An unchecked arrival must still be treated as reachable.
+                if finishBy and getTimestampMs() >= finishBy then return 0 end
+                if sight == nil then sight = Sense.sight(me.z, true) or false end
+                if not sight or sight(me.x, me.y, z.x, z.y) then first = arrival end
+            end
+        end
+    end
+    return first
+end
+
+local function sameEncounter(a, b, pause)
+    if a.me.x ~= b.me.x or a.me.y ~= b.me.y or a.me.endurance ~= b.me.endurance
+        or a.me.canStomp ~= b.me.canStomp or a.rear ~= b.rear or a.moving ~= b.moving
+        or a.walk ~= b.walk or a.chasing ~= b.chasing or a.redraw ~= b.redraw
+        or #a.targets ~= #b.targets then return false end
+    for i, old in ipairs(a.targets) do
+        pause()
+        local new = b.targets[i]
+        if old.id ~= new.id or old.x ~= new.x or old.y ~= new.y or old.down ~= new.down or old.crawling ~= new.crawling
+            or old.prone ~= new.prone or old.health ~= new.health or old.hits ~= new.hits or old.speed ~= new.speed
+            or old.lunge ~= new.lunge or old.pose ~= new.pose or old.hx ~= new.hx or old.hy ~= new.hy
+            or old.takes ~= new.takes or old.takesHead ~= new.takesHead or old.takesLegs ~= new.takesLegs
+            or a.arrival[old] ~= b.arrival[new] then return false end
+    end
+    return true
+end
+
+-- Pricing and admitting any candidate share the same budget as the score.
+-- Unlike the score, the continuation plays the complete threat population.
+local function armProve(job, proof, ctl, player, snap, s)
+    local function pause() armPause(job) end
+    local live = armContext(ctl, player, snap.me, s, proof.at, pause)
+    local view = Fight.view(ctl, player, snap, s, proof.at, nil, pause, job.incumbent.prof)
+    local seen = {}
+    local hold = not proof.plan or proof.plan.kind == "hold"
+    local handoff = Rules.engine.think + Rules.doom.timing
+    for _, z in ipairs(s.population or s.all) do
+        pause()
+        seen[z.id] = z
+    end
+    proof.seen = seen
+    proof.arrivals = {}
+    for _, z in ipairs(live.targets) do
+        pause()
+        proof.arrivals[z.id] = live.arrival[z] - live.time
+    end
+    proof.first = live.nearest and live.nearest.id
+    view.armProof = true
+    view.armVisible = hold and Sense.sight(snap.me.z, true) or nil
+    local ping = Sense.armPing()
+    live.redraw = job.ctx.redraw
+    if job.redrawActions then
+        pause()
+        local seconds = Motor.armDuration(job.redrawActions, job.incumbent.item, ping)
+        live.redraw = seconds < math.huge and seconds + Rules.engine.think or nil
+    end
+    local same = sameEncounter(job.ctx, live, pause)
+    for _, c in ipairs(job.candidates) do
+        pause()
+        c.rejected = nil
+        if c.prof and not c.current then
+            local seconds = c.seconds
+            if c.storage == c.item:getContainer() and c.actions then
+                c.seconds, c.both = Motor.armDuration(c.actions, c.item, ping)
+            else
+                c.storage = c.item:getContainer()
+                c.seconds, c.both, c.actions = Motor.armPrice(player, c.item, c.source == Sense.SOURCES.attached, ping)
+            end
+            if seconds ~= c.seconds then c.context = nil end
+        end
+    end
+    if same then live = job.ctx end
+    local pursuit = math.min(s.armTtc or s.minTtc or math.huge, s.armIdleTail or math.huge)
+    local reserve = hold and Rollout.HORIZON or nil
+    while true do
+        local c = rankWeapons(job, live, pursuit, pause, true)
+        if c == job.incumbent then break end
+        local available = c.container == c.item:getOutermostContainer() and Sense.armWeaponCurrent(player, c.prof)
+        if c.source == Sense.SOURCES.nearby then
+            available = available and math.floor(job.me.x) == math.floor(snap.me.x)
+                and math.floor(job.me.y) == math.floor(snap.me.y)
+        end
+        if available then
+            local storage = c.item:getContainer()
+            local seconds, both, actions = Motor.armPrice(player, c.item, c.source == Sense.SOURCES.attached, ping)
+            local deadline = Planner.weaponDeadline(live, c.prof, pursuit)
+            if both ~= c.grip then
+                c.rejected = "draw grip changed"
+            elseif seconds >= deadline then
+                c.rejected = "draw skipped as contact closed"
+            elseif seconds ~= c.seconds then
+                -- Fresh actions can have a different price. Compare at that
+                -- price before proving a stop for this candidate.
+                c.seconds, c.actions, c.storage, c.context = seconds, actions, storage, nil
+            elseif c.value.rear and (not Planner.weaponRear(live, c.prof)
+                or not Sense.armRear(player, live.nearest, c.prof.minRange)) then
+                c.rejected = "rear opening closed"
+            else
+                view.prof, view.character, view.learned = c.prof, c.prof.character, nil
+                local walking = proof.moving and proof.plan and proof.plan.kind == "go"
+                local safe, position, slack = Planner.drawSafe(view, proof.plan,
+                    seconds + (walking and Rules.doom.timing or handoff), pause, walking, reserve, proof.lead)
+                if safe then
+                    proof.choice, proof.seconds, proof.actions, proof.position = c, seconds, actions, position
+                    proof.storage, proof.rear = storage, c.value.rear and live.nearest or nil
+                    proof.untilT = proof.at + (proof.lead or Rules.engine.think) + Rules.doom.timing + (slack or 0)
+                    proof.nextDraw = live.nextDraw
+                    break
+                end
+                c.rejected = "draw skipped because the stopped plan was unsafe"
+            end
+        else
+            c.rejected = "weapon or its condition changed"
+        end
+    end
+    job.ctx = live
+    -- A refusal authorizes no action. It stays valid while the scene and
+    -- plan match, even if checking all the candidates ran past a think.
+    if not proof.choice then proof.untilT = math.huge end
+    proof.done = true
+end
+
+function Fight.arm(ctl, player, snap, s, t)
+    local f = ctl.fight
+    if not ctl.opts.swapWeapons then f.arming = nil; return false end
+    local job = f.arming
+    local deadline = (s.armTtc or s.minTtc or math.huge) - Rules.engine.think
+    local held, off = player:getPrimaryHandItem(), player:getSecondaryHandItem()
+    if job and not job.outcome then
+        local nearest = s.nearest or math.huge
+        if t < job.started or Sense.armRevision() ~= job.revision
+            or held ~= job.held or off ~= job.off or snap.me.z ~= job.me.z
+            or snap.me.panic ~= job.me.panic or snap.me.heavyLoad ~= job.me.heavyLoad
+            or Rules.enduranceLevel(snap.me.endurance) ~= Rules.enduranceLevel(job.me.endurance)
+            or (nearest < Rules.engine.lungeRange and nearest + Rules.doom.rangeMargin < job.nearest) then
+            f.arming, f.armRetryT = nil, t
+            return false
+        end
+    end
+    if not job then
+        local horde = #(s.population or s.all)
+        if deadline <= 0 or (horde == f.armHorde and Sense.armRevision() == f.armRevision
+            and t < (f.armRetryT or 0)) then return false end
+        f.armHorde, f.armRevision = horde, Sense.armRevision()
+        f.armRetryT = t + Fight.ARM_INTERVAL
+        job = { held = held, off = off, me = snap.me, started = t, nearest = s.nearest or math.huge,
+            revision = f.armRevision, summary = s }
+        job.co = coroutine.create(function()
+            armSearch(job, ctl, player, s, function() armPause(job) end)
+        end)
+        f.arming = job
+        return false
+    end
+    if not job.choice or job.outcome or (job.proof and not job.proof.done) then return false end
+    if job.choice == job.incumbent and (s == job.summary or #s.all == 0) then job.outcome = "kept"; return false end
+    local incumbent = job.incumbent.prof
+    if incumbent.wear and not Sense.armWeaponCurrent(player, incumbent) then
+        job.outcome, f.armRetryT = "selection discarded after weapon wear changed", t
+        return false
+    end
+    local proof = job.proof
+    local handoff = Rules.engine.think + Rules.doom.timing
+    local valid = proof and proof.plan == ctl.plan and proof.moving == ctl.moving and t >= proof.at and t <= (proof.untilT or proof.at + handoff)
+    if valid then
+        local me = proof.position or proof.me
+        valid = Planner.dist(me.x, me.y, snap.me.x, snap.me.y) <= Rules.doom.rangeMargin
+    end
+    if valid and s ~= proof.summary then
+        valid = s.armWitness ~= false and #(s.population or s.all) == #(proof.summary.population or proof.summary.all)
+        local first
+        for _, z in ipairs(s.all) do
+            if z.id == proof.first then first = z.armArrival or Threat.reachTime(snap.me, z); break end
+        end
+        if proof.first and not first then valid = false end
+        for _, z in ipairs(s.all) do
+            if not valid then break end
+            if not z.otherFloor then
+                local was = proof.seen[z.id]
+                local arrival = proof.arrivals[z.id]
+                if not was or not Threat.sameArmApproach(was, z, proof.me, t - proof.at)
+                    or (arrival and math.abs((z.armArrival or Threat.reachTime(snap.me, z)) - first - arrival) > Rules.doom.timing) then
+                    valid = false
+                end
+            end
+        end
+    end
+    if valid and proof.choice then
+        local finishBy = getTimestampMs() + math.max(Fight.ARM_SLICE_MS, (ctl.frameMs or 16) / 2)
+        local price = proof.actions and Motor.armDuration(proof.actions, proof.choice.item, Sense.armPing()) or proof.seconds
+        local limit = price + Rules.engine.think
+        local nextDraw = proof.nextDraw or math.huge
+        local contact = Fight.armContact(snap, s, nextDraw < math.huge and math.max(limit, nextDraw) or limit,
+            proof.rear and proof.rear.id, finishBy)
+        local competingContact = proof.rear and nextDraw < math.huge and Fight.armContact(snap, s, nextDraw, nil, finishBy) or contact
+        valid = price == proof.seconds and price < deadline and contact > limit and competingContact <= nextDraw
+    end
+    if not valid then
+        local lead
+        if proof and proof.untilT and t > proof.untilT and ctl.moving and ctl.plan == proof.plan then
+            -- A route stop must be played at the point where it will actually
+            -- happen. Allow the next proof the handoff already observed.
+            lead = t - proof.at
+        end
+        proof = { me = snap.me, at = t, plan = ctl.plan, moving = ctl.moving, summary = s, lead = lead }
+        proof.co = coroutine.create(function() armProve(job, proof, ctl, player, snap, s) end)
+        job.proof = proof
+        return false
+    end
+    local best, seconds = proof.choice, proof.seconds
+    if not best then
+        job.outcome = job.choice.rejected or "kept after checking the live encounter"
+        if job.outcome ~= "draw skipped because the stopped plan was unsafe" then f.armRetryT = t end
+        return false
+    end
+    if best.container ~= best.item:getOutermostContainer() or proof.storage ~= best.item:getContainer()
+        or not Sense.armWeaponCurrent(player, best.prof)
+        or (proof.rear and (Sense.armChasing(player, #s.engaged) > 1 or not Sense.armRear(player, proof.rear, best.prof.minRange, true))) then
+        job.proof = nil
+        return false
+    end
     Motor.stop(ctl.motor, player)
     ctl.moving = false
-    if not Motor.equip(ctl.motor, player, best.item, best.source == Sense.SOURCES.attached) then return false end
+    if not Motor.armEquip(ctl.motor, player, best.item, proof.actions) then
+        job.outcome = "draw did not queue"
+        f.armRetryT = t
+        return false
+    end
     ctl.tactic = "arm"
-    log(string.format("equipping %s from %s (%.1fs)%s", best.prof.name or "?", best.source, best.seconds,
-        held and (" over " .. tostring(held:getDisplayName())) or " (empty-handed)"))
+    f.armUntil, f.armRetryT = t + seconds, t + Fight.ARM_INTERVAL
+    job.outcome, job.selected = "drew", best
+    log(string.format("equipping %s from %s (%.1fs)", best.prof.name, best.source, seconds))
     return true
 end
 

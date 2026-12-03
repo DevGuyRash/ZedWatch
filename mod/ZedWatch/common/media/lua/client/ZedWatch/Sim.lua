@@ -137,6 +137,11 @@ function Sim.world(state, R, opts)
             dead = false },
         x0 = m0.x, y0 = m0.y, bumpBase = state.bumpBase or Rules.bumpBase(),
     }
+    if m0.endurance ~= nil then
+        w.endurance = m0.endurance
+        w.baseProf = w.prof
+        w.combatCharacter = state.character
+    end
     local me = w.me
     me.gait = m0.gait or (me.moving and Sim.gaitOf(me, sqrt(me.vx * me.vx + me.vy * me.vy)) or 0)
     for i, z in ipairs(state.zeds) do
@@ -660,7 +665,28 @@ function Sim.timed(prof, R)
     return p
 end
 
-local function timingOf(w) return w.prof end
+local function timingOf(w)
+    if w.endurance == nil or w.pending then return w.prof end
+    local level = Rules.enduranceLevel(w.endurance)
+    if w.enduranceLevel == level then return w.prof end
+    local p, c = {}, {}
+    for key, value in pairs(w.baseProf) do p[key] = value end
+    for key, value in pairs(w.combatCharacter or {}) do c[key] = value end
+    c.endurance = level
+    -- A sampled speed is for the live endurance level only.
+    if w.enduranceLevel ~= nil then c.engineSpeed = nil end
+    for key, value in pairs(Rules.timed(p, c, w.R)) do p[key] = value end
+    local scale = Rules.enduranceDamage(w.endurance)
+    p.damage = (w.baseProf.damage or 0) * scale
+    p.stomp = w.baseProf.stomp and w.baseProf.stomp * scale
+    w.prof, w.enduranceLevel = p, level
+    return p
+end
+
+local function spendEndurance(w, cost)
+    w.out.effort = w.out.effort + cost
+    if w.endurance ~= nil then w.endurance = math.max(0, w.endurance - cost) end
+end
 
 -- How near zombie z comes, at pace v: one that has seen us long enough stops to bite as it has us in reach.
 local function bitesFrom(R, z, v)
@@ -731,14 +757,6 @@ Sim.sees = sees
 -- A weapon blow's reach on a zombie on the floor: a little further than on a standing one.
 Sim.floorReach = Rules.floorReach
 
--- How zombie z on the floor lies: its pose and where its head is toward, seen from a survivor to
--- whom it is toward (ux, uy).
-local function lying(z, ux, uy)
-    if z.hx then return z.pose or (z.crawling and "crawl") or "back", z.hx, z.hy end
-    if z.crawling then return "crawl", -ux, -uy end
-    return "back", ux, uy
-end
-
 -- Does the survivor (`me`: where it stands and faces) stand on zombie z, lying on the floor, by the engine's test
 -- (Rules.pinReach): a point of its step, ahead of it along its facing, near enough one of the bones it looks for?
 local function standsOn(R, me, z)
@@ -746,7 +764,7 @@ local function standsOn(R, me, z)
     local d = sqrt(dx * dx + dy * dy)
     local ux, uy = me.fx or 1, me.fy or 0
     if d > 1e-6 then ux, uy = dx / d, dy / d end
-    local pose, hx, hy = lying(z, ux, uy)
+    local pose, hx, hy = Rules.floorPose(z, ux, uy)
     local bones = Rules.facts.poses[pose] or Rules.facts.poses.back
     local scale, n, ahead = R.modelScale, R.pinSamples, R.pinAhead
     for b = 1, #R.pinReach do
@@ -766,7 +784,7 @@ Sim.standsOn = standsOn
 -- its head or its body, or its head alone (Rules.floorPart's line, the pose's bones taken on its axis).
 local function meets(prof, R, z, ux, uy, headOnly)
     local length = prof.unarmed and R.stompLength or (prof.length or Sim.LENGTH) + R.floorLength
-    local pose, hx, hy = lying(z, ux, uy)
+    local pose, hx, hy = Rules.floorPose(z, ux, uy)
     local bones = Rules.facts.poses[pose] or Rules.facts.poses.back
     local c, sn = hx * ux + hy * uy, hx * uy - hy * ux
     local best = 0
@@ -799,7 +817,7 @@ function Sim.headReachOf(prof, R, z, ux, uy)
 end
 
 -- A weapon's length when its own is not known: the item script's default.
-Sim.LENGTH = 0.4
+Sim.LENGTH = Rules.weaponLength
 
 -- The least dot with where the survivor looks that a strike of `kind` ("swing", "shove" or
 -- "stomp") takes a zombie at (Rules.engine.proneCone): the weapon's MinAngle, bare hands' for
@@ -1042,7 +1060,7 @@ function Sim.act(w, a, at, pressed)
         w.pending = { t = t + hitAt, kind = "swing", z = z, floor = floor ~= nil, void = void,
             early = (not w.rng) and math.min(t + hitAt, pressed + hitEarly) or nil,
             slow = not a.triggered and Sim.slowAt(w) or nil }
-        out.effort = out.effort + (prof.endurance or 0.01)
+        spendEndurance(w, prof.endurance or 0.01)
     elseif a.kind == "shove" then
         -- A shove guards as a swing does (by the shove flag), and voids a share of side bites
         -- too. Turned toward its zombie, it hits whatever is in its cone and reach when it
@@ -1056,7 +1074,7 @@ function Sim.act(w, a, at, pressed)
         -- must have come round by then too.
         w.pending = { t = t + prof.shoveHitAt, kind = "shove", z = z, slow = not a.triggered and Sim.slowAt(w) or nil,
             early = (not w.rng) and pressed + prof.shoveHitAt or nil }
-        out.effort = out.effort + (prof.endurance or 0.01) * 0.5
+        spendEndurance(w, (prof.endurance or 0.01) * 0.5)
     elseif a.kind == "stomp" then
         standAt(w, t); face(w, z, t)
         me.free, me.guard, me.floor, me.shoving = t + R.stompTime, 0, true, false
@@ -1064,7 +1082,7 @@ function Sim.act(w, a, at, pressed)
         me.strikeFrom, me.shoveFrom = me.free + R.stompDelay / R.delayRate, me.free + R.stompDelay / R.delayRate
         me.till = me.free
         w.pending = { t = t + R.stompHit, kind = "stomp", z = floor, void = void, early = (not w.rng) and pressed + R.stompHit or nil }
-        out.effort = out.effort + (prof.endurance or 0.01)
+        spendEndurance(w, prof.endurance or 0.01)
     elseif a.kind == "ambush" then
         -- Hold still facing it; the blow starts the moment it would land inside reach and the
         -- cone of where the survivor looks (see the trigger in Sim.step).
@@ -1128,11 +1146,9 @@ local biteStep -- (below)
 -- k-th of the first's.
 local function blowDamage(w, d, k)
     local prof, R = w.prof, w.R
-    local maxRange = prof.maxRange or prof.range
-    local at = prof.damageAt or (prof.range - R.rangeMargin)
     -- (Where critical blows are rolled, the others do what the formula says, and not a share measured over both.)
     local share = (w.rng and (R.crits or 0) > 0) and 1 or R.damage
-    return prof.damage * share * Rules.rangeDel(d, maxRange) / Rules.rangeDel(at, maxRange) / (k or 1)
+    return Rules.weaponBlow(prof, d, k, R, nil, share)
 end
 
 -- The damage a floor blow (bare-handed, a stomp) does zombie z, `d` tiles off, the k-th it takes, pressed
@@ -1140,30 +1156,7 @@ end
 -- sides and of a little farther off; by its clothes there, and by the blows it has taken.
 function Sim.floorBlow(w, z, d, k)
     local R, me, prof = w.R, w.me, w.prof
-    local dx, dy = z.x - me.x, z.y - me.y
-    local l = sqrt(dx * dx + dy * dy)
-    local ux, uy = me.fx, me.fy
-    if l > 1e-6 then ux, uy = dx / l, dy / l end
-    local pose, hx, hy = lying(z, ux, uy)
-    local length = not prof.unarmed and (prof.length or Sim.LENGTH) or nil
-    local least
-    local function part(off, mirror)
-        local p = Rules.floorPart(pose, hx, hy, ux * off, uy * off, ux, uy, length, mirror, R)
-        local v = 0
-        if p then v = R.partDamage[p] * (p == "head" and z.takesHead or p == "legs" and z.takesLegs or z.takes) end
-        if not least or v < least then least = v end
-    end
-    part(d, 1)
-    if not w.rng then
-        part(d, -1); part(d + R.rangeMargin, 1); part(d + R.rangeMargin, -1)
-    end
-    local dmg
-    if prof.unarmed then
-        dmg = (prof.stomp or Rules.stomp(nil, R)) * Rules.rangeDel(d, prof.maxRange or prof.range or 1)
-    else
-        dmg = blowDamage(w, d, k) * math.max(R.floorBonus, prof.critMultiplier or 0)
-    end
-    return dmg * least * Rules.hitWeight(z.hits + 1, R)
+    return Rules.floorBlow(prof, z, me, d, k, R, nil, w.rng) * Rules.hitWeight(z.hits + 1, R)
 end
 
 -- The damage a standing blow does zombie z, `d` tiles off, the k-th in its hit list: by what its
@@ -1325,7 +1318,8 @@ local function finds(w, p, at)
             local d0 = sqrt(dx * dx + dy * dy)
             local d = distAt(w, z, d0, at)
             local upTo = swing and prof.range - R.rangeMargin - z.loose or R.shoveReach
-            if d <= upTo + Sim.leanOf(w, z) and (d0 < 1e-6 or (dx * lx + dy * ly) / d0 >= cone - 1e-9) and sees(w, z) then
+            local dot = d0 < 1e-6 and 1 or (dx * lx + dy * ly) / d0
+            if d <= upTo + Sim.leanOf(w, z) and dot >= cone - 1e-9 and (not swing or dot <= (prof.maxAngle or 1) + 1e-9) and sees(w, z) then
                 found[z] = d
             end
         end
@@ -1349,6 +1343,7 @@ local function resolve(w, p)
                     -- (Coming nearer or not, it may land on another part of it.)
                     local dmg = Sim.floorBlow(w, z, distAt(w, z, dist(z.x, z.y, me.x, me.y), p.t), k)
                     hit(w, z, soonest and math.min(dmg, Sim.floorBlow(w, z, soonest, k)) or dmg, false, p.t)
+                    if k > 1 and prof.hitEndurance then spendEndurance(w, prof.hitEndurance) end
                 end
             end
             return
@@ -1370,7 +1365,8 @@ local function resolve(w, p)
             local z = list[k].z
             local dmg = standingBlow(w, z, list[k].d, k)
             if p.found then dmg = math.min(dmg, standingBlow(w, z, p.found[z], k)) end
-            hit(w, z, dmg * (crit and math.max(R.critLeast, prof.critMultiplier or 0) or 1), true, p.t, crit)
+            hit(w, z, dmg * (crit and Rules.weaponCriticalMultiplier(prof, R) or 1), true, p.t, crit)
+            if k > 1 and prof.hitEndurance then spendEndurance(w, prof.hitEndurance) end
         end
     elseif p.kind == "shove" then
         -- The nearest standing zombies (its most hits) it finds, as a swing does.

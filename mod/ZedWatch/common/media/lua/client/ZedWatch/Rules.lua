@@ -902,11 +902,125 @@ function Rules.damage(minDamage, maxDamage, level, R, mods)
         * R.zombiesReceive * R.meleeReduction
 end
 
+-- The profile describes the first contact at damageAt. Sim and the arming
+-- estimate share the reach adjustment, hit-list split and floor multiplier.
+function Rules.weaponBlow(prof, distance, rank, R, base, share)
+    local reach = prof.maxRange or prof.range
+    local at = prof.damageAt or (prof.range - R.rangeMargin)
+    return (base or prof.damage) * (share or R.damage)
+        * Rules.rangeDel(distance, reach) / Rules.rangeDel(at, reach) / (rank or 1)
+end
+
+function Rules.weaponCriticalMultiplier(prof, R)
+    return math.max(R.critLeast, prof.critMultiplier or 0)
+end
+
+-- At each possible earlier finish, consider which single criticals would
+-- have made the contacts so far lethal. Damage and odds can change between
+-- runs as the edge and endurance change. Ignore combinations of small
+-- criticals and rolls beyond the encounter's playing window.
+function Rules.criticalSavings(health, hits, runs, multiplier, horizon, R, pause)
+    local saved, time, elapsed, clear = 0, 0, 0, 0
+    local rolls, finishes, n = {}, {}, 0
+    for _, run in ipairs(runs) do
+        for _ = 1, run.contacts do
+            pause()
+            n = n + 1
+            elapsed = elapsed + run.cycle
+            saved, time = saved + clear, time + clear * run.cycle
+            hits = hits + 1
+            local damage = run.damage * Rules.hitWeight(hits, R)
+            health = health - damage
+            if health <= 1e-9 then
+                finishes[#finishes + 1] = { contacts = n, probability = 1 - clear }
+                return saved, time, finishes
+            end
+            if elapsed <= horizon then
+                rolls[#rolls + 1] = { extra = damage * (multiplier - 1), miss = 1 - run.chance }
+                local remains = 1
+                for _, roll in ipairs(rolls) do
+                    if roll.extra >= health then remains = remains * roll.miss end
+                end
+                local now = 1 - remains
+                if now > clear then finishes[#finishes + 1] = { contacts = n, probability = now - clear } end
+                clear = now
+            else
+                -- The possible early finishes have already been collected.
+                -- The remaining ordinary work supplies the last finish.
+                local count = 0
+                for _, tail in ipairs(runs) do
+                    local next = count + tail.contacts
+                    local rest = math.max(0, next - math.max(n, count))
+                    time = time + rest * clear * tail.cycle
+                    count = next
+                end
+                saved = saved + (count - n) * clear
+                finishes[#finishes + 1] = { contacts = count, probability = 1 - clear }
+                return saved, time, finishes
+            end
+        end
+    end
+    return saved, time, finishes
+end
+
+function Rules.weaponFloorMultiplier(prof, R)
+    return math.max(R.floorBonus, prof.critMultiplier or 0)
+end
+
+-- The pose and covered part used by a floor contact, shared with Sim.
+Rules.weaponLength = 0.4
+function Rules.floorPose(z, ux, uy)
+    if z.hx then return z.pose or (z.crawling and "crawl") or "back", z.hx, z.hy end
+    if z.crawling then return "crawl", -ux, -uy end
+    return "back", ux, uy
+end
+
+function Rules.floorBlow(prof, z, me, d, k, R, base, rng)
+    local dx, dy = z.x - me.x, z.y - me.y
+    local length = math.sqrt(dx * dx + dy * dy)
+    local ux, uy = me.fx or 1, me.fy or 0
+    if length > 1e-6 then ux, uy = dx / length, dy / length end
+    local pose, hx, hy = Rules.floorPose(z, ux, uy)
+    local tool = not prof.unarmed and (prof.length or Rules.weaponLength) or nil
+    local least
+    local function part(off, mirror)
+        local p = Rules.floorPart(pose, hx, hy, ux * off, uy * off, ux, uy, tool, mirror, R)
+        local v = p and R.partDamage[p] * ((p == "head" and z.takesHead or p == "legs" and z.takesLegs or z.takes) or 1) or 0
+        if not least or v < least then least = v end
+    end
+    part(d, 1)
+    if not rng then
+        part(d, -1); part(d + R.rangeMargin, 1); part(d + R.rangeMargin, -1)
+    end
+    local damage
+    if prof.unarmed then
+        damage = (prof.stomp or Rules.stomp(nil, R)) * Rules.rangeDel(d, prof.maxRange or prof.range or 1)
+    else
+        local share = (rng and (R.crits or 0) > 0) and 1 or R.damage
+        damage = Rules.weaponBlow(prof, d, k, R, base, share) * Rules.weaponFloorMultiplier(prof, R)
+    end
+    return damage * least
+end
+
+-- InventoryItem.getSharpnessMultiplier scales the part above the minimum
+-- by (sharpness + 1) / 2. Recover that part from the actual item's live damage.
+function Rules.edgeDamage(minimum, maximum, originalEdge, edge)
+    return minimum + (maximum - minimum) * (1 + edge) / (1 + originalEdge)
+end
+
 -- What the n-th blow a zombie takes does, over the first (Rules.engine.repeatFrom).
 function Rules.hitWeight(n, R)
     R = R or Rules.engine
     if n < R.repeatFrom then return 1 end
     return (n - R.repeatLess) * R.repeatTimes
+end
+
+-- Sum the weights of a run of contacts, allowing an estimate to change damage
+-- at an edge loss or endurance threshold without stepping every identical blow.
+function Rules.hitWeights(count, taken, R)
+    local plain = math.min(count, math.max(0, R.repeatFrom - 1 - taken))
+    local rest = count - plain
+    return plain + R.repeatTimes * rest * (taken + plain - R.repeatLess + (rest + 1) / 2)
 end
 
 -- How many blows, each doing `perBlow` but for that, take `health` off a zombie that has taken
@@ -993,7 +1107,7 @@ function Rules.swingEndurance(c)
     local swing = (weight * swingCost[3] * share * swingCost[4] + swingPenalty) * swingCost[5] * (c.trait or 1)
     local hitPenalty = c.wrongHands and weight / K.ENDURANCE_LOSS_TWO_HANDED_PENALTY_DIVISOR / K.ENDURANCE_LOSS_TWO_HANDED_PENALTY_SCALE or 0
     local hit = (weight * K.ENDURANCE_LOSS_BASE_SCALE * share * K.ENDURANCE_LOSS_WEIGHT_MODIFIER + hitPenalty) * K.ENDURANCE_LOSS_FINAL_MULTIPLIER
-    return swing + hit
+    return swing + hit, hit
 end
 
 -- The share of a blow a zombie's clothes let through where their defence is `scratch` and `bite`

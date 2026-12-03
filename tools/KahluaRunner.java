@@ -1,4 +1,6 @@
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,7 +18,9 @@ import se.krka.kahlua.vm.LuaClosure;
  * interpreter. Arguments: client Lua root, tests root, script name, then any arguments for
  * the script, which it reads as the global table {@code ARGS}. {@code require} resolves
  * module names against the client root first, then the tests root. {@code clock()} returns
- * seconds from a monotonic clock, for timing.
+ * seconds from a monotonic clock, for timing. If available, {@code cpuClock()} returns
+ * CPU seconds on the interpreter thread. {@code gameLua(path)} reads installed Lua
+ * source relative to the game's media/lua directory.
  *
  * <p>With {@code -Dzw.workers=N} (N above 1) it runs the script N times at once, each in an
  * interpreter of its own on a thread of its own, sharing nothing but {@code claim(name)}: true
@@ -76,7 +80,20 @@ public final class KahluaRunner {
         KahluaTable scriptArgs = platform.newTable();
         for (int i = 3; i < args.length; i++) scriptArgs.rawset((double) (i - 2), args[i]);
         env.rawset("ARGS", scriptArgs);
+        env.rawset("gameLua", (JavaFunction) (frame, count) -> {
+            Path base = Path.of("media", "lua").toAbsolutePath();
+            Path file = within(base, (String) frame.get(0));
+            try {
+                return frame.push(Files.readString(file));
+            } catch (IOException failure) {
+                throw new IllegalArgumentException("cannot load " + file, failure);
+            }
+        });
         env.rawset("clock", (JavaFunction) (frame, count) -> frame.push(System.nanoTime() / 1e9));
+        ThreadMXBean clock = ManagementFactory.getThreadMXBean();
+        if (clock.isCurrentThreadCpuTimeSupported() && clock.isThreadCpuTimeEnabled()) {
+            env.rawset("cpuClock", (JavaFunction) (frame, count) -> frame.push(clock.getCurrentThreadCpuTime() / 1e9));
+        }
         if (claimed != null) {
             env.rawset("claim", (JavaFunction) (frame, count) ->
                 frame.push(claimed.putIfAbsent((String) frame.get(0), Boolean.TRUE) == null));
