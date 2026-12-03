@@ -499,7 +499,9 @@ function Arena.run(sc)
                 local options
                 choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think,
                     sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks,
-                    leaves = function(c, speed) return Brain.leaves(view, c.x, c.y, speed) end })
+                    leaves = function(c, speed)
+                        return Brain.leaves(view, c.way and Route.next(c.way, mx, my) or c, speed)
+                    end })
                 planT, pursued = w.t, #s.engaged > 0
                 if trace then say("plan", choice.kind, choice.why) end
                 if trace == "explain" then
@@ -523,7 +525,7 @@ function Arena.run(sc)
                 local to = route.way and Route.next(route.way, mx, my) or route
                 -- (With a zombie at hand it does not sprint on.)
                 local gait = Gait.clear(route.gait, s.all)
-                routeGoal = { x = to.x, y = to.y, speed = model:playerSpeed(gait) }
+                routeGoal = { x = to.x, y = to.y, speed = model:playerSpeed(gait), continues = to.continues }
             else
                 routeGoal = nil
             end

@@ -487,3 +487,22 @@ T.case("a pursuer without another sighting investigates its old destination and 
     opt.noise = function() return 7 end
     T.eq(Rollout.play(c,opt).bites,1,"the audible walk leads it to the survivor")
 end)
+
+T.case("an arrived route keeps forecasting the stationary survivor", function()
+    local out = Rollout.play(cast({ zed(1, 6, 0, 4.08) }), { path = path(0, 0, 1.9, 1), gait = "walk", speed = 1.9 })
+    T.eq(out.x, 0, "stands on the arrived tile")
+    T.eq(out.lost, 0, "loses nobody")
+    T.eq(out.bites, 1, "within six tiles the sprinter closes and bites")
+    T.truthy(out.time > 1 and out.time < 3, "the sprinter closes in about 1.5 seconds before the bite")
+    local quiet = Rollout.play(cast({}), { path = path(.2, 0, 1.9, 1), gait = "walk", speed = 1.9, horizon = 1.05 })
+    T.eq(quiet.x, 0, "within Motor's arrival radius the survivor stands")
+    T.near(quiet.time, 1.05, 1e-9, "an unbitten stand is played through the requested horizon")
+end)
+
+T.case("a goal within Motor's arrival radius is arrived however far the path winds to it", function()
+    -- 0.6 tiles away in a straight line (Motor arrives within 0.7), 2.6 tiles round by the path: Motor stops at once.
+    local detour = { n = 3, x = { 0, .6, .6 }, y = { 1, 1, 0 }, t = { 1 / 1.9, 1.6 / 1.9, 2.6 / 1.9 }, length = 2.6 }
+    local out = Rollout.play(cast({}), { path = detour, gait = "walk", speed = 1.9, horizon = 1.05 })
+    T.eq(out.x, 0, "stands where it is")
+    T.eq(out.y, 0, "and does not walk the detour")
+end)

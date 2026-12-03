@@ -1,5 +1,6 @@
 local T = require "helper"
 local Rules = require "ZedWatch/Rules"
+local Model = require "ZedWatch/Model"
 local Brain = require "ZedWatch/Brain"
 local Sim = require "ZedWatch/Sim"
 
@@ -602,13 +603,106 @@ T.case("a fall costs a plan, a bump does not", function()
     T.eq(Brain.score(out(1, 1), W), -W.fall, "a fall")
 end)
 
-T.case("the escape route is played on past its next point, where the ground allows", function()
-    -- A sprint of 4.6 tiles/s for the 2.0 s played and the time after: the point 3 tiles off is no end.
-    local function route(canMove)
-        for _, plan in ipairs(Brain.candidates(state({ zed(-5, 0) }), { rules = D, goal = { x = 3, y = 0, speed = 4.6 }, canMove = canMove })) do
-            if plan[1].route then return plan[1] end
-        end
+local function routePlan(st, goal, rules)
+    for _, plan in ipairs(Brain.candidates(st, {goal=goal, rules=rules})) do
+        if plan[1].route then return plan end
     end
-    T.near(route().x, 4.6 * (Sim.HORIZON + Sim.AFTER), 1e-9, "on")
-    T.eq(route(function(_, _, x) return x <= 3 end).x, 3, "a wall behind it")
+end
+
+T.case("a short escape stops at Motor's arrival radius", function()
+    local goal = { x = 1, y = 0, speed = 3.7 }
+    local st = state({})
+    local route = routePlan(st, goal, D)
+    T.truthy(route, "plays the supplied route")
+    local out = Sim.play(st, route, {rules=D, horizon=2, goal=goal})
+    -- From x = 0 towards x = 1, Motor stops within 0.7 tiles of the goal.
+    T.near(route[1].x, .3, 1e-9, "last destination in the forecast")
+    T.near(out.progress, .3, 1e-9, "there is no progress beyond the actual stop")
+end)
+
+T.case("a pursuer can bite after the short escape stops", function()
+    local rules = Rules.with("doom", {latency=0, jitter=0, moveStart=.2})
+    local st = state({zed(-1.1, 0, {speed=1.3, lunge=1.3})}, nil, {unarmed=true})
+    local goal = {x=1, y=0, speed=3.7}
+    local route = routePlan(st, goal, rules)
+    T.truthy(route, "the proposed route is played")
+    local result = Sim.play(st, route, {rules=rules, horizon=2, stopOnBite=true})
+    -- The route stops at x=.3. The pursuer is at most 1.4 tiles away
+    -- at 1.3 tiles/s, with a bite reach of 0.72 tiles and a subsecond bite.
+    T.eq(result.bites, 1, "the zombie reaches and bites the stationary survivor")
+end)
+
+T.case("a known intermediate waypoint is played up to its turn", function()
+    local waypoint = { x = 3, y = 0, speed = 4.6, continues = true }
+    local route = routePlan(state({zed(-5, 0)}), waypoint, D)
+    T.truthy(route, "the planned straight part is available")
+    T.near(route[1].x, 3, 1e-9, "a waypoint is neither a terminal stop nor a licence to run straight on")
+end)
+
+T.case("close combat reports the outcome of the escape route it keeps", function()
+    local rules = Rules.with("doom", { latency = 0, jitter = 0, moveStart = 0.2 })
+    local v = { me = { x = 0, y = 0, fx = 0, fy = 1, endurance = 1 }, summary = { all = {} }, prof = axe,
+        rules = rules, walk = 1.9, run = 3.7, sprint = 4.6 }
+    local act, _, _, out = Brain.close(v, "survive", { x = 0, y = 20, speed = 1.9 })
+    -- An unobstructed walk north starts 0.2 s into the two-second forecast.
+    T.truthy(act.route, "route kept")
+    T.near(out.progress, (2 - 0.2) * 1.9, 1e-6, "forecast northward progress")
+    T.eq(out.bites, 0, "bites")
+end)
+
+T.case("the route preference cannot pick a predicted bite over a safe move", function()
+    local st = state({ { x = 1, y = 0.1, speed = 0.6, lunge = 2.7, health = 1 },
+        { x = -3, y = 0, speed = 0.6, lunge = 2.7, health = 1 } })
+    local goal = { x = 20, y = 0, speed = 4.6 }
+    -- Sprinting east into the first zombie causes a fall. The one behind can bite before the survivor gets up.
+    local route = Sim.play(st, { { kind = "move", x = goal.x, y = goal.y, speed = goal.speed, route = true } },
+        { rules = D, horizon = 2, goal = goal, control = Brain.control, stopOnBite = true })
+    T.eq(route.falls, 1, "sprint collision")
+    T.eq(route.bites, 1, "bitten during the fall")
+    -- Give the bite a small score cost to exercise the safety check within the route preference margin.
+    local weights = { bite = 1, lunge = 0, drag = 0, kill = 0, damage = 0, stun = 0, danger = 0, progress = 0, effort = 0 }
+    local plan, score, out, routeScore = Brain.choose(st,
+        { mode = "escape", rules = D, goal = goal, weights = weights, horizon = 2, preferRoute = true })
+    T.truthy(routeScore >= score - Brain.ROUTE_SLACK, "within the route preference margin")
+    T.truthy(not plan[1].route, "takes the safe move")
+    T.eq(out.bites, 0, "safe move leaves the survivor unbitten")
+end)
+
+T.case("a run past a reeling sprinter still bumps it in the combat forecast", function()
+    -- IsoZombie.isSolidForSeparate keeps speedType 1 solid during ZombieHitReactionState.
+    -- At 3.7 tiles/s the survivor is 0.26 tiles from the zombie after 0.2 s, inside their combined 0.54 tiles.
+    local rules = Rules.with("normal", { latency = 0, jitter = 0 })
+    local me = { x = 0, y = 0, fx = 1, fy = 0, endurance = 1 }
+    local function bumps(class)
+        local z = T.zed(1, 1, 0, class, { staggered = true, state = "ZombieHitReactionState" })
+        local st = Brain.state(me, { z }, axe, { rules = rules, moving = true, vx = 3.7, vy = 0, run = 3.7 })
+        return Sim.play(st, { { kind = "move", x = 6, y = 0, speed = 3.7 } }, { rules = rules, horizon = 0.3 }).bumps
+    end
+    T.eq(bumps(Model.SPRINTER), 1, "reeling sprinter")
+    T.eq(bumps(Model.FAST), 0, "reeling fast shambler")
+end)
+
+T.case("an issued Motor command supplies its arrival radius and wall stop to Brain", function()
+    local Fight = require "ZedWatch/Fight"
+    local timestamp = getTimestampMs
+    getTimestampMs = function() return 1000 end
+    local destination = {x=1, y=0, z=0}
+    -- (As Tactics builds them: the plan's route in routeGoal, and go()'s own fresh copy of it as the goal Motor was given.)
+    local ctl = {model=Model.new(), goal={x=1, y=0, z=0}, routeGoal=destination, routeGoalT=1, routeGait="run",
+        snap={me={x=0, y=0}}, motor={goal={x=1, y=0}, arrive=.5, mode="steer", status="working"}}
+    local precise = Fight.routeGoal(ctl)
+
+    -- Motor's actual command stops on the near side of the wall. The route continues
+    -- across it, where this movement command cannot take the survivor.
+    destination.x = 4
+    destination.way = {n=3, x={1, 2, 4}, y={0, 0, 0}, at={1, 3, 5}, wall={k=2, x=1, y=0}}
+    ctl.goal = {x=4, y=0, z=0, way=destination.way}
+    ctl.motor.mode, ctl.motor.arrive = "path", .35
+    ctl.snap.me.x = .5
+    local atWall = Fight.routeGoal(ctl)
+    getTimestampMs = timestamp
+
+    T.near(routePlan(state({}), precise, D)[1].x, .5, 1e-9, "a 0.5-tile arrival radius leaves 0.5 tiles to travel")
+    T.eq(atWall.x, 1, "the command ends at the foot of the wall")
+    T.near(routePlan(state({}, {x=.5}), atWall, D)[1].x, .65, 1e-9, "a half-tile approach stops 0.35 tiles short")
 end)

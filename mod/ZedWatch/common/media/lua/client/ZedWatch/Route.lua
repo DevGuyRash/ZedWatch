@@ -276,15 +276,17 @@ function Route.near(way, x, y)
 end
 
 -- Where a survivor at (x, y) goes next on `way`: as far on as it goes straight, nothing in the way.
-function Route.next(way, x, y)
+function Route.next(way, x, y, last)
+    last = last or way.n
     local first, off = Route.near(way, x, y)
-    if off < Route.THERE and first < way.n then first = first + 1 end
+    first = math.min(first, last)
+    if off < Route.THERE and first < last then first = first + 1 end
     local k = first
-    while k < way.n do
+    while k < last do
         if way.at[k + 1] - way.at[first] > octile(way.x[k + 1] - way.x[first], way.y[k + 1] - way.y[first]) / 10 + 1e-6 then break end
         k = k + 1
     end
-    return { x = way.x[k], y = way.y[k] }
+    return { x = way.x[k], y = way.y[k], continues = k < last }
 end
 
 return Route

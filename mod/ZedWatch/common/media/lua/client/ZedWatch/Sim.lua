@@ -203,6 +203,7 @@ function Sim.add(w, z, i)
     end
     w.zs[i] = {
         x = z.x, y = z.y, speed = z.speed or 0.6, crawling = z.crawling or false,
+        sprinter = z.class == Model.SPRINTER,
         down = z.downLeft or 0, falls = falls, rises = rises, kneels = z.kneels, stagger = z.staggerLeft or 0, staggerKind = z.staggerKind or "hit",
         climb = 0, flops = 0, ups = 0, hand = 0, climbOf = z.climbOf, fence = z.fence, notice = z.noticeIn or 0, seen = z.seen or 1, health = z.health or Rules.zombieHealth(w.R),
         lunge = z.lunge or w.R.lungeSpeed, lean = z.lean or w.R.lungeLean, leanMost = z.leanMost or w.R.leanMost, hits = z.hits or 0, takes = z.takes or 1, takesHead = z.takesHead or z.takes or 1,
@@ -495,9 +496,9 @@ local function nearest(ax, ay, bx, by)
     return sqrt(x * x + y * y)
 end
 
--- Is zombie z in the way of a survivor (IsoZombie.isSolidForSeparate): on its feet, and not reeling from a blow?
+-- Solid upright zombies (IsoZombie.isSolidForSeparate) include sprinters reeling from a blow.
 local function solid(z)
-    return standing(z) and not (z.stagger > 0 and z.staggerKind == "hit")
+    return standing(z) and not (z.stagger > 0 and z.staggerKind == "hit" and not z.sprinter)
 end
 
 local bumpZombie -- (below)

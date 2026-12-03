@@ -29,6 +29,7 @@ local Sim = require "ZedWatch/Sim"
 local Combat = require "ZedWatch/Combat"
 local Model = require "ZedWatch/Model"
 local Order = require "ZedWatch/Order"
+local Route = require "ZedWatch/Route"
 
 local Brain = {}
 
@@ -225,7 +226,7 @@ function Brain.state(me, entries, prof, opts)
             downLeft = (not z.crawling and not z.climbing and (z.down or rising(z))) and Rules.downLeft(z.state, held, R, z.lieLeft) or 0,
             prone = z.prone, kneels = (z.prone and not z.down and not z.crawling and not z.climbing and not rising(z)) or nil,
             proneIn = (z.prone == false and z.down and not rising(z)) and math.max(0.05, R.fallStands - held) or nil,
-            staggerLeft = math.max(0, stagger), staggerKind = kind,
+            class = z.class, staggerLeft = math.max(0, stagger), staggerKind = kind,
             climbs = Brain.climbs(z, R, held), climbOf = z.climb,
             fence = (not z.climbing and not z.crawling and not z.down) and z.fence or nil,
             -- Pursuers come at once; others need a moment to notice (and to have seen us half
@@ -643,16 +644,14 @@ function Brain.candidates(state, opts)
         steps(run, Brain.RUN_SECONDS, Brain.RUN_DIRECTIONS)
     end
     if opts.goal then
-        -- The escape route: its next point, and, the route going on from there, as far on as the plan is played,
-        -- where the ground allows.
+        -- Only travel to the known waypoint or to Motor's arrival radius at the destination.
         local g = opts.goal
         local speed = g.speed or run
-        local x, y, d = g.x, g.y, dist(g.x, g.y, me.x, me.y)
-        local far = speed * ((state.horizon or Sim.HORIZON) + Sim.AFTER)
-        if d > 1e-6 and d < far then
-            local ex, ey = me.x + (g.x - me.x) / d * far, me.y + (g.y - me.y) / d * far
-            if not opts.canMove or opts.canMove(g.x, g.y, ex, ey, speed) then x, y = ex, ey end
-        end
+        local dx, dy = g.x - me.x, g.y - me.y
+        local d = dist(g.x, g.y, me.x, me.y)
+        local arrive = g.continues and 0 or g.arrive or Route.THERE
+        local f = d > arrive and 1 - arrive / d or 0
+        local x, y = me.x + dx * f, me.y + dy * f
         out[#out + 1] = { { kind = "move", x = x, y = y, speed = speed, route = true } }
         -- ... and that way at a run, where it would sprint (sprinting into a zombie fells the survivor).
         if runs and speed > run + 0.1 then
@@ -721,11 +720,11 @@ function Brain.choose(state, opts)
         end
     end
     local scored = {}
-    local routeScore
+    local route
     for _, plan in ipairs(Brain.candidates(state, opts)) do
         local c = first(plan)
         scored[#scored + 1] = c
-        if plan[1].route then settle(c); routeScore = c.score end
+        if plan[1].route then settle(c); route = c end
     end
     local function better(a, b) return a.score > b.score end
     Order.sort(scored, better)
@@ -787,6 +786,9 @@ function Brain.choose(state, opts)
             end
         end
     end
+    if opts.preferRoute and route and route.score >= best.score - Brain.ROUTE_SLACK and route.out.bites <= best.out.bites then
+        best = route
+    end
     best.out.runnerUp = scored[2] and (scored[2].plan[1].kind .. string.format(" %.0f", scored[2].score)) or nil
     if opts.explain then
         -- The leading candidates and what their scores are made of (traces only).
@@ -820,7 +822,7 @@ function Brain.choose(state, opts)
         Sim.play(state, best.plan, watched)
         best.out.explain = lines
     end
-    return best.plan, best.score, best.out, routeScore
+    return best.plan, best.score, best.out, route and route.score
 end
 
 -- The frame-rate reflex: standing and free, a zombie at hand that is upright and not reeling
@@ -868,7 +870,7 @@ end
 --     cornered, fighting (in a fight now), free (can act now), busy, strikeIn, shoveIn (s until a
 --     strike, and a shove, may be pressed), moving, vx, vy, goIn, stopIn (its velocity then, s until it is under way and until it is where it goes), step (a step of
 --     ours under way: { x, y, speed, left }), walk, run,
---     sprint, routeGoal = { x, y, speed } or nil, canMove(x0, y0, x1, y1, speed), sight (Sim's), rules }
+--     sprint, routeGoal = { x, y, speed, continues, arrive } or nil, canMove(x0, y0, x1, y1, speed), sight (Sim's), rules }
 
 local SIM_WHY = { swing = "strike", shove = "shove", stomp = "stomp", ambush = "ambush", engage = "close in", move = "step", wait = "hold" }
 
@@ -894,12 +896,8 @@ function Brain.close(v, mode, goal, allow)
         sight = v.sight, proneIgnore = v.me.proneIgnore,
     })
     local plan, score, out, routeScore = Brain.choose(state, { mode = mode, goal = goal, step = v.step, canMove = v.canMove,
-        allow = allow, rules = v.rules, explain = v.explain })
+        allow = allow, rules = v.rules, explain = v.explain, preferRoute = true })
     local a = plan[1]
-    -- The escape route is the long-term plan: keep it unless another move is clearly better.
-    if goal and routeScore and not a.route and routeScore >= score - Brain.ROUTE_SLACK then
-        a, score = { kind = "move", route = true }, routeScore
-    end
     local act = {}
     for k, val in pairs(a) do act[k] = val end
     if a.target then act.entry = refs[a.target] end
@@ -964,12 +962,12 @@ end
 
 -- One think step while escaping: an action when a strike, shove or step at close quarters
 -- clearly beats running the route, otherwise nil (keep running).
--- Can close combat set off toward (x, y) at `speed` unbitten, playing its every move under the worst (the planner's
+-- Can close combat set off toward the waypoint at `speed` unbitten, playing its every move under the worst (the planner's
 -- check on a way out at arm's length: Planner.decide's `leaves`)? Out of close quarters it is not asked. Returns
 -- whether it can and, where it cannot, how soon it is bitten.
-function Brain.leaves(v, x, y, speed)
+function Brain.leaves(v, waypoint, speed)
     if not Brain.closeQuarters(v.summary.all) then return true end
-    local _, _, _, out = Brain.close(v, "escape", { x = x, y = y, speed = speed }, Brain.escapeAllow(v.level or Combat.WINNABLE))
+    local _, _, _, out = Brain.close(v, "escape", { x = waypoint.x, y = waypoint.y, speed = speed, continues = waypoint.continues, arrive = waypoint.arrive }, Brain.escapeAllow(v.level or Combat.WINNABLE))
     return out.bites == 0, out.firstBite
 end
 

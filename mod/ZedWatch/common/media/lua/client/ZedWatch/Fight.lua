@@ -534,8 +534,20 @@ end
 function Fight.routeGoal(ctl)
     local g = ctl.routeGoal
     if not g or (ctl.routeGoalT or -1e9) < Sense.now() - 2 then return nil end
-    g = g.way and ctl.snap and Route.next(g.way, ctl.snap.me.x, ctl.snap.me.y) or g
-    return { x = g.x, y = g.y, speed = ctl.model:playerSpeed(Gait.clear(ctl.routeGait or "run", ctl.summary and ctl.summary.all or {})) }
+    local motor = ctl.motor
+    -- Motor's command is this route's while Tactics keeps it for it (the same goal, Motor.SAME_GOAL).
+    local issued = ctl.goal and Planner.dist(ctl.goal.x, ctl.goal.y, g.x, g.y) <= Motor.SAME_GOAL
+    local command = issued and motor and motor.status == "working" and motor.goal
+    if command and motor.mode == "steer" then
+        g = command
+    elseif g.way and ctl.snap then
+        local wall = g.way.wall
+        local last = command and wall and command.x == wall.x and command.y == wall.y and wall.k - 1 or nil
+        g = last == 0 and command or Route.next(g.way, ctl.snap.me.x, ctl.snap.me.y, last)
+    end
+    local atCommand = command and g.x == command.x and g.y == command.y
+    return { x = g.x, y = g.y, continues = not atCommand and g.continues or nil, arrive = atCommand and motor.arrive or nil,
+        speed = ctl.model:playerSpeed(Gait.clear(ctl.routeGait or "run", ctl.summary and ctl.summary.all or {})) }
 end
 
 -- Brain's view of the moment (see Brain.lua): the snapshot, the survivor's state, the

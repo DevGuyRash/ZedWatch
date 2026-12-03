@@ -18,7 +18,8 @@ local Route = require "ZedWatch/Route"
 
 local Motor = {}
 
-Motor.ARRIVE = 0.7          -- tiles: close enough to a goal
+Motor.ARRIVE = Route.THERE
+Motor.SAME_GOAL = 0.5       -- tiles: a goal this near the one under way is the same command, not a new one
 Motor.REPATH_NEAR = 4.0     -- a pending path is kept when the new goal is this close to it
 Motor.PATH_PATIENCE = 2.5   -- seconds before a pending path request may be replaced anyway
 Motor.STEER_LOOKAHEAD = 2.5 -- tiles that must be clear to steer while a path is pending

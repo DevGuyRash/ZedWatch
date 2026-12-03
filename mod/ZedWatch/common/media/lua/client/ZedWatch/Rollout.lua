@@ -36,6 +36,7 @@ local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Combat = require "ZedWatch/Combat"
 local Order = require "ZedWatch/Order"
+local Route = require "ZedWatch/Route"
 
 local Rollout = {}
 
@@ -474,6 +475,12 @@ function Rollout.play(c, opt)
     local blowAt, blowOn, blowKind
     local path = opt.path
     local pt, pk, pathEnd = 0, 1, path and path.t[path.n] or 0
+    local arrived = path and not opt.fight and not opt.act and not opt.notice and
+        -- (Arrived as Motor judges it: its goal within reach in a straight line, however the path winds; a climb on
+        -- the way sends Motor to the climb's foot first, so that is not arrived.)
+        (pathEnd == 0 or (not (path.bars and path.bars[1])
+            and dist(c.x, c.y, path.x[path.n], path.y[path.n]) < Route.THERE))
+    if arrived then path, pathEnd = nil, 0 end
     local bars, bar = path and path.bars, 1
     local stop = opt.drawStop
     local going, goFrom, gvx, gvy = stop ~= nil, 0, 0, 0
@@ -593,6 +600,7 @@ function Rollout.play(c, opt)
         if fight and out.swings == 0 and H < t + H0 then H = math.min(t + H0, H0 + Rollout.APPROACH) end
 
         local dt = (nearest < lungeRange + 2 or blowAt or urgent) and Rollout.DT or Rollout.FAR_DT
+        if arrived then dt = min(dt, H - t) end
         if opt.notice then
             dt = min(dt, Rollout.DT, H - t)
             -- After arrival the segment, light and footsteps are constant. On open ground a
@@ -734,7 +742,7 @@ function Rollout.play(c, opt)
                 if soundAt > t + 1e-9 and soundAt < t1 then t1 = soundAt; dt = t1 - t end
             end
             going = false
-        elseif not opt.notice and (not act or t >= actTill - 1e-9) then
+        elseif not arrived and not opt.notice and (not act or t >= actTill - 1e-9) then
             break
         end
 

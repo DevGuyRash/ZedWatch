@@ -105,7 +105,10 @@ function Tactics.choose(ctl, player, snap, s, t, now)
         end or nil,
     }
     -- (A way out at arm's length is close combat's to judge: Brain.leaves.)
-    ctx.leaves = function(c, speed) return Brain.leaves(ctx.view, c.x, c.y, speed) end
+    ctx.leaves = function(c, speed)
+        local me = ctx.view.me
+        return Brain.leaves(ctx.view, c.way and Route.next(c.way, me.x, me.y) or c, speed)
+    end
     ctl.lastPlanT = t
     local decide = function()
         for _, offer in ipairs(ctx.extras) do
@@ -1788,7 +1791,7 @@ function Tactics.decide(ctl, player, snap, s, t)
         if ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
         -- A zombie at arm's length gets shoved; a lone leader gets hit (kiting).
         if Fight.opportunity(ctl, player, snap, s, t) then return end
-        if not ctl.goal or ctl.motor.status ~= "working" or Planner.dist(ctl.goal.x, ctl.goal.y, route.x, route.y) > 0.5 then
+        if not ctl.goal or ctl.motor.status ~= "working" or Planner.dist(ctl.goal.x, ctl.goal.y, route.x, route.y) > Motor.SAME_GOAL then
             go(ctl, player, { x = route.x, y = route.y, z = route.z or snap.me.z, way = route.way, why = plan.why }, t)
         end
     else
