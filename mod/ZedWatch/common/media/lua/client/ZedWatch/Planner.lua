@@ -179,26 +179,60 @@ local function restOption(ctx)
     local me = v.me
     local resting = me.sitting or me.resting
     if not resting and not ctx.canSit then return nil end
-    if not resting then
-        -- (Not while an encounter is still on: one coming, or one down that lives and will rise to come again, its target
-        -- the survivor still or the blows it took the survivor's (a shove fells one without a blow): that one is the plan's
-        -- to finish, not to sit beside.)
+    -- Not while an encounter is on, seated or not: a pursuer Threat knows of (on this floor or coming up the stairs), one
+    -- coming, or one down that lives and will rise to come again, its target the survivor still or felled by the
+    -- survivor's own strike or shove (Sense.struckByMe: the engine counts every blow, whoever landed it). That one is the
+    -- plan's, to finish or to leave, not to sit beside or sit out; those not after the survivor leave a seat alone (the
+    -- player asked both: not to get up for zombies that were not chasing, nor to rest while one was).
+    local e = me.endurance or 1
+    -- (Standing at full endurance there is nothing to rest for, and nothing to say about it.)
+    if not resting and e >= 1 then ctx.restNote = nil; return nil end
+    local pursued = #(v.summary.engaged or {}) > 0
+    if not pursued then
         for _, z in ipairs(v.summary.population or v.summary.all) do
-            if Threat.coming(z) or (z.down and (z.targetsMe or (z.hits or 0) > 0)) then return nil end
+            if Threat.coming(z) or (z.down and (z.targetsMe or z.struckByMe)) then pursued = true; break end
         end
+    end
+    if pursued then
+        ctx.restNote = resting and "getting up: a zombie is after the survivor" or "no rest: a zombie is after the survivor"
+        return nil
     end
     local R = Rules.doom
     local interval = ctx.interval or Rules.engine.think
     local rise = v.rising or Rules.getUpTime(false, (me.panic or 0) > 1, R)
     local settle = not resting and math.max(v.busy or 0, v.moving and R.moveStop or 0) or 0
+    local rates = Rules.exertion(me, v.character and v.character.fitness)
+    local after = Rules.travel(rates, "sit", e, interval)
+    if not resting and after <= e then ctx.restNote = "no rest: sitting would not recover endurance"; return nil end
+    -- Sitting down is worth it only if the seat lasts long enough to pay for getting out of it again: seated, the survivor
+    -- recovers at the engine's seated rate from the moment it starts to sit (PlayerSitOnGroundState.enter sets it seated),
+    -- standing still at its standing rate, and getting up recovers nothing and leaves it unable to act. Over sitting down,
+    -- the seat and getting up, sitting beats standing still once seated * (sit down + seat) >= standing * (sit down + seat
+    -- + get up): a seat of at least get up * standing / (seated - standing) - sit down (none, when sitting down already
+    -- pays). It must still leave time to rise before anything could reach it. Every zombie counts, whatever it is doing
+    -- now: under doom it notices (in the game the survivor sat as a fast one that had been chasing it was read as after
+    -- another target eight tiles away).
     local horizon = settle + interval + rise
-    local e = me.endurance or 1
-    local after = Rules.travel(Rules.exertion(me, v.character and v.character.fitness), "sit", e, interval)
-    if not resting and after <= e then return nil end
+    local seated = 0
+    if not resting then
+        local sit = Rules.sitDownTime(R)
+        local stand, gain = -(rates.stop or 0), -(rates.sit or 0)
+        seated = gain > stand and math.max(0, rise * math.max(0, stand) / (gain - stand) - sit) or math.huge
+        if seated == math.huge then ctx.restNote = "no rest: seated recovery is no faster than standing"; return nil end
+        horizon = settle + sit + seated + interval + rise
+    end
     local doom = Rollout.hold(Rollout.cast(v, R, nil, ctx.pause, horizon), horizon, ctx.pause)
-    if doom.bites > 0 then return nil end
-    return { kind = "rest", safe = true, doom = doom, normal = { endurance = after, recovered = after - e },
-        why = after > e and "recover endurance" or "stay resting" }
+    if doom.bites > 0 then
+        ctx.restNote = resting and string.format("getting up: a zombie could reach the survivor %.1fs from now, before it could rise and be ready",
+            doom.at or doom.time or 0)
+            or string.format("no rest: a zombie could reach the survivor %.1fs from now, within the %.1fs a seat needs to pay off and be left",
+            doom.at or doom.time or 0, horizon)
+        return nil
+    end
+    ctx.restNote = nil
+    local why = after > e and (resting and "recover endurance" or string.format("recover endurance (nothing can reach here within %.1fs)", horizon))
+        or "stay resting"
+    return { kind = "rest", safe = true, doom = doom, normal = { endurance = after, recovered = after - e }, why = why }
 end
 
 function Planner.better(a, b)

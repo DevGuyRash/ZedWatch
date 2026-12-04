@@ -105,6 +105,8 @@ function Tactics.choose(ctl, player, snap, s, t, now)
             if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end
         end or nil,
     }
+    -- (Kept for the decision log: what the plan found of resting, Planner's restOption.)
+    ctl.planCtx = ctx
     -- (A way out at arm's length is close combat's to judge: Brain.leaves.)
     ctx.leaves = function(c, speed)
         local me = ctx.view.me
@@ -231,6 +233,16 @@ local function rest(ctl, player, me)
     ctl.fight.waitFor, ctl.fight.step = nil, nil
     if not (me.sitting or me.resting) and not Motor.actionBusy(ctl.motor, player) then
         Motor.sit(ctl.motor, player)
+    end
+end
+
+-- Why the last plan did or did not have the survivor sit down to rest (Planner's restOption), in the decision log each
+-- time that changes, wherever the plan is taken up: a rest refused is a choice too.
+function Tactics.noteRest(ctl)
+    local note = ctl.planCtx and ctl.planCtx.restNote
+    if (ctl.opts.debug or ctl.opts.decisionLog) and note ~= ctl.restNoted then
+        ctl.restNoted = note
+        if note then log(note) end
     end
 end
 
@@ -1605,7 +1617,9 @@ function Tactics.decide(ctl, player, snap, s, t)
         local arming = ctl.tactic == "arm" and ctl.fight.armUntil
         local remaining = arming and Motor.equipRemaining(ctl.motor, player)
         local margin = arming and (remaining or math.max(0, arming - t)) + Rules.engine.think or Tactics.PACK_MARGIN
-        if (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat"
+        -- (Sitting down is given up at once for a pursuer, however far: the seat is the plan's to weigh, Planner's
+        -- restOption, which takes none with one after the survivor.)
+        if (ctl.tactic == "rest" and #s.engaged > 0) or (ctl.tactic == "organize" or ctl.tactic == "arm" or ctl.tactic == "rest" or ctl.tactic == "treat"
             or ctl.tactic == "salvage" or ctl.tactic == "drop")
             and (arming and Fight.armContact(snap, s, margin, nil,
                 getTimestampMs() + math.max(2, (ctl.frameMs or 16) * Tactics.SLICE_SHARE)) or s.minTtc) < margin then
@@ -1712,11 +1726,14 @@ function Tactics.decide(ctl, player, snap, s, t)
                 for _, g in ipairs(ctl.hideFailed or {}) do
                     if g.z == snap.me.z then avoid[#avoid+1] = g end
                 end
-                local choice = Planner.decide({ view = view, world = Sense.world(player, ctl.opts.climb),
+                local hideCtx = { view = view, world = Sense.world(player, ctl.opts.climb),
                     risks = risks, avoid = avoid, current = ctl.goal, canSit = ctl.opts.rest,
                     interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
                     pois = Tactics.entries(ctl, player, t, pause), watchers = watchers, spot = spot, gait = gait,
-                    speed = speed, walkSpeed = walkSpeed, pause = pause })
+                    speed = speed, walkSpeed = walkSpeed, pause = pause }
+                -- (Kept for the decision log as the ordinary plan's is: what it found of resting, Tactics.noteRest.)
+                ctl.planCtx = hideCtx
+                local choice = Planner.decide(hideCtx)
                 choice.hide, choice.origin, choice.holdGait = true, snap.me, gait
                 return choice, {}
             end
@@ -1724,7 +1741,7 @@ function Tactics.decide(ctl, player, snap, s, t)
             ctl.lastPlanT = t
         end
         local choice = ctl.plan
-        if choice then ctl.planWhy = choice.why end
+        if choice then ctl.planWhy = choice.why; Tactics.noteRest(ctl) end
         if choice and choice.kind == "go" then
             ctl.tactic, ctl.gait = "hide", choice.gait
             local sameGoal = ctl.goal and ctl.goal.hide and ctl.goal.x == choice.x and ctl.goal.y == choice.y and ctl.goal.z == choice.z
@@ -1754,12 +1771,15 @@ function Tactics.decide(ctl, player, snap, s, t)
     if ctl.plan and ctl.plan.hide then ctl.plan = nil end
     if ctl.planning and ctl.planning.hide then ctl.planning = nil end
     if planned then
-        if not ctl.plan or ctl.planning or needsReplan(ctl, t) or (resting and ctl.plan.kind ~= "rest") then
-            if resting then ctl.planning = nil end
-            local choice = Tactics.choose(ctl, player, snap, s, t, resting)
+        -- (A rest planned from an older look is never sat down to, nor sat on, once a pursuer is known: decided anew now.)
+        local staleRest = ctl.plan ~= nil and ctl.plan.kind == "rest" and #s.engaged > 0
+        if not ctl.plan or ctl.planning or needsReplan(ctl, t) or (resting and ctl.plan.kind ~= "rest") or staleRest then
+            if resting or staleRest then ctl.planning = nil end
+            local choice = Tactics.choose(ctl, player, snap, s, t, resting or staleRest)
             if choice then
                 ctl.plan = choice
                 if ctl.opts.debug or ctl.opts.decisionLog then log("plan:", choice.kind, choice.why) end
+                Tactics.noteRest(ctl)
             end
         end
     else

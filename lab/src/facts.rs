@@ -1124,6 +1124,9 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
         let pair = |p: (f64, f64)| format!("{{ {}, {} }}", num(p.0), num(p.1));
         writeln!(out, "    getUp = {{ ground = {}, groundQuick = {}, furniture = {}, furnitureQuick = {} }},",
             pair(ground), pair(ground_quick), pair(furniture), pair(furniture_quick))?;
+        // (And sitting down on the ground, the way back: player/sitonground's sit_in clips, one for each weapon held.)
+        let sit_down = span(xmls(sets.join("player/sitonground"), &|f| f.starts_with("sit_in"))?)?;
+        writeln!(out, "    sitDown = {},", pair(sit_down))?;
         // (And changing seats, ISSwitchVehicleSeat: done when its animation sets SwitchSeatAnimationFinished.)
         let exit = seconds(&load_node(&sets.join("player-vehicle/exit/default.xml"))?, &index)?;
         let switch = seconds(&load_node(&sets.join("player-vehicle/switchseat/default.xml"))?, &index)?;

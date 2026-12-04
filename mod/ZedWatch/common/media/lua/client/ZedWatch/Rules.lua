@@ -316,7 +316,7 @@ Rules.engine = {
     thumpLeast = thumpRates[1], thumpMean = thumpMean, thumpMost = thumpRates[#thumpRates], thumpersLeast = 2,
     carThumpLeast = carRates[1], carThumpMean = carMean, carThumpMost = carRates[#carRates],
     -- Getting up (GameFacts.getUp: the least and the most of each, at its pace and quick) and out of a car.
-    getUp = Facts.getUp, carExit = Facts.carExit, carSwitch = Facts.carSwitch,
+    getUp = Facts.getUp, sitDown = Facts.sitDown, carExit = Facts.carExit, carSwitch = Facts.carSwitch,
     zombieStrength = { 5, 3, 1, { 1, 4 } }, superhuman = 1, smartCognition = 1,
     -- How long a zombie remembers the survivor once it has lost sight of it (DoZombieStats, by the sandbox's Memory 1 to 4:
     -- long, normal, short, none; 5 any of them, 6 any but long), in the clock's ticks (TICKS a second): past it, it drops
@@ -664,6 +664,15 @@ function Rules.getUpTime(furniture, quick, R)
     R = R or Rules.doom
     local g = Rules.engine.getUp
     local span = furniture and (quick and g.furnitureQuick or g.furniture) or (quick and g.groundQuick or g.ground)
+    if R.name == "doom" then return span[2] elseif R.name == "happy" then return span[1] end
+    return (span[1] + span[2]) / 2
+end
+
+-- How long (s) sitting down on the ground takes (player/sitonground's sit_in clips): the longest under doom, the shortest
+-- under happy, between them under normal.
+function Rules.sitDownTime(R)
+    R = R or Rules.doom
+    local span = Rules.engine.sitDown
     if R.name == "doom" then return span[2] elseif R.name == "happy" then return span[1] end
     return (span[1] + span[2]) / 2
 end

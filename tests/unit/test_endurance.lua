@@ -25,7 +25,7 @@ local function decide(me, z)
 end
 
 T.case("stay seated or resting when an idle zombie four tiles away cannot reach the survivor in time", function()
-    local idle = { x = 4.5, y = 0.5, z = 0, dist = 4, speed = 0.6, lunge = 2.7, health = 1 }
+    local idle = { x = 4.5, y = 0.5, z = 0, dist = 4, speed = 0.6, lunge = 2.7, health = 1, activity = "idle" }
     for _, posture in ipairs({ "sitting", "resting" }) do
         local choice = decide({ [posture] = true, endurance = 0.76, heavyLoad = 2 }, idle)
         T.eq(choice.kind, "rest")
@@ -116,4 +116,58 @@ T.case("taking control leaves a seated or resting survivor to the plan, and gets
     local c = engage("standing")
     T.eq(c, 1, "standing: what it was doing is cleared, as before")
     ISTimedActionQueue, isClient, getGameSpeed = queue, client, speed
+end)
+
+T.case("standing, it does not sit down while a seat could not pay off before a zombie elsewhere could arrive", function()
+    -- Not yet seated: seated from the start of sitting down and recovering five times what standing does, the seat must
+    -- last get up 1 * 1 / (5 - 1) - sit down 2.3333 = none past sitting down; after settling 1 s and sitting down
+    -- 2.3333 s it must still leave the interval 0.8 and rising 1 before anything could reach the survivor: 1 + 2.3333 +
+    -- 0 + 0.8 + 1 = 5.13 s. A fast one after something else eight tiles off covers them at 2 tiles a second in 4 s: no
+    -- seat. Forty tiles off, 20 s: sitting pays. (The old check looked 2.8 s ahead and would have sat with it eight tiles
+    -- away.)
+    local function standing(dist)
+        local z = { x = 0.5 + dist, y = 0.5, z = 0, dist = dist, speed = 2, lunge = 2.7, health = 1, activity = "elsewhere",
+            otherTarget = true }
+        local me = { endurance = 0.6, x = 0.5, y = 0.5, z = 0, fx = 1, fy = 0 }
+        local ctx = {
+            view = { me = me, prof = { unarmed = true, range = 1.1, angle = 0.5 }, level = Combat.WINNABLE,
+                summary = { all = { z }, engaged = {} }, character = { fitness = 5 }, rising = 1, busy = 1 },
+            world = T.world(), interval = 0.8, canSit = true,
+        }
+        return Planner.decide(ctx), ctx
+    end
+    local near, ctx = standing(8)
+    T.truthy(near.kind ~= "rest", "a fast one eight tiles off rules out sitting down")
+    T.truthy(ctx.restNote and ctx.restNote:find("no rest", 1, true), "and the log says why")
+    T.eq(standing(40).kind, "rest", "forty tiles off, the seat pays off first")
+end)
+
+T.case("seated, it gets up for a zombie coming at it and stays for one that is not", function()
+    -- The player's two asks together: a zombie chasing it ten tiles off ends the seat however long it would take to
+    -- arrive; one standing idle there leaves it seated.
+    local chasing = { x = 10.5, y = 0.5, z = 0, dist = 10, speed = 0.6, lunge = 2.7, health = 1, activity = "chase",
+        targetsMe = true, engaged = true }
+    local idle = { x = 10.5, y = 0.5, z = 0, dist = 10, speed = 0.6, lunge = 2.7, health = 1, activity = "idle" }
+    T.truthy(decide({ sitting = true, endurance = 0.6 }, chasing).kind ~= "rest", "a pursuer ends the seat")
+    T.eq(decide({ sitting = true, endurance = 0.6 }, idle).kind, "rest", "an idle one does not")
+end)
+
+T.case("a pursuer on the stairs ends a seat, and a zombie someone else felled does not", function()
+    -- Threat counts one coming up the stairs among the pursuers (summary.engaged) though it is not on this floor's list.
+    local function seated(z, engaged)
+        local me = { sitting = true, endurance = 0.6, x = 0.5, y = 0.5, z = 0, fx = 1, fy = 0 }
+        return Planner.decide({
+            view = { me = me, prof = { unarmed = true, range = 1.1, angle = 0.5 }, level = Combat.WINNABLE,
+                summary = { all = z and { z } or {}, engaged = engaged or {} }, character = { fitness = 5 }, rising = 1, busy = 1 },
+            world = T.world(), interval = 0.8 })
+    end
+    local stairs = { x = 4.5, y = 0.5, z = 1, dist = 4, speed = 0.6, lunge = 2.7, health = 1, activity = "chase", targetsMe = true }
+    T.truthy(seated(nil, { stairs }).kind ~= "rest", "a pursuer on the stairs ends the seat")
+    -- One down ten tiles off that another player struck (the engine's blow count says 1, Fight's own says none), after
+    -- that player: the seat stays. Struck by the survivor: it gets up to finish it.
+    local felled = { x = 10.5, y = 0.5, z = 0, dist = 10, speed = 0.6, lunge = 2.7, health = 1, activity = "down", down = true,
+        hits = 1, otherTarget = true }
+    T.eq(seated(felled).kind, "rest", "felled by someone else")
+    felled.struckByMe = true
+    T.truthy(seated(felled).kind ~= "rest", "felled by the survivor")
 end)

@@ -16,11 +16,15 @@ local Options = require "ZedWatch/Options"
 local Tactics = require "ZedWatch/Tactics"
 local Score = require "ZedWatch/Score"
 local Fight = require "ZedWatch/Fight"
+local Order = require "ZedWatch/Order"
 
 local Controller = {}
 
 Controller.THINK_INTERVAL = 0.2
 Controller.AIM_RELEASE = 0.6
+-- (The decision log's roster of zombies: written when it changes, at most this often, and this often regardless: s.)
+Controller.ROSTER_GAP = 2
+Controller.ROSTER_EVERY = 15
 
 function Controller.new(player)
     -- (A new controller for this player: marks an old one left are taken down.)
@@ -193,6 +197,22 @@ local function bearing(me, z)
     -- (Threat.sector wraps the angle itself: the game's % keeps a negative number's sign, unlike Lua's.)
     return COMPASS[Threat.sector(z.x - me.x, z.y - me.y, #COMPASS)]
 end
+-- Why a zombie's activity reads as it does (Threat.activity's evidence), in words for the decision log.
+local function reasonOf(z)
+    local a = z.activity
+    local seen = z.visible and "in your sight" or "out of your sight"
+    if a == "attack" then return (z.biting and "biting" or "lunging") .. ", " .. seen end
+    if a == "chase" then
+        return "after you, " .. ((z.sees and "sees you") or (z.knows and "knows where you are") or (z.pathToMe and "walking to you") or "on you") .. ", " .. seen
+    end
+    if a == "search" then return "after you but lost you, " .. seen end
+    if a == "noise" then return (z.noiseFromPlayer and "coming to a noise a player made, " or "coming to a noise where you are, ") .. seen end
+    if a == "closing" then return string.format("its target unknown here, coming your way at %.1f tiles/s, %s", z.approach or 0, seen) end
+    if a == "elsewhere" then return "after " .. (z.targetWho or "a sound no player made") .. ", " .. seen end
+    if a == "down" then return "on the floor" end
+    return "not after anyone, " .. seen
+end
+
 -- (A change is logged once the new activity has held for two looks, so one flickering at the edge of sight writes nothing.)
 local function logActivity(ctl, snap)
     ctl.roster = ctl.roster or { ids = {}, next = 0, last = {}, pending = {} }
@@ -211,9 +231,9 @@ local function logActivity(ctl, snap)
         else
             R.pending[id] = nil
             if R.last[id] ~= nil or a ~= "idle" then
-                Log.line(string.format("zombie #%d %s %.1f tiles %s%s: %s -> %s%s", id, CLASS_NAME[z.class] or "?", z.dist, bearing(snap.me, z),
+                Log.line(string.format("zombie #%d %s %.1f tiles %s%s: %s -> %s%s: %s", id, CLASS_NAME[z.class] or "?", z.dist, bearing(snap.me, z),
                     (z.z ~= snap.me.z) and string.format(" (floor %d)", z.z) or "", R.last[id] or "new", a,
-                    z.remote and " (remote)" or ""))
+                    z.remote and " (remote)" or "", reasonOf(z)))
             end
             R.last[id] = a
         end
@@ -221,6 +241,35 @@ local function logActivity(ctl, snap)
     for id in pairs(R.last) do if not seen[id] then R.last[id] = nil end end
     for id in pairs(R.pending) do if not seen[id] then R.pending[id] = nil end end
     for key in pairs(R.ids) do if not keys[key] then R.ids[key] = nil end end
+    -- The whole picture, so a reader can see every zombie it knows and not only those that change: how many by what they
+    -- are doing, how many in the survivor's own sight, and the nearest few with why each reads as it does. Written when
+    -- the counts or the nearest few change (at most every ROSTER_GAP s), and every ROSTER_EVERY s regardless.
+    local t = snap.t or 0
+    if t - (R.rosterT or -1e9) < Controller.ROSTER_GAP then return end
+    local counts, sees, near = { coming = 0, searching = 0, noise = 0, other = 0 }, 0, {}
+    for _, z in ipairs(snap.zeds) do
+        local a = z.activity
+        if a == "attack" or a == "chase" or a == "closing" then counts.coming = counts.coming + 1
+        elseif a == "search" then counts.searching = counts.searching + 1
+        elseif a == "noise" then counts.noise = counts.noise + 1
+        else counts.other = counts.other + 1 end
+        if z.visible then sees = sees + 1 end
+        near[#near + 1] = z
+    end
+    Order.sort(near, function(a, b) return a.dist < b.dist end)
+    local parts, keyParts = {}, { counts.coming, counts.searching, counts.noise, counts.other, sees }
+    for i = 1, math.min(5, #near) do
+        local z = near[i]
+        local id = R.ids[z.track or z.id] or 0
+        parts[#parts + 1] = string.format("#%d %s %.1f %s %s (%s)", id, CLASS_NAME[z.class] or "?", z.dist, bearing(snap.me, z), z.activity or "?", reasonOf(z))
+        keyParts[#keyParts + 1] = id .. (z.activity or "?")
+    end
+    local key = table.concat(keyParts, ",")
+    if key ~= R.rosterKey or (#snap.zeds > 0 and t - (R.rosterT or -1e9) >= Controller.ROSTER_EVERY) then
+        R.rosterKey, R.rosterT = key, t
+        Log.line(string.format("zombies: %d known: %d coming, %d searching, %d to a noise, %d not after you; %d in your sight%s%s",
+            #snap.zeds, counts.coming, counts.searching, counts.noise, counts.other, sees, #parts > 0 and "; nearest " or "", table.concat(parts, "; ")))
+    end
 end
 
 local function think(ctl, player, t)
@@ -369,6 +418,7 @@ function Controller.update(ctl, player)
             if choice then
                 ctl.plan = choice
                 if ctl.opts.debug or ctl.opts.decisionLog then log(ctl, "plan: " .. choice.kind .. " " .. choice.why) end
+                Tactics.noteRest(ctl)
             end
         end
         local gait = ctl.moving and ctl.gait or ctl.holdGait or "walk"

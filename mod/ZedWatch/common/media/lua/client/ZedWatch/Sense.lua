@@ -1185,6 +1185,18 @@ function Sense.body(player)
     return body:getOverallBodyHealth(), body:getNumPartsScratched() + body:getNumPartsBitten() + body:getNumPartsBleeding()
 end
 
+-- What a zombie's target is, in words for the decision log: a player by name, another zombie, an animal, or something.
+function Sense.who(target)
+    -- (An animal first: the game's animals are players to instanceof.)
+    if instanceof(target, "IsoAnimal") then return "an animal" end
+    if instanceof(target, "IsoZombie") then return "a zombie" end
+    if instanceof(target, "IsoPlayer") then
+        local ok, name = pcall(function() return target:getUsername() end)
+        return "player " .. tostring(ok and name or "?")
+    end
+    return "something else"
+end
+
 -- Path goals can survive cancellation and the end of a walk. Only read them while the
 -- zombie is following the path. A remote walk may supply a location without a character.
 function Sense.pursuit(z, player, me, entry)
@@ -1194,13 +1206,15 @@ function Sense.pursuit(z, player, me, entry)
     entry.remote = z:isRemoteZombie()
     entry.otherTarget = target ~= nil and target ~= player
     if entry.otherTarget then entry.biting, entry.outcome = false, nil end
+    -- (Whose target it has, for the decision log: another player by name, or what else it is after.)
+    if entry.otherTarget then entry.targetWho = Sense.who(target) end
     local state = entry.state
     if not (state:find("WalkToward", 1, true) or state:find("PathFind", 1, true)) then return end
     local path = z:getPathFindBehavior2()
     if not path:isMovingUsingPathFind() then return end
     local who = path:getTargetChar()
     entry.pathToMe = who == player
-    if not target and who and who ~= player then entry.otherTarget = true end
+    if not target and who and who ~= player then entry.otherTarget, entry.targetWho = true, Sense.who(who) end
     local here = math.floor(path:getTargetZ()) == me.z and math.floor(path:getTargetX()) == math.floor(me.x)
         and math.floor(path:getTargetY()) == math.floor(me.y)
     local sound = path:isGoalSound()
@@ -1210,6 +1224,8 @@ function Sense.pursuit(z, player, me, entry)
     -- and one going to the survivor's own square is going to it.
     local fromPlayer = z:isMovingToPlayerSound()
     entry.hears = sound and (fromPlayer or here)
+    -- (For the decision log: whether the engine says a player made it, or only that it leads to the survivor's square.)
+    entry.noiseFromPlayer = sound and fromPlayer or false
     -- (A sound no player made, where this client knows: an alarm, a car. Where it runs elsewhere, whose it was is unknown.)
     entry.soundElsewhere = sound and not entry.hears and not entry.remote
     -- (Where it is going: a sound elsewhere draws it along a way the survivor's may cross.)
@@ -1301,6 +1317,7 @@ function Sense.snapshot(player, ctl)
     local sounds = getWorldSoundManager()
     local list = getCell():getZombieList()
     local cell = getCell()
+    local viewer = player:getPlayerNum()
     -- (How fast a zombie burns, read live from one: Rules.burnSeconds.)
     local burn
     for i = 0, list:size() - 1 do
@@ -1348,6 +1365,12 @@ function Sense.snapshot(player, ctl)
             entry.hearing = sounds:getHearingMultiplier(z)
             local zsqRoom = z:getCurrentSquare()
             entry.room = zsqRoom ~= nil and zsqRoom:getRoom() or false
+            -- Whether the survivor can see it: its square is one the game draws for this player (light, walls, trees
+            -- and the view cone, as the game judges them).
+            entry.visible = zsqRoom ~= nil and zsqRoom:isCanSee(viewer) or false
+            -- Whether the survivor itself has struck or shoved it (Fight's own count: the engine's counts every blow,
+            -- whoever landed it).
+            entry.struckByMe = ctl.fight ~= nil and ctl.fight.struck ~= nil and (ctl.fight.struck[z] or 0) > 0
             entry.look = z:getLookAngleRadians()
             -- The blows it has taken (the engine counts them: Rules.hitWeight), how it lies, if it is on
             -- the floor, and what its clothes let through.
