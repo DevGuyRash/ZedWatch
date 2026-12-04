@@ -6,6 +6,7 @@ local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Rules = require "ZedWatch/Rules"
 
+local Order = require "ZedWatch/Order"
 local Sense = {}
 
 local function now() return getTimestampMs() / 1000 end
@@ -750,6 +751,20 @@ end
 -- about it (what the game's own loot window shows: the floor and the containers by it, and the bags in those). Each
 -- { item, source (a rank: Sense.SOURCES) }; only usable ones (Sense.usable).
 Sense.SOURCES = { hands = 1, attached = 2, inventory = 3, worn = 4, nested = 5, nearby = 6 }
+-- Which weapons the survivor has and where (Sense.weaponSources: each one's item and how near to hand), not how worn nor
+-- what lies about on the ground: a weapon search holds while this holds. (Sense.armRevision counts every container and
+-- object change in the world, a zombie's death among them, which dropped every search under way in a fight; the ground's
+-- weapons come and go from reach as the survivor walks past bodies and containers, which dropped every search in the calm
+-- between fights. One chosen from the ground that is gone by then fails the draw's own check: Fight.arm.)
+function Sense.weaponSet(player)
+    local keys = {}
+    for _, w in ipairs(Sense.weaponSources(player)) do
+        if w.source ~= Sense.SOURCES.nearby then keys[#keys + 1] = tostring(w.item:getID()) .. "@" .. tostring(w.source) end
+    end
+    Order.sort(keys, function(a, b) return a < b end)
+    return table.concat(keys, ",")
+end
+
 function Sense.weaponSources(player, pause)
     local out, seen = {}, {}
     local R = Sense.SOURCES

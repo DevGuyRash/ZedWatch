@@ -230,8 +230,20 @@ local function rest(ctl, player, me)
     stopMoving(ctl, player)
     ctl.tactic, ctl.holdGait = "rest", "walk"
     ctl.routeGoal, ctl.routeGait = nil, nil
-    ctl.fight.waitFor, ctl.fight.step = nil, nil
+    local f = ctl.fight
+    f.waitFor, f.step = nil, nil
     if not (me.sitting or me.resting) and not Motor.actionBusy(ctl.motor, player) then
+        -- A weapon search under way is finished on its feet, once, before the survivor sits: seated it is never armed
+        -- (Fight.arm waits for it to stand), and in the game it sat out a long rest holding a broken handle with axes in
+        -- its bag.
+        -- (Until its first proof no longer holds: a zombie wandering in sight can keep a proof from holding, and the
+        -- survivor would never sit.)
+        local job = f.arming
+        if job and not job.outcome and not job.proofFailed and not f.restArmed then
+            if not f.restArmNoted then f.restArmNoted = true; log("rest: the weapon search first, then sitting") end
+            return
+        end
+        f.restArmed = true
         Motor.sit(ctl.motor, player)
     end
 end
@@ -1789,6 +1801,7 @@ function Tactics.decide(ctl, player, snap, s, t)
     if plan then
         ctl.planWhy = plan.why
         if plan.kind == "rest" then rest(ctl, player, snap.me); return end
+        ctl.fight.restArmed, ctl.fight.restArmNoted = nil, nil
         if resting then Motor.standUp(player) end
         if plan.kind == "extra" then
             local x = plan.extra

@@ -26,11 +26,16 @@ local function list(a)
     return { size = function() return #a end, get = function(_, i) return a[i + 1] end }
 end
 
+-- (Each item its own id, as InventoryItem.getID gives one.)
+local nextId = 0
 function F.item(name, container, points, head, edge)
+    nextId = nextId + 1
+    local id = nextId
     local lo, hi, range, minRange, angle, hits, speed, weight, endurance, chance, max, anim, two, axe, crit = unpack(items[name])
     local item = { name = name, points = points or (axe and 3 or max), head = head or (axe and 3 or nil),
         edge = edge or (axe and 0 or nil), container = container }
     function item:getType() return name end
+    function item:getID() return id end
     function item:getFullType() return "Base." .. name end
     function item:getDisplayName() return name end
     function item:getOutermostContainer() return self.container end
@@ -149,6 +154,7 @@ function F.with(opts, run)
     local function noop() end
     function player:getPrimaryHandItem() return held end
     function player:getSecondaryHandItem() return off end
+    function player:isPlayerMoving() return player.moving == true end
     function player:getInventory() return inv end
     function player:isAttachedItem(item) return item.attached == true end
     function player:isTimedActionInstant() return false end

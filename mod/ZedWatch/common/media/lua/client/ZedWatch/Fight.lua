@@ -951,6 +951,10 @@ local function armSearch(job, ctl, player, s, pause)
                     log(string.format("arm: %s over %s: %s", best.prof.name, name, c.rejected))
                 elseif c.value then
                     local _, reason = Planner.betterWeapon(best, c)
+                    if best == incumbent and c.value.score > best.value.score then
+                        -- (Kept unless beaten at the held weapon's favourable reading, the one its uncertain sweep allows.)
+                        reason = string.format("not above the held weapon's favourable %.3f", job.ctx and job.ctx.keepScore or best.value.score)
+                    end
                     log(string.format("arm: %s over %s (%s%s): value %.3f vs %.3f, first clear %.1f%% vs %.1f%%, contacts %d vs %d, elapsed %.1fs vs %.1fs, draw charged %.2fs vs %.2fs, redraw risk %.2fs vs %.2fs",
                         best.prof.name, name, c.value.reason and (c.value.reason .. "; ") or "", reason,
                         best.value.score, c.value.score, 100 * best.value.ready, 100 * c.value.ready,
@@ -987,7 +991,10 @@ function Fight.armStep(ctl, t, budget)
     job.sliceBudget = budget or math.max(Fight.ARM_SLICE_MS, (ctl.frameMs or 16) / 2)
     local co = proof and not proof.done and proof.co or job.co
     local ok, err = coroutine.resume(co)
-    if not ok or (co == job.co and coroutine.status(co) == "dead") then f.arming = nil end
+    if not ok or (co == job.co and coroutine.status(co) == "dead") then
+        if ok and not job.choice then log("arm: search ended with no choice") end
+        f.arming = nil
+    end
     if not ok then log("arming check failed:", tostring(err)) end
 end
 
@@ -1036,7 +1043,8 @@ local function armProve(job, proof, ctl, player, snap, s)
     local live = armContext(ctl, player, snap.me, s, proof.at, pause)
     local view = Fight.view(ctl, player, snap, s, proof.at, nil, pause, job.incumbent.prof)
     local seen = {}
-    local hold = not proof.plan or proof.plan.kind == "hold"
+    -- (Resting stands still until it sits, as holding does: Planner.drawSafe plays it so.)
+    local hold = not proof.plan or proof.plan.kind == "hold" or proof.plan.kind == "rest"
     local handoff = Rules.engine.think + Rules.doom.timing
     for _, z in ipairs(s.population or s.all) do
         pause()
@@ -1124,6 +1132,32 @@ local function armProve(job, proof, ctl, player, snap, s)
     proof.done = true
 end
 
+-- The same plan in substance: a fresh one is made every Tactics.PLAN_INTERVAL, and a proof played for the plan under way
+-- holds for one that does the same (the same kind of fight, or the same goal at the same gait). Asking for the very same
+-- plan threw almost every proof away while a fight went on, and the survivor fought with the worst weapon it carried.
+local function target(plan)
+    if plan.x then return plan.x, plan.y end
+    if plan.extra and plan.extra.x then return plan.extra.x, plan.extra.y end
+end
+local function samePlan(a, b)
+    if a == b then return true end
+    if not a or not b or a.kind ~= b.kind or a.name ~= b.name or a.gait ~= b.gait then return false end
+    if a.extra and b.extra and (a.extra.kind ~= b.extra.kind or a.extra.name ~= b.extra.name) then return false end
+    -- (The same goal exactly: the planner keeps a way under way at its very goal, while another goal however near can
+    -- take another route, along which the stop was never played.)
+    local ax, ay = target(a)
+    local bx, by = target(b)
+    return ax == bx and ay == by
+end
+
+-- (The weapon search's own course in the decision log: begun, dropped and why, or not begun and why; a note repeated is
+-- written again only after Fight.ARM_INTERVAL, so a search that keeps failing the same way is seen without flooding.)
+local function armNote(f, t, text)
+    if f.armNoted == text and t < (f.armNotedT or -1e9) + Fight.ARM_INTERVAL then return end
+    f.armNoted, f.armNotedT = text, t
+    log(text)
+end
+
 function Fight.arm(ctl, player, snap, s, t)
     local f = ctl.fight
     if not ctl.opts.swapWeapons then f.arming = nil; return false end
@@ -1132,23 +1166,29 @@ function Fight.arm(ctl, player, snap, s, t)
     local held, off = player:getPrimaryHandItem(), player:getSecondaryHandItem()
     if job and not job.outcome then
         local nearest = s.nearest or math.huge
-        if t < job.started or Sense.armRevision() ~= job.revision
-            or held ~= job.held or off ~= job.off or snap.me.z ~= job.me.z
-            or snap.me.panic ~= job.me.panic or snap.me.heavyLoad ~= job.me.heavyLoad
-            or Rules.enduranceLevel(snap.me.endurance) ~= Rules.enduranceLevel(job.me.endurance)
-            or (nearest < Rules.engine.lungeRange and nearest + Rules.doom.rangeMargin < job.nearest) then
+        -- (Not panic: it changes how long a draw takes, and the proof prices the draw live and is played again when the
+        -- price moves. Not the world's other changes, a zombie's corpse among them: the proof checks the zombies as they are.)
+        local why = (t < job.started and "the clock went back") or (Sense.weaponSet(player) ~= job.weapons and "the weapons carried changed")
+            or ((held ~= job.held or off ~= job.off) and "what is in hand changed") or (snap.me.z ~= job.me.z and "the floor changed")
+            or (snap.me.heavyLoad ~= job.me.heavyLoad and "the load changed")
+            or (Rules.enduranceLevel(snap.me.endurance) ~= Rules.enduranceLevel(job.me.endurance) and "endurance changed")
+            or (nearest < Rules.engine.lungeRange and nearest + Rules.doom.rangeMargin < job.nearest and "a zombie came within lunge")
+        if why then
+            armNote(f, t, "arm: search dropped, " .. why)
             f.arming, f.armRetryT = nil, t
             return false
         end
     end
     if not job then
         local horde = #(s.population or s.all)
-        if deadline <= 0 or (horde == f.armHorde and Sense.armRevision() == f.armRevision
-            and t < (f.armRetryT or 0)) then return false end
+        if deadline <= 0 then armNote(f, t, "arm: no search, contact too near to draw"); return false end
+        if horde == f.armHorde and Sense.armRevision() == f.armRevision and t < (f.armRetryT or 0) then return false end
+        armNote(f, t, string.format("arm: searching with %s held, %d zombies known, contact in %.1fs", held and held:getType() or "nothing",
+            horde, deadline + Rules.engine.think))
         f.armHorde, f.armRevision = horde, Sense.armRevision()
         f.armRetryT = t + Fight.ARM_INTERVAL
         job = { held = held, off = off, me = snap.me, started = t, nearest = s.nearest or math.huge,
-            revision = f.armRevision, summary = s }
+            revision = f.armRevision, weapons = Sense.weaponSet(player), summary = s }
         job.co = coroutine.create(function()
             armSearch(job, ctl, player, s, function() armPause(job) end)
         end)
@@ -1158,16 +1198,23 @@ function Fight.arm(ctl, player, snap, s, t)
     if not job.choice or job.outcome or (job.proof and not job.proof.done) then return false end
     if job.choice == job.incumbent and (s == job.summary or #s.all == 0) then job.outcome = "kept"; return false end
     local incumbent = job.incumbent.prof
-    if incumbent.wear and not Sense.armWeaponCurrent(player, incumbent) then
+    -- (The held weapon worn further only makes another better still: a choice to change weapons stands; one to keep it is
+    -- weighed again.)
+    if job.choice == job.incumbent and incumbent.wear and not Sense.armWeaponCurrent(player, incumbent) then
         job.outcome, f.armRetryT = "selection discarded after weapon wear changed", t
         return false
     end
     local proof = job.proof
     local handoff = Rules.engine.think + Rules.doom.timing
-    local valid = proof and proof.plan == ctl.plan and proof.moving == ctl.moving and t >= proof.at and t <= (proof.untilT or proof.at + handoff)
+    -- (Why a proof no longer holds goes in the decision log where the rest gives up waiting for it.)
+    local void = not proof and "none yet" or not samePlan(proof.plan, ctl.plan) and "the plan changed"
+        or proof.moving ~= ctl.moving and "moving changed" or t < proof.at and "the clock went back"
+        or t > (proof.untilT or proof.at + handoff) and string.format("its time ran out (%.1fs)", t - proof.at) or nil
+    local valid = not void
     if valid then
         local me = proof.position or proof.me
         valid = Planner.dist(me.x, me.y, snap.me.x, snap.me.y) <= Rules.doom.rangeMargin
+        if not valid then void = "the survivor moved" end
     end
     if valid and s ~= proof.summary then
         valid = s.armWitness ~= false and #(s.population or s.all) == #(proof.summary.population or proof.summary.all)
@@ -1175,7 +1222,8 @@ function Fight.arm(ctl, player, snap, s, t)
         for _, z in ipairs(s.all) do
             if z.id == proof.first then first = z.armArrival or Threat.reachTime(snap.me, z); break end
         end
-        if proof.first and not first then valid = false end
+        if not valid then void = "the zombies known changed" end
+        if proof.first and not first then valid, void = false, "the first zombie is gone" end
         for _, z in ipairs(s.all) do
             if not valid then break end
             if not z.otherFloor then
@@ -1183,7 +1231,7 @@ function Fight.arm(ctl, player, snap, s, t)
                 local arrival = proof.arrivals[z.id]
                 if not was or not Threat.sameArmApproach(was, z, proof.me, t - proof.at)
                     or (arrival and math.abs((z.armArrival or Threat.reachTime(snap.me, z)) - first - arrival) > Rules.doom.timing) then
-                    valid = false
+                    valid, void = false, string.format("zombie #%s came on otherwise", tostring(z.id))
                 end
             end
         end
@@ -1197,13 +1245,22 @@ function Fight.arm(ctl, player, snap, s, t)
             proof.rear and proof.rear.id, finishBy)
         local competingContact = proof.rear and nextDraw < math.huge and Fight.armContact(snap, s, nextDraw, nil, finishBy) or contact
         valid = price == proof.seconds and price < deadline and contact > limit and competingContact <= nextDraw
+        if not valid then void = "the draw no longer fits before contact" end
     end
     if not valid then
         local lead
-        if proof and proof.untilT and t > proof.untilT and ctl.moving and ctl.plan == proof.plan then
+        if proof and proof.untilT and t > proof.untilT and ctl.moving and samePlan(ctl.plan, proof.plan) then
             -- A route stop must be played at the point where it will actually
             -- happen. Allow the next proof the handoff already observed.
             lead = t - proof.at
+        end
+        -- (A proof played for the rest under way, standing still, and found no longer to hold: the survivor waiting to sit
+        -- for this search waits no more. One played for the fight before, or while the survivor was still coming to a stop
+        -- as the plan turned to rest, does not count: the stop voids it at once, and in the game the survivor sat out a
+        -- long rest on that alone.)
+        if job.proof and job.proof.plan and job.proof.plan.kind == "rest" and not job.proof.moving and not job.proofFailed then
+            job.proofFailed = true
+            log("arm: the draw's proof for the rest no longer held (" .. tostring(void) .. "); sitting without it")
         end
         proof = { me = snap.me, at = t, plan = ctl.plan, moving = ctl.moving, summary = s, lead = lead }
         proof.co = coroutine.create(function() armProve(job, proof, ctl, player, snap, s) end)
@@ -1224,6 +1281,17 @@ function Fight.arm(ctl, player, snap, s, t)
     end
     Motor.stop(ctl.motor, player)
     ctl.moving = false
+    -- (A transfer begun while the engine still has the survivor moving takes half as long again, ISInventoryTransferAction:
+    -- start: the draw is begun from a standstill, the next turn if need be, and proved there afresh.)
+    if player:isPlayerMoving() then
+        -- (Stopped once and still moving the next time: the stop did not take, and a survivor waiting to sit waits no more.)
+        if job.stopped and not job.proofFailed then
+            job.proofFailed = true
+            log("arm: still moving after the stop; the rest sits without the draw")
+        end
+        job.stopped = true
+        return false
+    end
     if not Motor.armEquip(ctl.motor, player, best.item, proof.actions) then
         job.outcome = "draw did not queue"
         f.armRetryT = t

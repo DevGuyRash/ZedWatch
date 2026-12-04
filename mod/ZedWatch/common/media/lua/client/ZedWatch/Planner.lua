@@ -1197,7 +1197,8 @@ function Planner.drawSafe(v, plan, seconds, pause, walking, reserve, lead)
     local interval = Rules.engine.think
     local delay = (v.busy or 0) + seconds
     if plan and not plan.safe then return false end
-    if not plan or plan.kind == "hold" then
+    -- (Resting stands still until it sits, as holding does.)
+    if not plan or plan.kind == "hold" or plan.kind == "rest" then
         local required = delay + interval
         local horizon = required + (reserve or 0)
         local cast = Rollout.cast(v, Rules.doom, nil, pause, horizon)
