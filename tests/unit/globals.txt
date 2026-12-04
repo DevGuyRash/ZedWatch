@@ -13,3 +13,4 @@ ISInventoryPaneContextMenu
 getPlayerHotbar
 getPlayerLoot
 getfenv setfenv isForceDropHeavyItem getItemTransactionDuration getMPStatus
+getTexture getFileReader
