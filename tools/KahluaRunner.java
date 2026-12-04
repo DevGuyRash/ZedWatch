@@ -107,7 +107,7 @@ public final class KahluaRunner {
         return path;
     }
 
-    private static Object evaluate(KahluaThread thread, KahluaTable env, Path file) {
+    static Object evaluate(KahluaThread thread, KahluaTable env, Path file) {
         try {
             LuaClosure closure = LuaCompiler.loadstring(Files.readString(file), file.toString(), env);
             return thread.call(closure, new Object[0]);

@@ -84,6 +84,8 @@ function Rollout.cast(v, R, watchers, pause, holdUntil)
     local c = {
         R = R, x = me.x, y = me.y, fx = me.lx or me.fx or 1, fy = me.ly or me.fy or 0,
         endurance = me.endurance or 1, busy = v.busy or 0,
+        exertion = Rules.exertion(me, v.character and v.character.fitness),
+        jog = me.canRun == false and "walk" or "run",
         walk = v.walk or Model.playerPrior.walk, run = v.run or Model.playerPrior.run, sprint = v.sprint or Model.playerPrior.sprint,
         unarmed = prof.unarmed or false, canStomp = me.canStomp ~= false,
         range = prof.unarmed and R.shoveReach or (prof.range or 1) - R.rangeMargin,
@@ -493,7 +495,14 @@ function Rollout.play(c, opt)
     -- land R.timing sooner; after a strike the soonest answer to another is a shove.
     local biteLead, crawlLead = R.biteNear + R.biteLand, R.biteNear + R.crawlerReact
     local shoveIn = R.shoveAfter / R.delayRate + c.shoveHitAt + R.timing
-    local gaitCost = Model.enduranceCost[opt.gait or "walk"] or 0
+    local profile, gait = c.exertion, opt.gait or "walk"
+    local sprintLimit = Rules.sprintLimit(opt.sprintLeast)
+    local fallback = opt.then_ or c[c.jog]
+    local function sprintLeft()
+        if gait ~= "sprint" then return huge end
+        if e <= sprintLimit then return 0 end
+        return profile.sprint > 0 and (e - sprintLimit) / profile.sprint or huge
+    end
     local hazard = opt.notice and {}
     local out = { noticed = 0, exposure = 0, bites = 0, kills = 0, spent = 0, swings = 0, dealt = 0, blastKills = 0 }
     -- A forced sighting refreshes the destination and memory, but only ordinary sight buys
@@ -749,6 +758,7 @@ function Rollout.play(c, opt)
         -- The survivor goes (from sx, sy: where a bite that lands within the step finds it, below).
         local sx, sy = x, y
         if move == "path" then
+            local previous = pt
             local nx, ny = along(path, pt + dt, pk)
             local ux, uy = nx - x, ny - y
             local len = sqrt(ux * ux + uy * uy)
@@ -766,12 +776,27 @@ function Rollout.play(c, opt)
                         pt = pt + dt
                     end
                 end
+                local moving = min(pt, pathEnd) - previous
+                local before = e
+                if gait == "sprint" then
+                    local left = sprintLeft()
+                    local sprinting = min(moving, left)
+                    e = left > 0 and sprinting == left and sprintLimit or Rules.travel(profile, gait, e, sprinting)
+                    local share = fallback / (opt.speed or c.sprint)
+                    local slower = min(pt - previous - sprinting, (pathEnd - previous - sprinting) / share)
+                    if slower > 0 then
+                        pt = previous + sprinting + slower * share
+                        e = Rules.travel(profile, c.jog, e, slower)
+                    end
+                else
+                    e = Rules.travel(profile, gait, e, moving)
+                end
+                out.spent = out.spent + max(0, before - e)
                 x, y, pk = along(path, pt, pk)
                 fx, fy = gvx, gvy
             else
                 pt = pt + dt
             end
-            e, out.spent = e - gaitCost * dt, out.spent + max(0, gaitCost * dt)
             while bars and bars[bar] and bars[bar].t <= pt do
                 local holds, round, fence = bars[bar].holds, bars[bar].round, bars[bar].fence
                 local wall = opt.notice and bars[bar].wall
@@ -1040,7 +1065,8 @@ function Rollout.play(c, opt)
     local moved = sqrt((x - c.x) ^ 2 + (y - c.y) ^ 2)
     local heading = moved >= 0.5 and pace > 0
     local hx, hy = heading and (x - c.x) / moved or 0, heading and (y - c.y) / moved or 0
-    local sprintEnds = (gaitCost > 0 and opt.gait == "sprint") and t + max(0, e - (opt.sprintLeast or 0)) / gaitCost or huge
+    local sprintEnds = t + sprintLeft()
+    if pace > 0 and sprintEnds <= t then pace = fallback end
     for i = 1, n do
         if c.complete and opt.pause then opt.pause() end
         if not dead[i] then

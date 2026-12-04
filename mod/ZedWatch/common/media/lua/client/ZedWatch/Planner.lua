@@ -174,6 +174,30 @@ end
 -- it. The coarse world has no zombie's sight in it, so it foretells only the first; what it removes is what it kills.)
 local function step(t) return t == huge and huge or math.floor(t / Rollout.DT + 0.5) end
 
+local function restOption(ctx)
+    local v = ctx.view
+    local me = v.me
+    local resting = me.sitting or me.resting
+    if not resting and not ctx.canSit then return nil end
+    if not resting then
+        for _, z in ipairs(v.summary.population or v.summary.all) do
+            if Threat.coming(z) then return nil end
+        end
+    end
+    local R = Rules.doom
+    local interval = ctx.interval or Rules.engine.think
+    local rise = v.rising or Rules.getUpTime(false, (me.panic or 0) > 1, R)
+    local settle = not resting and math.max(v.busy or 0, v.moving and R.moveStop or 0) or 0
+    local horizon = settle + interval + rise
+    local e = me.endurance or 1
+    local after = Rules.travel(Rules.exertion(me, v.character and v.character.fitness), "sit", e, interval)
+    if not resting and after <= e then return nil end
+    local doom = Rollout.hold(Rollout.cast(v, R, nil, ctx.pause, horizon), horizon, ctx.pause)
+    if doom.bites > 0 then return nil end
+    return { kind = "rest", safe = true, doom = doom, normal = { endurance = after, recovered = after - e },
+        why = after > e and "recover endurance" or "stay resting" }
+end
+
 function Planner.better(a, b)
     if a.safe ~= b.safe then return a.safe end
     if a.safe then
@@ -383,10 +407,10 @@ local function hide(ctx)
     local best = { kind = "hold", safe = bestD.at == huge, doom = bestD, why = "hold hiding position" }
     local bestN = play(nil, 2, nil, not best.safe)
     if best.safe then
-        best.rest = not pursued
+        local canRest = not pursued
         if gait == "sneak" then
             for _, w in ipairs(ctx.watchers) do
-                if sightRate(ctx, w, me.x, me.y, false, true, true) > 0 then best.rest = false; break end
+                if sightRate(ctx, w, me.x, me.y, false, true, true) > 0 then canRest = false; break end
             end
         end
         -- Every route shares the hold until the earliest movement onset. If that prefix
@@ -397,6 +421,10 @@ local function hide(ctx)
         end
         if not pursued and #v.summary.engaged == 0 and (bestN.exposure == 0 or
             (prefix and prefix.noticed == bestN.noticed and prefix.exposure == bestN.exposure)) then
+            if canRest then
+                local rest = restOption(ctx)
+                if rest then return rest end
+            end
             best.normal = bestN
             return best
         end
@@ -551,6 +579,8 @@ function Planner.decide(ctx)
     end
     local v, world = ctx.view, ctx.world
     local me, s = v.me, v.summary
+    local rest = restOption(ctx)
+    if rest then return rest, { rest } end
     local level = v.level or Combat.WINNABLE
     local speeds = { walk = v.walk or Model.playerPrior.walk, run = v.run or Model.playerPrior.run, sprint = v.sprint or Model.playerPrior.sprint }
     local canRun = me.canRun ~= false
@@ -947,7 +977,8 @@ function Planner.decide(ctx)
     -- The best way out, whatever is chosen: what close combat weighs its moves against.
     for _, o in ipairs(options) do
         if o.kind == "go" then
-            choice.route = { x = o.c.x, y = o.c.y, z = o.c.z, way = o.c.way, gait = o.gait, speed = speeds[o.gait], safe = o.safe }
+            choice.route = { x = o.c.x, y = o.c.y, z = o.c.z, way = o.c.way, gait = o.gait, speed = speeds[o.gait],
+                safe = o.safe, sprintLeast = sprintLeast }
             break
         end
     end
@@ -985,6 +1016,7 @@ function Planner.decide(ctx)
         local c = best.c
         choice.kind, choice.x, choice.y, choice.z, choice.way = "go", c.x, c.y, c.z, c.way
         choice.gait, choice.speed, choice.poi = best.gait, speeds[best.gait], c.poi
+        choice.sprintLeast = sprintLeast
         choice.why = string.format("to=%.0f,%.0f at a %s: %s, slack %.1fs%s%s", c.x, c.y, best.gait, best.safe and "safe at the worst" or "nothing is safe",
             best.slack, best.safe and "" or string.format(", bitten at %.1fs at the worst", best.at),
             c.way and string.format(", way=%.1f%s", c.way.length, c.way.wall and " over a fence" or "") or "")

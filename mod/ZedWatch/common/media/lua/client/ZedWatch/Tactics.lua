@@ -94,6 +94,7 @@ function Tactics.choose(ctl, player, snap, s, t, now)
             vault = { walk = 0, run = Gait.vaultRisk(snap.me, "run") / 100, sprint = Gait.vaultRisk(snap.me, "sprint") / 100 } },
         view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
         current = ctl.plan, avoid = avoidList(ctl, t), extras = Tactics.offers(ctl, player, snap, s, t),
+        canSit = ctl.opts.rest and not snap.me.vehicle,
         throwables = ctl.opts.throw ~= false and Tactics.throwables(ctl, player, snap) or nil,
         interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
         -- (Only gaits it will be let take: with a zombie on its feet at hand, a sprint is a jog: Gait.clear. A plan that
@@ -221,6 +222,16 @@ end
 local function stopMoving(ctl, player)
     if ctl.moving or ctl.motor.status == "working" then Motor.stop(ctl.motor, player) end
     ctl.moving, ctl.goal = false, nil
+end
+
+local function rest(ctl, player, me)
+    stopMoving(ctl, player)
+    ctl.tactic, ctl.holdGait = "rest", "walk"
+    ctl.routeGoal, ctl.routeGait = nil, nil
+    ctl.fight.waitFor, ctl.fight.step = nil, nil
+    if not (me.sitting or me.resting) and not Motor.actionBusy(ctl.motor, player) then
+        Motor.sit(ctl.motor, player)
+    end
 end
 
 local function needsReplan(ctl, t)
@@ -1629,22 +1640,26 @@ function Tactics.decide(ctl, player, snap, s, t)
     -- Lighten the load whenever there is time: nobody pursuing, or contact far enough away
     -- and no ring forming (a closing ring needs the time for getting out).
     ctl.fight.armUntil = nil
-    local packing = s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3
-    if packing then
-        local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
-        if Fight.treat(ctl, player, s, t) then return end
-        if Tactics.organize(ctl, player, t, budget) then return end
-        if Tactics.dropBroken(ctl, player, t) then return end
+    local resting = snap.me.sitting or snap.me.resting
+    if not resting then
+        local packing = s.minTtc > Tactics.PACK_MARGIN + 4 and (s.enclosure or 0) < 0.3
+        if packing then
+            local budget = (#s.engaged == 0) and 1e9 or (s.minTtc - Tactics.PACK_MARGIN)
+            if Fight.treat(ctl, player, s, t) then return end
+            if Tactics.organize(ctl, player, t, budget) then return end
+            if Tactics.dropBroken(ctl, player, t) then return end
+        end
+        if Fight.arm(ctl, player, snap, s, t) then return end
+        if packing and Tactics.salvage(ctl, player, snap, s, t) then return end
     end
-    if Fight.arm(ctl, player, snap, s, t) then return end
-    if packing and Tactics.salvage(ctl, player, snap, s, t) then return end
     -- One plan for the moment (Planner.decide): fight, leave along a way at a gait, or take what the game offers here.
     -- Anew every PLAN_INTERVAL and whenever the way under way has failed, never in the middle of a strike.
     local level = ctl.opts.combatLevel or Combat.WINNABLE
     local threatened = s.level >= Threat.THREAT or Fight.downedNear(s)
     -- (With the area to be cleared, or a zombie as good as on it, one that has not noticed is a matter for the plan too.)
-    local planned = threatened or (s.level == Threat.AWARE and level >= Combat.WINNABLE
-        and (level >= Combat.CLEAR or s.nearest <= Rules.engine.lungeRange + 1) and (snap.me.endurance or 1) >= Combat.REST_ENDURANCE)
+    local recovering = ctl.opts.rest and s.level < Threat.AWARE and (snap.me.endurance or 1) < 1
+    local planned = threatened or resting or recovering or (s.level == Threat.AWARE and level >= Combat.WINNABLE
+        and (level >= Combat.CLEAR or s.nearest <= Rules.engine.lungeRange + 1))
     -- Where hiding found nothing safe (the hide plan's own play), the whole planner decides, every way out and what the
     -- game offers with it, until the level changes: a sprint to a climb may be safe where no hold or creep is.
     if s.level ~= Threat.AWARE then ctl.hideUnsafe = nil end
@@ -1698,7 +1713,8 @@ function Tactics.decide(ctl, player, snap, s, t)
                     if g.z == snap.me.z then avoid[#avoid+1] = g end
                 end
                 local choice = Planner.decide({ view = view, world = Sense.world(player, ctl.opts.climb),
-                    risks = risks, avoid = avoid, current = ctl.goal,
+                    risks = risks, avoid = avoid, current = ctl.goal, canSit = ctl.opts.rest,
+                    interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
                     pois = Tactics.entries(ctl, player, t, pause), watchers = watchers, spot = spot, gait = gait,
                     speed = speed, walkSpeed = walkSpeed, pause = pause })
                 choice.hide, choice.origin, choice.holdGait = true, snap.me, gait
@@ -1726,10 +1742,11 @@ function Tactics.decide(ctl, player, snap, s, t)
                 and Planner.dist(snap.me.x, snap.me.y, choice.x, choice.y) >= HIDE_ARRIVE) then
                 go(ctl, player, choice, t)
             end
+        elseif choice and choice.kind == "rest" then
+            rest(ctl, player, snap.me)
         else
             ctl.tactic = choice and choice.safe and "lurk" or "hide"
             stopMoving(ctl, player)
-            if choice and choice.rest then Fight.rest(ctl, player, snap, s, t) end
         end
         return
     end
@@ -1737,8 +1754,9 @@ function Tactics.decide(ctl, player, snap, s, t)
     if ctl.plan and ctl.plan.hide then ctl.plan = nil end
     if ctl.planning and ctl.planning.hide then ctl.planning = nil end
     if planned then
-        if not ctl.plan or ctl.planning or needsReplan(ctl, t) then
-            local choice = Tactics.choose(ctl, player, snap, s, t)
+        if not ctl.plan or ctl.planning or needsReplan(ctl, t) or (resting and ctl.plan.kind ~= "rest") then
+            if resting then ctl.planning = nil end
+            local choice = Tactics.choose(ctl, player, snap, s, t, resting)
             if choice then
                 ctl.plan = choice
                 if ctl.opts.debug or ctl.opts.decisionLog then log("plan:", choice.kind, choice.why) end
@@ -1750,6 +1768,8 @@ function Tactics.decide(ctl, player, snap, s, t)
     local plan = ctl.plan
     if plan then
         ctl.planWhy = plan.why
+        if plan.kind == "rest" then rest(ctl, player, snap.me); return end
+        if resting then Motor.standUp(player) end
         if plan.kind == "extra" then
             local x = plan.extra
             -- (A climb and a window are carried out by their own steps, and what comes after them is planned afresh; behind
@@ -1773,7 +1793,6 @@ function Tactics.decide(ctl, player, snap, s, t)
             ctl.tactic = "lurk"
             stopMoving(ctl, player)
             ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
-            Fight.rest(ctl, player, snap, s, t)
             return
         end
         if not route then return end
@@ -1798,7 +1817,6 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.tactic = "standby"
         stopMoving(ctl, player)
         ctl.holdGait = "walk"
-        Fight.rest(ctl, player, snap, s, t)
     end
 end
 

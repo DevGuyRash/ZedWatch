@@ -763,6 +763,70 @@ function Rules.enduranceLevel(endurance)
     return 4
 end
 
+local exertion = Facts.formulas["IsoPlayer.updateEndurance"]
+local sprintLevel = Facts.formulas["IsoGameCharacter.canSprint"][5]
+local tiredWalkLevel = exertion[37]
+local unscaledUpdates = 1 / Facts.formulas["GameTime.getRealworldSecondsSinceLastUpdate"][1]
+local pacingByFitness = Facts.formulas["IsoGameCharacter.getPacingMod"]
+local recoveryByFitness = Facts.formulas["IsoGameCharacter.getRecoveryMod"]
+
+Rules.sprintFloor = Facts.moodles.ENDURANCE[sprintLevel]
+
+function Rules.sprintLimit(reserve)
+    return math.max(Rules.sprintFloor, reserve or 0)
+end
+
+-- IsoPlayer.updateEndurance, in endurance per real second. Positive rates spend endurance.
+-- getPacingMod, getHyperthermiaMod and getRecoveryMod are the character's own replies in Sense.
+function Rules.exertion(me, fitness)
+    local c = me.exertion or {}
+    fitness = fitness or 5
+    local pacing = c.pacing or (fitness == 0 and pacingByFitness[21] or pacingByFitness[fitness * 2])
+    local recovery = c.recovery or recoveryByFitness[fitness * 2 + 2]
+    local load, fatigue = me.heavyLoad or 0, c.fatigue or 0
+    local trait = c.athletic and exertion[6] or c.overweight and exertion[5] or exertion[4]
+    local asthma = c.asthmatic and exertion[9] or exertion[8]
+    local ticks = c.ticks or TICKS
+    local runBase = c.runBase or Facts.endurance.run
+    local sprintBase = c.sprintBase or Facts.endurance.sprint
+    local recoverBase = c.recoverBase or Facts.endurance.recover
+    local common = trait * pacing * (c.heat or 1) * asthma * ticks
+    local loss = common * exertion[7] * exertion[10] * (load > 0 and exertion[10 + load] or 1)
+    local stand = recoverBase * recovery * (c.regen or 1) * ticks
+    local walkLoad = load > exertion[17] and
+        runBase * common * exertion[23] * exertion[28] * exertion[23 + load] / exertion[29] or 0
+    local tiredWalk = runBase / exertion[40] * (c.updates or unscaledUpdates)
+    local sitting = Facts.formulas["IsoPlayer.updateEnduranceWhileSitting"]
+    if c.unlimited then loss, stand, walkLoad, tiredWalk = 0, 0, 0, 0 end
+    local sprint = sprintBase * loss
+    local walkLoss = c.dragging and sprint or walkLoad
+    local walkRegen = load <= exertion[38] and stand * (1 - fatigue) / exertion[39] or 0
+    return {
+        run = c.dragging and sprint or runBase * loss, sprint = sprint, runBase = runBase,
+        walk = walkLoss - walkRegen, sneak = walkLoss * exertion[2] - walkRegen,
+        tiredWalk = walkLoss + tiredWalk, tiredSneak = (walkLoss + tiredWalk) * exertion[2],
+        stop = load <= exertion[33] and -stand * (1 - fatigue * exertion[32]) or 0,
+        sit = -stand * Facts.formulas["ZomboidGlobals.<clinit>"][1] * (sitting[1] - fatigue * sitting[2]),
+        unlimited = c.unlimited,
+    }
+end
+
+-- Integrate an actual gait, including the point at which tired walking changes rate.
+function Rules.travel(c, gait, e, seconds)
+    local rate = c[gait]
+    if gait == "walk" or gait == "sneak" then
+        local boundary = Facts.moodles.ENDURANCE[tiredWalkLevel]
+        local tired = gait == "walk" and c.tiredWalk or c.tiredSneak
+        if e <= boundary then
+            rate = tired
+        elseif rate > 0 then
+            local fresh = (e - boundary) / rate
+            if fresh < seconds then return math.max(0, boundary - tired * (seconds - fresh)) end
+        end
+    end
+    return math.max(0, math.min(1, e - rate * seconds))
+end
+
 -- IsoGameCharacter.calculateCombatSpeed: 0.8 x the weapon's BaseSpeed (x 0.77 for a
 -- two-hander in one hand, x the chop speed for an axe: 1.0 with the Axeman trait, else 0.8),
 -- less 0.07 per endurance and per heavy-load moodle level, plus 0.03 per weapon-skill level

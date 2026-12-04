@@ -917,6 +917,10 @@ function Sense.vehicle(player)
     return out
 end
 
+function Sense.resting(player)
+    return player:isSitting() or player:isResting()
+end
+
 -- What the player is doing, detected generically: any timed action that is not movement is
 -- "busy", any seat is "sitting"; no mod or action names are involved.
 function Sense.activity(player, ctl, t)
@@ -933,7 +937,7 @@ function Sense.activity(player, ctl, t)
     if player:isAiming() or (t - (ctl.lastAttackT or -1e9)) < 3 then return "fighting" end
     if player:pressedMovement(false) then return "moving" end
     if (t - (ctl.lastInputT or t)) >= (ctl.opts.afkSeconds or 60) then return "afk" end
-    if player:isSitOnGround() or player:isSittingOnFurniture() then return "sitting" end
+    if Sense.resting(player) then return "sitting" end
     local queue = ISTimedActionQueue.getTimedActionQueue(player)
     local current = queue and queue.queue and queue.queue[1]
     if current and not current.zedwatch and current.Type ~= "ISWalkToTimedAction"
@@ -1216,15 +1220,20 @@ function Sense.pursuit(z, player, me, entry)
     end
 end
 
+function Sense.sprintStatus(player, stats)
+    return (stats or player:getStats()):get(CharacterStat.ENDURANCE), player:canSprint() and player:isAllowSprint()
+end
+
 function Sense.snapshot(player, ctl)
     local t = now()
     local stats = player:getStats()
+    local endurance, canSprint = Sense.sprintStatus(player, stats)
     local lx, ly = Sense.look(player)
     local me = {
         x = player:getX(), y = player:getY(), z = math.floor(player:getZ()),
-        endurance = stats:get(CharacterStat.ENDURANCE),
+        endurance = endurance,
         weight = player:getInventoryWeight(), maxWeight = player:getMaxWeight(),
-        canSprint = player:canSprint() and player:isAllowSprint(),
+        canSprint = canSprint,
         canRun = player:isAllowRun(),
         sneaking = player:isSneaking(),
         down = Sense.playerDown(player),
@@ -1237,12 +1246,28 @@ function Sense.snapshot(player, ctl)
         heavyLoad = player:getMoodles():getMoodleLevel(MoodleType.HEAVY_LOAD),
         panic = player:getMoodles():getMoodleLevel(MoodleType.PANIC),
         strength = player:getPerkLevel(Perks.Strength),
-        sitting = player:isSitOnGround() or player:isSittingOnFurniture(),
+        sitting = player:isSitting(),
+        resting = player:isResting(),
         indoors = player:getCurrentBuilding() ~= nil,
         -- Facing, and where the survivor looks (Sense.look).
         fx = player:getForwardDirectionX(), fy = player:getForwardDirectionY(),
         lx = lx, ly = ly,
         building = player:getCurrentBuilding(),
+    }
+    local time = getGameTime()
+    local elapsed = time:getRealworldSecondsSinceLastUpdate()
+    local multiplayer = isClient()
+    local updates = multiplayer and getServerFPS() or getAverageFPS()
+    me.exertion = {
+        pacing = player:getPacingMod(), recovery = player:getRecoveryMod(), heat = player:getHyperthermiaMod(),
+        fatigue = stats:get(CharacterStat.FATIGUE), regen = getSandboxOptions():getEnduranceRegenMultiplier(),
+        overweight = player:hasTrait(CharacterTrait.OVERWEIGHT), athletic = player:hasTrait(CharacterTrait.ATHLETIC),
+        asthmatic = player:hasTrait(CharacterTrait.ASTHMATIC), dragging = player:isDraggingCorpse(),
+        unlimited = player:isUnlimitedEndurance(),
+        ticks = not multiplayer and elapsed > 0 and time:getMultiplier() / elapsed or nil,
+        updates = updates and updates > 0 and updates or nil,
+        runBase = ZomboidGlobals.RunningEnduranceReduce, sprintBase = ZomboidGlobals.SprintingEnduranceReduce,
+        recoverBase = ZomboidGlobals.ImobileEnduranceIncrease,
     }
     -- How far the zombies find the survivor again once they have spotted it (Rules.visionRadius): by the light on its
     -- square for this player and the weather, at the keenest sight the sandbox lets one have and at the usual; and how
@@ -1274,7 +1299,6 @@ function Sense.snapshot(player, ctl)
     local seen = {}
     local zeds, nearby = {}, {}
     local sounds = getWorldSoundManager()
-    local multiplayer = isClient()
     local list = getCell():getZombieList()
     local cell = getCell()
     -- (How fast a zombie burns, read live from one: Rules.burnSeconds.)

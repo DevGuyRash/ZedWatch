@@ -34,7 +34,8 @@ pub fn classpath(game_dir: &Path) -> Result<String> {
 /// line (see the probe).
 pub fn probe(game_dir: &Path) -> Result<String> {
     let classpath = runner(game_dir)?;
-    let output = game::tool_java(game_dir).arg("-cp").arg(&classpath).arg("FactsProbe").output()?;
+    let output = game::tool_java(game_dir).arg("-cp").arg(&classpath).arg("FactsProbe")
+        .arg(game_dir.join("media/lua/shared/defines.lua")).output()?;
     if !output.status.success() {
         bail!("the facts probe failed: {}", String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or(""));
     }

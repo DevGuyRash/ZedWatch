@@ -54,8 +54,6 @@ Model.zombiePrior[Model.CRAWLER] = speeds.crawl
 
 -- A zombie this close (tiles, centre to centre) can grab or bite.
 Model.REACH = 1.05
--- Endurance cost per second of each gait as a fraction of the 0..1 endurance bar (prior).
-Model.enduranceCost = { stop = -0.001, sneak = -0.0005, walk = -0.0005, run = 0.0016, sprint = 0.011 }
 
 function Model.new()
     local m = { player = {}, zombie = {}, samples = { player = {}, zombie = {} } }

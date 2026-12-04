@@ -25,6 +25,10 @@
 //                                                branch targets, but not line numbers or constant
 //                                                pool slots, so recompiling unchanged code keeps it
 import java.io.InputStream;
+import java.nio.file.Path;
+import se.krka.kahlua.j2se.J2SEPlatform;
+import se.krka.kahlua.vm.KahluaTable;
+import se.krka.kahlua.vm.KahluaThread;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.reflect.Field;
 import java.lang.classfile.ClassFile;
@@ -95,6 +99,13 @@ public final class FactsProbe {
         { "zombie.CombatManager", "processWeaponEndurance", "2", "float" },
         { "zombie.core.Core", "getIgnoreProneZombieRange", "0", "all" },
         { "zombie.CombatManager", "calculateHitInfoList", "1", "all" },
+        { "zombie.characters.IsoPlayer", "updateEndurance", "0", "all" },
+        { "zombie.characters.IsoPlayer", "updateEnduranceWhileSitting", "0", "all" },
+        { "zombie.characters.IsoGameCharacter", "canSprint", "0", "all" },
+        { "zombie.characters.IsoGameCharacter", "getPacingMod", "0", "all" },
+        { "zombie.characters.IsoGameCharacter", "getRecoveryMod", "0", "all" },
+        { "zombie.ZomboidGlobals", "<clinit>", "0", "sitting" },
+        { "zombie.GameTime", "getRealworldSecondsSinceLastUpdate", "0", "float" },
         { "zombie.GameTime", "getThirtyFPSMultiplier", "0", "float" },
         { "zombie.characters.IsoGameCharacter", "attackFromWindowsLunge", "1", "all" },
         { "zombie.characters.IsoZombie", "shouldDoFenceLunge", "0", "all" },
@@ -191,6 +202,17 @@ public final class FactsProbe {
         { "zombie.CombatManager", "applyPlayerReceivedDamageModifier", "zombies take NON_PLAYER_RECEIVED_DAMAGE_MULTIPLIER of a blow (GameFacts.combat, Rules.damage)" },
         { "zombie.characters.IsoGameCharacter", "processHitDamage", "a blow on one facing away does more; the weapon level's multiplier; a floor blow at least the second-last constant times (GameFacts.formulas, Rules.damage)" },
         { "zombie.characters.IsoPlayer", "calculateCritChance", "a shove's knock-down odds (GameFacts.formulas, Rules.shoveKnock)" },
+        { "zombie.characters.IsoPlayer", "updateEndurance", "movement and recovery by gait, load, fatigue and traits; tired walking spends per update (GameFacts.formulas, Rules.exertion)" },
+        { "zombie.characters.IsoPlayer", "updateEnduranceWhileSitting", "seated recovery scales with fatigue and the sandbox (GameFacts.formulas, Rules.exertion)" },
+        { "zombie.Lua.LuaManager$GlobalObject", "getServerFPS", "nominal server update rate for the unscaled tired-walk drain (Sense.snapshot, Rules.exertion)" },
+        { "zombie.characters.IsoGameCharacter", "canSprint", "endurance moodle that stops a sprint (Rules.sprintFloor)" },
+        { "zombie.characters.IsoGameCharacter", "getPacingMod", "fitness pacing (Sense.snapshot, Rules.exertion)" },
+        { "zombie.characters.IsoGameCharacter", "getRecoveryMod", "fitness recovery plus player trait and nutrition effects (Sense.snapshot, Rules.exertion)" },
+        { "zombie.characters.IsoGameCharacter", "getHyperthermiaMod", "heat exertion multiplier (Sense.snapshot)" },
+        { "zombie.SandboxOptions", "getEnduranceRegenMultiplier", "sandbox recovery multiplier (Sense.snapshot)" },
+        { "zombie.ZomboidGlobals", "Load", "running, sprinting and standing rates read from defines.lua (GameFacts.endurance, Sense.snapshot)" },
+        { "zombie.ZomboidGlobals", "<clinit>", "sitting recovery multiplier (Rules.exertion)" },
+        { "zombie.GameTime", "getRealworldSecondsSinceLastUpdate", "reference update interval and the live seconds used to convert the game multiplier (Sense.snapshot, Rules.exertion)" },
         { "zombie.characters.Moodles.Moodle", "Update", "which moodle level an endurance is (GameFacts.moodles, Rules.enduranceLevel)" },
         { "zombie.characters.IsoGameCharacter", "Hit", "from the fourth blow a zombie takes, each does (how many it has taken less 2) times 1.5 (GameFacts.formulas, Rules.hitWeight)" },
         { "zombie.CombatManager", "DoSwingCollisionBoneCheck", "where a floor blow reaches for the bones that decide its part (GameFacts.formulas, Rules.floorPart)" },
@@ -235,6 +257,18 @@ public final class FactsProbe {
     };
 
     public static void main(String[] args) throws Exception {
+        var platform = J2SEPlatform.getInstance();
+        var env = platform.newEnvironment();
+        var thread = new KahluaThread(System.out, platform, env);
+        thread.debugOwnerThread = Thread.currentThread();
+        KahluaRunner.evaluate(thread, env, Path.of(args[0]));
+        var defines = (KahluaTable) env.rawget("ZomboidGlobals");
+        for (String key : List.of("RunningEnduranceReduce", "SprintingEnduranceReduce", "ImobileEnduranceIncrease")) {
+            if (!(defines.rawget(key) instanceof Double value) || !Double.isFinite(value) || value < 0) {
+                throw new IllegalStateException("invalid ZomboidGlobals." + key);
+            }
+            System.out.println("endurance " + key + " " + value);
+        }
         for (CombatConfigKey key : CombatConfigKey.values()) {
             System.out.println("config " + key.name() + " " + key.getDefaultValue() + " " + key.getMinimum() + " " + key.getMaximum());
         }
@@ -359,7 +393,17 @@ public final class FactsProbe {
             if (!m.methodName().stringValue().equals(method) || m.methodTypeSymbol().parameterCount() != params) continue;
             found = true;
             m.code().ifPresent(code -> {
+                Number last = null;
                 for (CodeElement e : code) {
+                    if (which.equals("sitting")) {
+                        if (e instanceof ConstantInstruction c && c.constantValue() instanceof Number v) last = v;
+                        else if (e instanceof FieldInstruction field && field.opcode() == Opcode.PUTSTATIC
+                                && field.name().stringValue().equals("sittingEnduranceMultiplier")) {
+                            if (last == null) throw new IllegalStateException("no sittingEnduranceMultiplier literal");
+                            out.add(last);
+                        } else if (e instanceof Instruction) last = null;
+                        continue;
+                    }
                     if (steps && e instanceof IncrementInstruction i) out.add(i.constant());
                     if (!(e instanceof ConstantInstruction c)) continue;
                     if (c instanceof ConstantInstruction.LoadConstantInstruction && c.constantValue() instanceof Float v) out.add(v);

@@ -1173,6 +1173,7 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     let hands = items.iter().find(|w| w.name == "BareHands").context("no BareHands item script")?;
     let value = |k: &str| hands.fields.get(k).and_then(|v| v.parse::<f64>().ok()).with_context(|| format!("BareHands has no {k}"));
     writeln!(out, "    }},\n    bareHands = {{ range = {}, angle = {}, hits = {} }},", num(value("MaxRange")?), num(value("MinAngle")?), num(value("MaxHitcount")?))?;
+    write_endurance(&mut out, probe)?;
     out.push_str("    formulas = {\n");
     write_formulas(&mut out, probe)?;
     out.push_str("    },\n    cover = {\n");
@@ -1212,6 +1213,18 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     Ok(out)
 }
 
+fn write_endurance(out: &mut String, probe: &str) -> Result<()> {
+    out.push_str("    endurance = {\n");
+    for (key, name) in [("RunningEnduranceReduce", "run"), ("SprintingEnduranceReduce", "sprint"), ("ImobileEnduranceIncrease", "recover")] {
+        let prefix = format!("endurance {key} ");
+        let value: f64 = probe.lines().find_map(|line| line.strip_prefix(&prefix))
+            .with_context(|| format!("the facts probe omitted {key}"))?.parse()?;
+        writeln!(out, "        {name} = {value},")?;
+    }
+    out.push_str("    },\n");
+    Ok(())
+}
+
 fn write_formulas(out: &mut String, probe: &str) -> Result<()> {
     // The float constants of the engine formulas Rules mirrors, in bytecode order. Rules reads
     // them by position, so a formula whose shape changed must be re-read by hand first.
@@ -1227,7 +1240,9 @@ fn write_formulas(out: &mut String, probe: &str) -> Result<()> {
         if count != values.len() {
             bail!("{name} now loads {} constants (Rules expects {count}): re-read it and update Rules before regenerating", values.len());
         }
-        writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "))?;
+        writeln!(out, "        [\"{name}\"] = {{ {} }},", values.iter().map(|v| {
+            if name == "GameTime.getRealworldSecondsSinceLastUpdate" { v.to_string() } else { num(*v) }
+        }).collect::<Vec<_>>().join(", "))?;
     }
     if let Some(name) = expected.keys().next() {
         bail!("the facts probe omitted formula {name}");
@@ -1302,6 +1317,13 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("CombatManager.processWeaponEndurance", 5),
     ("Core.getIgnoreProneZombieRange", 6),
     ("CombatManager.calculateHitInfoList", 13),
+    ("IsoPlayer.updateEndurance", 40),
+    ("IsoPlayer.updateEnduranceWhileSitting", 2),
+    ("IsoGameCharacter.canSprint", 7),
+    ("IsoGameCharacter.getPacingMod", 21),
+    ("IsoGameCharacter.getRecoveryMod", 34),
+    ("ZomboidGlobals.<clinit>", 1),
+    ("GameTime.getRealworldSecondsSinceLastUpdate", 1),
     ("GameTime.getThirtyFPSMultiplier", 1),
     ("IsoGameCharacter.attackFromWindowsLunge", 20),
     ("IsoZombie.shouldDoFenceLunge", 8),

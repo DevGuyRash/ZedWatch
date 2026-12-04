@@ -1,7 +1,6 @@
 -- ZedWatch fighting: carries out Combat's decisions in the world.
 --   fight    the crowd is beatable (or there is no way out): swing, shove and stomp one
 --            zombie at a time, stepping back to keep them from arriving together (kiting)
---   rest     nothing close and endurance low: sit on the ground to recover faster
 --   arm      safe moment: equip the best melee weapon carried, replace a broken one
 -- Combat (pure) decides; Fight reads the controller's snapshot and acts through Motor.
 
@@ -26,7 +25,6 @@ Fight.NEAR = 20 -- zombies within this radius take part in fight decisions
 Fight.APPROACH_PATIENCE = 3  -- seconds an approach may come no nearer its zombie ...
 Fight.UNREACHABLE = 20       -- ... before it is left alone this long
 Fight.ARM_INTERVAL = 8
-Fight.REST_FULL = 0.95
 -- The engine's own combat speed is checked against Rules' formula at most this often (and
 -- when the weapon changes): each check rolls the game's dice. Outside the formula's range by
 -- more than SPEED_TOLERANCE, the drift is logged and reported in ZedWatch.status.
@@ -277,6 +275,7 @@ function Fight.frame(ctl, player, t)
     else
         f.stuckSince = nil
     end
+    if ctl.tactic == "rest" or Sense.resting(player) then f.waitFor = nil; return end
     if Fight.reflex(ctl, player, t) then return end
     local w = f.waitFor
     if not w or t > w.untilT then f.waitFor = nil; return end
@@ -594,7 +593,7 @@ function Fight.view(ctl, player, snap, s, t, exit, pause, armingProfile)
         local m = {}
         for k, val in pairs(me) do m[k] = val end
         if exit then m.x, m.y = exit.x, exit.y end
-        m.vehicle = nil
+        m.vehicle, m.sitting, m.resting = nil, nil, nil
         me = m
     elseif me.sitting then
         rising = Rules.getUpTime(player:isSittingOnFurniture(), (me.panic or 0) > 1, R)
@@ -752,49 +751,6 @@ function Fight.opportunity(ctl, player, snap, s, t)
     why = string.format("while escaping: %s, %d ms", why, getTimestampMs() - t0)
     Fight.execute(ctl, player, snap, a, t, v.prof, why)
     ctl.planWhy = why
-    return true
-end
-
--- Sit down to recover when nothing is close; stand when rested. Returns true while resting.
-function Fight.rest(ctl, player, snap, s, t)
-    local me = snap.me
-    if not ctl.opts.rest then return false end
-    local sitting = me.sitting
-    if sitting and (me.endurance or 1) >= Fight.REST_FULL then
-        Motor.standUp(player)
-        return false
-    end
-    if not sitting and (me.endurance or 1) >= Combat.REST_ENDURANCE then return false end
-    -- It stays down while nothing is coming at it (Threat.coming: attacking, chasing, closing in, on its way to a noise it
-    -- made or to where it lost it) and no zombie not after it could see it where it sits (Threat.mightSee, its line to the
-    -- survivor clear: Sense.sightClear). One standing about that has not noticed it, or has lost it and stands, does not get
-    -- it up.
-    local why
-    for _, z in ipairs(s.engaged) do
-        -- (Within what a plan looks at: one that could not be at it within the planner's horizon changes no plan yet.)
-        if Threat.coming(z) and (z.ttc or 0) <= Rollout.HORIZON then why = "a zombie " .. tostring(z.activity or "coming"); break end
-    end
-    if not why then
-        local radius = me.seeRadius and me.seeRadius.normal
-        for _, z in ipairs(s.all) do
-            if not z.engaged and Threat.mightSee(z, me, radius) and Sense.lineClear(z.x, z.y, me.x, me.y, me.z) then
-                why = "a zombie that could see it"; break
-            end
-        end
-    end
-    if why then
-        if sitting then
-            Motor.standUp(player)
-            log("getting up from resting: " .. why)
-        end
-        return false
-    end
-    if not sitting and not Motor.actionBusy(ctl.motor, player) then
-        Motor.sit(ctl.motor, player)
-        log(string.format("resting (endurance %.2f)", me.endurance or 0))
-    end
-    ctl.tactic = "rest"
-    ctl.moving = false
     return true
 end
 

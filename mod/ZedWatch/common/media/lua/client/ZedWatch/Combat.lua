@@ -33,7 +33,6 @@ Combat.STAGGER_SECONDS, Combat.HIT_REACTION_SECONDS, Combat.BUMP_SECONDS = R.sho
 Combat.FEET = R.stompReach - 0.05
 Combat.FLOOR_BONUS = R.floorBonus
 -- Below the endurance moodle's first level the game cuts melee damage (Rules.enduranceDamage): rest when safe.
-Combat.REST_ENDURANCE = Rules.facts.moodles.ENDURANCE[1]
 -- ZedWatch's own choices.
 Combat.GRAB = 0.95              -- a zombie this close is about to bite (shove reach, a bite starts at 0.72)
 Combat.SHOVES_TO_DROP = 3       -- expected shoves before one knocks the zombie over, without the character

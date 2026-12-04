@@ -7,6 +7,7 @@ local Log = require "ZedWatch/Log"
 local Model = require "ZedWatch/Model"
 local Threat = require "ZedWatch/Threat"
 local Gait = require "ZedWatch/Gait"
+local Rules = require "ZedWatch/Rules"
 local Planner = require "ZedWatch/Planner"
 local Trigger = require "ZedWatch/Trigger"
 local Sense = require "ZedWatch/Sense"
@@ -66,9 +67,13 @@ function Controller.engage(ctl, player, reason)
     -- request to give it back: only a fresh press after this moment counts.
     ctl.moveSince, ctl.aimSince = nil, nil
     ctl.needFreshMove, ctl.needFreshAim = player:pressedMovement(false), player:isAiming()
-    Motor.clearActions(player)
     Motor.wake(player)
-    Motor.standUp(player)
+    -- A survivor sitting or resting is left to it (resting is the game's own timed action, which clearing the queue
+    -- would end): the plan says whether it stays put, and Tactics gets it up for any plan but rest.
+    if not Sense.resting(player) then
+        Motor.clearActions(player)
+        Motor.standUp(player)
+    end
     -- Single player fast-forward makes walking refuse to run; escape at normal speed.
     if not isClient() and getGameSpeed() > 1 then setGameSpeed(1) end
     log(ctl, "engaged:", reason)
@@ -362,6 +367,13 @@ function Controller.update(ctl, player)
             end
         end
         local gait = ctl.moving and ctl.gait or ctl.holdGait or "walk"
+        if gait == "sprint" and ctl.tactic == "evade" and ctl.routeGoal then
+            local endurance, allowed = Sense.sprintStatus(player)
+            if not allowed or endurance <= Rules.sprintLimit(ctl.opts.minSprintEndurance) then
+                gait = ctl.snap and ctl.snap.me.canRun == false and "walk" or "run"
+                ctl.gait, ctl.routeGait = gait, gait
+            end
+        end
         -- A running vault can trip the survivor; walk over fences unless a zombie is so close
         -- that the slower vault is the bigger risk.
         if (gait == "run" or gait == "sprint") and ctl.snap and Gait.vaultRisk(ctl.snap.me, gait) > 0
