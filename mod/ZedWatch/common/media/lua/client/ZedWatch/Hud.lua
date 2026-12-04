@@ -272,8 +272,8 @@ function Hud.arrows(me, zeds, toScreen, sight)
         local after = look and look.shape ~= "mark"
         if look and not z.down and (after or Threat.mightSee(z, me, sight)) then
             local sx, sy = toScreen(z.x, z.y, z.z or me.z)
-            local angle = math.atan2(sy - py, sx - px)
-            local k = math.floor((angle / (2 * math.pi)) * Hud.SECTORS + 0.5) % Hud.SECTORS
+            -- (0-based; Threat.sector wraps the angle itself, as the game's % keeps a negative number's sign.)
+            local k = Threat.sector(sx - px, sy - py, Hud.SECTORS) - 1
             local w = ways[k]
             if not w then
                 w = { sector = k, angle = k * 2 * math.pi / Hud.SECTORS, count = 0, others = 0, rank = 0, nearest = math.huge, ttc = math.huge }

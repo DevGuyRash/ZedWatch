@@ -119,6 +119,10 @@ local function checkReclaim(ctl, player, t)
     if hold and hold > 0 and ctl.moveSince and t - ctl.moveSince >= hold then
         Controller.release(ctl, player, "movement held")
     elseif ctl.opts.aimRelease and ctl.aimSince and t - ctl.aimSince >= Controller.AIM_RELEASE then
+        -- (What the game said as it was taken for the player's aim, so a release nobody asked for can be traced.)
+        log(ctl, string.format("aim held %.1fs: attack started %s, shove %s, at the floor %s, last strike %.1fs ago, tactic %s, a strike waiting %s",
+            t - ctl.aimSince, tostring(player:isAttackStarted()), tostring(player:isDoShove()), tostring(player:isAimAtFloor()),
+            t - (ctl.fight.lastStrikeT or -1e9), tostring(ctl.tactic), tostring(ctl.fight.waitFor ~= nil)))
         Controller.release(ctl, player, "aiming")
     end
 end
@@ -186,7 +190,8 @@ local CLASS_NAME = { [Model.SPRINTER] = "sprinter", [Model.FAST] = "fast", [Mode
 local COMPASS = { "E", "SE", "S", "SW", "W", "NW", "N", "NE" }
 local function bearing(me, z)
     -- (Screen-wise: the game's y grows to the south-east of the screen; these are the world's compass points.)
-    return COMPASS[math.floor((math.atan2(z.y - me.y, z.x - me.x) / (2 * math.pi) * 8 + 0.5)) % 8 + 1]
+    -- (Threat.sector wraps the angle itself: the game's % keeps a negative number's sign, unlike Lua's.)
+    return COMPASS[Threat.sector(z.x - me.x, z.y - me.y, #COMPASS)]
 end
 -- (A change is logged once the new activity has held for two looks, so one flickering at the edge of sight writes nothing.)
 local function logActivity(ctl, snap)
@@ -220,7 +225,7 @@ end
 
 local function think(ctl, player, t)
     ctl.opts = Options.values()
-    Log.enabled = ctl.opts.decisionLog == true
+    Log.setEnabled(ctl.opts.decisionLog == true)
     local snap = Sense.snapshot(player, ctl)
     -- In a refuge reached by rope or ladder, zombies on other floors are not coming (they
     -- cannot climb); one that reaches our floor some other way ends the refuge.
