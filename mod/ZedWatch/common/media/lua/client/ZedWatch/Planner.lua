@@ -180,8 +180,11 @@ local function restOption(ctx)
     local resting = me.sitting or me.resting
     if not resting and not ctx.canSit then return nil end
     if not resting then
+        -- (Not while an encounter is still on: one coming, or one down that lives and will rise to come again, its target
+        -- the survivor still or the blows it took the survivor's (a shove fells one without a blow): that one is the plan's
+        -- to finish, not to sit beside.)
         for _, z in ipairs(v.summary.population or v.summary.all) do
-            if Threat.coming(z) then return nil end
+            if Threat.coming(z) or (z.down and (z.targetsMe or (z.hits or 0) > 0)) then return nil end
         end
     end
     local R = Rules.doom
