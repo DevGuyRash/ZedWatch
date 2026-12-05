@@ -955,10 +955,10 @@ local function armSearch(job, ctl, player, s, pause)
                         -- (Kept unless beaten at the held weapon's favourable reading, the one its uncertain sweep allows.)
                         reason = string.format("not above the held weapon's favourable %.3f", job.ctx and job.ctx.keepScore or best.value.score)
                     end
-                    log(string.format("arm: %s over %s (%s%s): value %.3f vs %.3f, first clear %.1f%% vs %.1f%%, contacts %d vs %d, elapsed %.1fs vs %.1fs, draw charged %.2fs vs %.2fs, redraw risk %.2fs vs %.2fs",
+                    log(string.format("arm: %s over %s (%s%s): value %.3f vs %.3f, first clear %.1f%% vs %.1f%%, contacts %d vs %d, effort %.1fs vs %.1fs, draw charged %.2fs vs %.2fs, redraw risk %.2fs vs %.2fs",
                         best.prof.name, name, c.value.reason and (c.value.reason .. "; ") or "", reason,
                         best.value.score, c.value.score, 100 * best.value.ready, 100 * c.value.ready,
-                        best.value.contacts, c.value.contacts, best.value.elapsed or 0, c.value.elapsed or 0,
+                        best.value.contacts, c.value.contacts, best.value.effort or 0, c.value.effort or 0,
                         best.value.draw or 0, c.value.draw or 0, best.value.redraw or 0, c.value.redraw or 0))
                 elseif c.seconds == math.huge then
                     log(string.format("arm: %s over %s: unknown draw duration", best.prof.name, name))
@@ -1258,9 +1258,15 @@ function Fight.arm(ctl, player, snap, s, t)
         -- for this search waits no more. One played for the fight before, or while the survivor was still coming to a stop
         -- as the plan turned to rest, does not count: the stop voids it at once, and in the game the survivor sat out a
         -- long rest on that alone.)
+        -- (Nor one voided while the engine still carries the survivor to a stand: its drift voids it, and the rest gave up
+        -- on that; once the engine's own stop and a think are past, it counts.)
         if job.proof and job.proof.plan and job.proof.plan.kind == "rest" and not job.proof.moving and not job.proofFailed then
-            job.proofFailed = true
-            log("arm: the draw's proof for the rest no longer held (" .. tostring(void) .. "); sitting without it")
+            local coasting = player:isPlayerMoving()
+            if coasting then job.stoppedAt = job.stoppedAt or t end
+            if not coasting or t - job.stoppedAt > Rules.doom.moveStop + Rules.engine.think then
+                job.proofFailed = true
+                log("arm: the draw's proof for the rest no longer held (" .. tostring(void) .. "); sitting without it")
+            end
         end
         proof = { me = snap.me, at = t, plan = ctl.plan, moving = ctl.moving, summary = s, lead = lead }
         proof.co = coroutine.create(function() armProve(job, proof, ctl, player, snap, s) end)
@@ -1284,12 +1290,19 @@ function Fight.arm(ctl, player, snap, s, t)
     -- (A transfer begun while the engine still has the survivor moving takes half as long again, ISInventoryTransferAction:
     -- start: the draw is begun from a standstill, the next turn if need be, and proved there afresh.)
     if player:isPlayerMoving() then
-        -- (Stopped once and still moving the next time: the stop did not take, and a survivor waiting to sit waits no more.)
-        if job.stopped and not job.proofFailed then
-            job.proofFailed = true
-            log("arm: still moving after the stop; the rest sits without the draw")
+        -- (Only a rest waits on this: once the engine's own stop has had its time and a think and the survivor still moves,
+        -- the stop did not take and it waits no more. Under way, a route keeps it walking and the draw waits for a stand,
+        -- a fight's or the rest's; that is no reason for the rest to come to give up, and in the game it sat out a long rest
+        -- bare-handed with axes in its bag on just that.)
+        if not (ctl.plan and ctl.plan.kind == "rest") then
+            job.stoppedAt = nil
+        else
+            job.stoppedAt = job.stoppedAt or t
+            if t - job.stoppedAt > Rules.doom.moveStop + Rules.engine.think and not job.proofFailed then
+                job.proofFailed = true
+                log("arm: still moving after the stop; the rest sits without the draw")
+            end
         end
-        job.stopped = true
         return false
     end
     if not Motor.armEquip(ctl.motor, player, best.item, proof.actions) then
