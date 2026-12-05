@@ -101,6 +101,7 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "isVehicleBetween", "3", "float" },
         { "zombie.popman.NetworkZombieManager", "canSpotted", "1", "float" },
         { "zombie.characters.IsoZombie", "spottedNew", "2", "all" },
+        { "zombie.characters.IsoZombie", "updateInternal", "0", "soundClocks" },
         { "zombie.characters.IsoGameCharacter", "getSneakSpotMod", "0", "float" },
         { "zombie.characters.IsoZombie", "updateVisionRadius", "0", "float" },
         { "zombie.characters.IsoZombie", "getVisionRadiusAdjusted", "3", "float" },
@@ -149,7 +150,7 @@ public final class FactsProbe {
         { "zombie.iso.IsoMovingObject", "getSurroundingThumpers", "the zombies within 1.5 tiles of the thumper, itself among them (Rules.doorHolds)" },
         { "zombie.ai.states.ZombieOnGroundState", "*", "a downed zombie lies until its reanimate timer runs out, and one stood on has it started again whenever it is all but out (Rules.pin, Sim, Sense.lieLeft)" },
         { "zombie.characters.IsoGameCharacter", "isBeingSteppedOn", "anyone on their feet in the nine squares about it whose step meets its spine, a calf or its head (Rules.pin, Sense)" },
-        { "zombie.ai.states.AttackState", "*", "the bite's outcome and landing, the swing's and the shove's guards, the reach a bite lands within (Rules.engine, GameFacts.bites, GameFacts.formulas)" },
+        { "zombie.ai.states.AttackState", "*", "bite outcome, reach, guards, and damage-time LOS and square edge checks (Rules.engine, GameFacts.bites, GameFacts.formulas, Rollout)" },
         { "zombie.ai.states.StaggerBackState", "*", "a shove's stagger (Measured.shoveStagger)" },
         { "zombie.ai.states.ZombieHitReactionState", "*", "a blow's hit reaction (Measured.hitReaction)" },
         { "zombie.ai.states.PlayerHitReactionState", "*", "the survivor's recoil (Measured.recoil)" },
@@ -214,7 +215,7 @@ public final class FactsProbe {
         { "zombie.characters.IsoPlayer", "updateLOS", "ordinary local sight opportunities (Sense, Rules.spotScore)" },
         { "zombie.characters.IsoZombie", "closeSneakBonusCoeff", "first matching cover sprite (Sense, Rules.spotScore)" },
         { "zombie.characters.IsoZombie", "getObstacleMod", "direction and adjacent square for sneak cover (Sense, Rules.spotScore)" },
-        { "zombie.characters.IsoZombie", "spottedNew", "ordinary sight score and timed draw (Rules.spotScore, Rules.spotChance); forced checks override facing and the Manhattan cutoff before cover (Rollout approximates pursuit with radius and memory)" },
+        { "zombie.characters.IsoZombie", "spottedNew", "ordinary sight refreshes both clocks, forced sightings update the last seen square without renewing memory (Rules.spotScore, Rules.spotChance, Rollout)" },
         { "zombie.characters.IsoGameCharacter", "getSneakSpotMod", "spotting multiplier by Sneak level (GameFacts.formulas, Rules.spotScore)" },
         { "zombie.characters.IsoZombie", "<clinit>", "cover sprites, their directions and spotting bonuses (GameFacts.cover, Rules.spotScore)" },
         { "zombie.characters.IsoZombie", "checkClimbOverFenceHit", "a blow on one that has come over the top, not on the floor yet, puts it there (Sim)" },
@@ -222,7 +223,12 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "climbFenceWindowHit", "... on its front (Sim)" },
         { "zombie.iso.IsoMovingObject", "separate", "a survivor running into a zombie: how near, when it falls (GameFacts.formulas, Rules.engine.bumpReach, Rules.bumpFall, Sim)" },
         { "zombie.ai.states.BumpedState", "*", "a survivor bumping goes on as it goes, one that falls does not; a bumped zombie reels (GameFacts.reactions.bumped, Measured.bump, Sim)" },
-        { "zombie.characters.IsoZombie", "updateInternal", "a zombie drops its target once it has not seen it for longer than its memory, counted in ticks of the clock's multiplier (Rules.forget, Threat)" },
+        { "zombie.characters.IsoZombie", "updateInternal", "sight and sound response clocks, and dropping a target past memory (Rules.pursuitTimes, Rollout, Threat)" },
+        { "zombie.characters.IsoZombie", "isTargetLocationKnown", "the target must exist and either bonus spot time or the last ordinary sight must still be current (Rollout, Sense)" },
+        { "zombie.characters.IsoZombie", "RespondToSound", "a sound supplies a path goal without renewing a sight clock (Rollout)" },
+        { "zombie.ai.states.WalkTowardState", "execute", "the engine paths to the known target or last seen square, including beyond the local route flood (Rollout)" },
+        { "zombie.ai.states.ZombieIdleState", "execute", "an expired idle timer can pick a destination off the line to the survivor, so doom checks possible intercepts (Rollout)" },
+        { "zombie.pathfind.PathFindBehavior2", "getPathLength", "the remaining path length for an observed approach through stairs (Sense, Threat, Rollout)" },
         { "zombie.iso.objects.IsoTrap", "triggerExplosion", "a throwable goes off by its ranges: explosion, fire, smoke and noise, each where its own is above nothing (Sense.throwable, Rules.blast)" },
         { "zombie.iso.objects.IsoTrap", "drawCircleExplosion", "a blast reaches the squares within its range, at most 15, whose line from it is clear and not through a shut door (Rules.blast)" },
         { "zombie.iso.objects.IsoTrap", "explosion", "everyone on a square the blast reaches takes its power over 20 to twice that, the power at most 100, the thrower too (Rules.blast)" },
@@ -359,6 +365,18 @@ public final class FactsProbe {
             if (!m.methodName().stringValue().equals(method) || m.methodTypeSymbol().parameterCount() != params) continue;
             found = true;
             m.code().ifPresent(code -> {
+                if (which.equals("soundClocks")) {
+                    // The two comparisons that guard the call to RespondToSound.
+                    List<Instruction> ops = code.elementList().stream().filter(Instruction.class::isInstance).map(Instruction.class::cast).toList();
+                    for (int i = 10; i < ops.size(); i++) {
+                        if (!(ops.get(i) instanceof InvokeInstruction call) || call.opcode() != Opcode.INVOKEVIRTUAL
+                                || !call.owner().asInternalName().equals("zombie/characters/IsoZombie")
+                                || !call.name().stringValue().equals("RespondToSound")) continue;
+                        out.add(comparedClock(ops, i - 10, "timeSinceSeenFlesh"));
+                        out.add(comparedClock(ops, i - 5, "timeSinceRespondToSound"));
+                    }
+                    return;
+                }
                 for (CodeElement e : code) {
                     if (steps && e instanceof IncrementInstruction i) out.add(i.constant());
                     if (!(e instanceof ConstantInstruction c)) continue;
@@ -369,6 +387,14 @@ public final class FactsProbe {
         }
         if (!found) throw new IllegalStateException("no method " + className + "." + method);
         return out;
+    }
+
+    private static Number comparedClock(List<Instruction> ops, int read, String field) {
+        if (ops.get(read) instanceof FieldInstruction f && f.opcode() == Opcode.GETFIELD
+                && f.name().stringValue().equals(field) && ops.get(read + 1) instanceof ConstantInstruction c
+                && c.constantValue() instanceof Number n && ops.get(read + 2).opcode() == Opcode.FCMPL
+                && ops.get(read + 3).opcode() == Opcode.IFLE) return n;
+        throw new IllegalStateException("cannot read the RespondToSound comparison of IsoZombie." + field);
     }
 
     // The constants of the callback `className` registers for animation variable `variable` (any

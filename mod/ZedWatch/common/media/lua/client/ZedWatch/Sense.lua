@@ -88,6 +88,11 @@ function Sense.floor(x, y, z)
     return sq ~= nil and sq:TreatAsSolidFloor()
 end
 
+function Sense.onTile(player, tile)
+    return math.floor(player:getZ()) == tile.z and math.floor(player:getX()) == math.floor(tile.x)
+        and math.floor(player:getY()) == math.floor(tile.y)
+end
+
 -- A square nothing stands in the way on: open ground, and no car on it (a car's squares count as free). Furniture under a
 -- window or by a low fence is stood on, as the engine has it (IsoGridSquare.canStand: one climbs out over the bed under a
 -- window), though it stands in the way anywhere else.
@@ -165,7 +170,7 @@ end
 -- per plan, and each answer costs a Java call.
 function Sense.world(player, climbs)
     -- (`fenceLunge`: whether a climber near the survivor may lunge as it comes over: Sense.lore.)
-    local w = { walk = {}, cov = {}, ind = {}, fenceLunge = Sense.lore().fenceLunge }
+    local w = { walk = {}, loaded = {}, cov = {}, ind = {}, fenceLunge = Sense.lore().fenceLunge }
     local cell = getCell()
 
     local function key(x, y, z) return math.floor(x) .. "," .. math.floor(y) .. "," .. z end
@@ -176,9 +181,9 @@ function Sense.world(player, climbs)
         if v == nil then
             local sq = squareAt(x, y, z)
             v = sq ~= nil and Sense.open(sq) and not isWater(sq)
-            self.walk[k] = v
+            self.walk[k], self.loaded[k] = v, sq ~= nil
         end
-        return v
+        return v, self.loaded[k]
     end
 
     function w:cover(x, y, z)
@@ -204,7 +209,8 @@ function Sense.world(player, climbs)
         tiles[k] = tile
         local sq = squareAt(x, y, z)
         if not sq then return tile end
-        tile.indoors = sq:getRoom() ~= nil
+        tile.room = sq:getRoom() or false
+        tile.indoors = tile.room ~= false
         sq:cacheLightInfo()
         local rgb = sq:getLightInfo(player:getPlayerNum())
         if rgb then
@@ -258,6 +264,11 @@ function Sense.world(player, climbs)
         return Sense.sightClear(cell, x0, y0, x1, y1, z, z1)
     end
 
+    function w:attackClear(x0, y0, x1, y1, z)
+        local a, b = squareAt(x0, y0, z), squareAt(x1, y1, z)
+        return not a or not b or not a:isSomethingTo(b)
+    end
+
     -- (`climbs`: over tall fences too.)
     if player then
         local wall = climbs and Sense.wallSeconds(player) or nil
@@ -272,10 +283,10 @@ function Sense.world(player, climbs)
     return w
 end
 
--- Ordinary sight opportunities for one hide plan. A remote zombie can still acquire the survivor on its owner.
+-- Ordinary sight opportunities for one decision. A remote zombie can still acquire the survivor on its owner.
 local acquisitionStates = { [""] = true }
 for _, state in ipairs(Rules.facts.fields["NetworkZombieManager.canSpotted"]) do acquisitionStates[state] = true end
-function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon, pursuitMemory)
+function Sense.pursuitSight(player, entries, reach, pause, model, hearing, horizon, pursuitMemory)
     local lore = SandboxVars and SandboxVars.ZombieLore or {}
     local climate, time = getClimateManager(), getGameTime()
     local p = { view = time:getViewDist(), viewMax = time:getViewDistMax(), legacy = lore.SpottedLogic == false,
@@ -289,6 +300,7 @@ function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon,
     p.rain, p.fog = rain, fog
     local watchers, index = {}, player:getPlayerNum()
     if player:isGhostMode() then return p, watchers end
+    local asleep, client = player:isAsleep(), isClient()
     if pursuitMemory then
         local bonus, memory = Rules.pursuitTimes(p, pursuitMemory)
         horizon = horizon + bonus + memory
@@ -304,32 +316,32 @@ function Sense.hideSight(player, entries, reach, pause, model, hearing, horizon,
                 entry.speed = speed
                 entry.lunge = entry.lunge or model:lungeSpeed(entry.class, entry.walk)
                 local worn, eating = z:getWornItemsVisionModifier(), z:getEatBodyTarget() ~= nil
-                local target = z:getTarget()
+                local target = entry.target
+                if target == nil then target = z:getTarget() end
                 local targetSquare = target and target:getCurrentSquare()
                 local light = targetSquare and instanceof(target, "IsoPlayer") and targetSquare:getLightLevel(target:getPlayerNum()) or daylight
                 local w = { entry = entry, x = entry.x, y = entry.y, z = entry.z, worn = worn, eating = eating, sight = sight,
                     doomSight = doomSight, doomRadius = Rules.visionRadius(light, rain, fog, doomSight, worn, false),
-                    here = sq:isCouldSee(index) or z:couldSeeHeadSquare(player) or (not player:isAsleep() and
+                    here = sq:isCouldSee(index) or z:couldSeeHeadSquare(player) or (not asleep and
                         (sq:isCanSee(index) or z:canSeeHeadSquare(player))),
                     radius = Rules.visionRadius(light, rain, fog, sight, worn, eating) }
                 if entry.look then w.lx, w.ly = math.cos(entry.look), math.sin(entry.look)
                 else w.lx, w.ly = Sense.look(z) end
                 if target and target ~= player then w.targetDistance = math.abs(target:getX() - w.x) + math.abs(target:getY() - w.y) end
                 local eligible = not z:isUseless() and not z:isReanimatedForGrappleOnly() and not sq:has(IsoFlagType.smoke)
-                if isClient() and not entry.remote and target ~= player then
+                if client and not entry.remote and target ~= player then
                     eligible = eligible and acquisitionStates[entry.state] and (not target or
                         (target:getX()-w.x)^2 + (target:getY()-w.y)^2 >= Rules.facts.formulas["NetworkZombieManager.canSpotted"][1])
                 end
                 w.eligible = eligible == true
-                w.recent = target and z:isTargetLocationKnown()
-                if entry.hunting or entry.targetsMe or entry.engaged then
-                    w.goalX, w.goalY = entry.lastKnownX, entry.lastKnownY
-                    local path = z:getPathFindBehavior2()
-                    if path and (path:isGoalCharacter() or path:isGoalLocation() or path:isGoalSound()) then
-                        w.goalX, w.goalY = path:getTargetX(), path:getTargetY()
-                    end
-                    w.known = target == player and w.recent or false
+                w.target = target == player or (entry.remote and target == nil and entry.hunting)
+                if not entry.remote then
+                    w.known = entry.known
+                    if w.known == nil then w.known = target == player and z:isTargetLocationKnown() end
+                    w.recent, w.unseen, w.unknownFor = w.known, entry.unseen, entry.unknownFor
                 end
+                w.goalX, w.goalY, w.goalZ = entry.pathX or entry.lastKnownX, entry.pathY or entry.lastKnownY,
+                    entry.pathZ or entry.lastKnownZ
                 watchers[#watchers + 1] = w
             end
         end
@@ -1097,6 +1109,7 @@ end
 -- zombie is following the path. A remote walk may supply a location without a character.
 function Sense.pursuit(z, player, me, entry)
     local target = z:getTarget()
+    entry.target = target or false
     entry.targetsMe = target == player
     entry.sees = entry.targetsMe and z:isTargetVisible()
     entry.remote = z:isRemoteZombie()
@@ -1109,9 +1122,10 @@ function Sense.pursuit(z, player, me, entry)
     local who = path:getTargetChar()
     entry.pathToMe = who == player
     if not target and who and who ~= player then entry.otherTarget = true end
-    local here = math.floor(path:getTargetZ()) == me.z and math.floor(path:getTargetX()) == math.floor(me.x)
-        and math.floor(path:getTargetY()) == math.floor(me.y)
-    local sound = path:isGoalSound()
+    local tx, ty, tz = path:getTargetX(), path:getTargetY(), math.floor(path:getTargetZ())
+    local here = tz == me.z and math.floor(tx) == math.floor(me.x) and math.floor(ty) == math.floor(me.y)
+    local sound, place = path:isGoalSound(), path:isGoalLocation()
+    if sound or place or who == player then entry.pathX, entry.pathY, entry.pathZ = tx, ty, tz end
     -- On its way to a noise a player made (IsoZombie.isMovingToPlayerSound: the sound's source was a player). Its goal is
     -- the sound's square scattered by up to a 2.5th of how far off it heard it (RespondToSound), so where it walks is no
     -- test of whose sound it was. Where this client runs it, the engine says; a remote one's states are the network's,
@@ -1121,9 +1135,9 @@ function Sense.pursuit(z, player, me, entry)
     -- (A sound no player made, where this client knows: an alarm, a car. Where it runs elsewhere, whose it was is unknown.)
     entry.soundElsewhere = sound and not entry.hears and not entry.remote
     -- (Where it is going: a sound elsewhere draws it along a way the survivor's may cross.)
-    if entry.soundElsewhere then entry.goalX, entry.goalY = path:getTargetX(), path:getTargetY() end
-    entry.pathToMe = entry.pathToMe or (here and not who and path:isGoalLocation())
-    if here and entry.z ~= me.z and (entry.pathToMe or entry.hears) and z:hasPath() then
+    if entry.soundElsewhere then entry.goalX, entry.goalY = tx, ty end
+    entry.pathToMe = entry.pathToMe or (here and not who and place)
+    if tz == me.z and entry.z ~= me.z and (entry.pathToMe or entry.targetsMe or entry.hears) and z:hasPath() then
         entry.pathLength = path:getPathLength()
     end
 end
@@ -1156,27 +1170,13 @@ function Sense.snapshot(player, ctl)
         lx = lx, ly = ly,
         building = player:getCurrentBuilding(),
     }
-    -- How far the zombies find the survivor again once they have spotted it (Rules.visionRadius): by the light on its
-    -- square for this player and the weather, at the keenest sight the sandbox lets one have and at the usual; and how
-    -- long they remember it out of that (Rules.forget). Beyond the one for the whole of the other, they have lost it.
-    do
-        local sq = player:getCurrentSquare()
-        local light = sq and sq:getLightLevel(player:getPlayerNum()) or 1
-        local climate = getClimateManager()
-        local rain, fog = climate and climate:getRainIntensity() or 0, climate and climate:getFogIntensity() or 0
-        local lore = Sense.lore()
-        local keenest, sight = Rules.sightClasses(lore.sight)
-        me.seeRadius = { doom = Rules.visionRadius(light, rain, fog, keenest),
-            normal = Rules.visionRadius(light, rain, fog, sight) }
-        me.forget = Rules.forget(lore)
-        -- (The room it is in, for how its sounds carry: Rules.hears; false outdoors.)
-        me.room = sq ~= nil and sq:getRoom() or false
-        -- How loud its steps are (Rules.footstepRadius): the engine's own Lightfoot, Nimble and sneak shares, its traits, its
-        -- shoes, and whether it is in a room.
-        me.steps = { lightfoot = player:getLightfootMod(), nimble = player:getNimbleMod(), sneakMod = player:getSneakSpotMod(),
-            graceful = player:hasTrait(CharacterTrait.GRACEFUL), clumsy = player:hasTrait(CharacterTrait.CLUMSY),
-            barefoot = player:getWornItem(ItemBodyLocation.SHOES) == nil, indoors = sq ~= nil and sq:getRoom() ~= nil }
-    end
+    -- The sandbox's memory and the room where the survivor's sounds are made.
+    local square = player:getCurrentSquare()
+    me.forget = Rules.forget(Sense.lore())
+    me.room = square and square:getRoom() or false
+    me.steps = { lightfoot = player:getLightfootMod(), nimble = player:getNimbleMod(), sneakMod = player:getSneakSpotMod(),
+        graceful = player:hasTrait(CharacterTrait.GRACEFUL), clumsy = player:hasTrait(CharacterTrait.CLUMSY),
+        barefoot = player:getWornItem(ItemBodyLocation.SHOES) == nil, indoors = me.room ~= false }
     -- In a car the seat is what holds (Sense.vehicle), not a room.
     me.vehicle = Sense.vehicle(player)
     if not me.vehicle then me.shut = Sense.shutIn(ctl, player, t) end
@@ -1280,12 +1280,25 @@ function Sense.snapshot(player, ctl)
                 Threat.remoteMotion(entry, me, p, trackNow)
             end
             -- Where it last knew the survivor to be (IsoZombie.isTargetLocationKnown), kept while it goes there.
-            if entry.targetsMe and z:isTargetLocationKnown() then
-                entry.lastKnownX, entry.lastKnownY = me.x, me.y
+            local known = entry.targetsMe and not entry.remote and z:isTargetLocationKnown()
+            entry.known = known
+            local seenTime = known and z:getTargetSeenTime() or 0
+            trackNow.seenTime = seenTime
+            -- Unlike isTargetVisible, a gain here records an ordinary spotting update.
+            if seenTime > 0 and (not p or seenTime ~= p.seenTime) then
+                trackNow.lastSight = t
+                entry.lastKnownX, entry.lastKnownY, entry.lastKnownZ = me.x, me.y, me.z
             elseif p then
-                entry.lastKnownX, entry.lastKnownY = p.lastKnownX, p.lastKnownY
+                trackNow.lastSight = p.lastSight
+                entry.lastKnownX, entry.lastKnownY, entry.lastKnownZ = p.lastKnownX, p.lastKnownY, p.lastKnownZ
             end
-            trackNow.lastKnownX, trackNow.lastKnownY = entry.lastKnownX, entry.lastKnownY
+            if known then entry.lastKnownX, entry.lastKnownY, entry.lastKnownZ = me.x, me.y, me.z end
+            if trackNow.lastSight then entry.unseen = t - trackNow.lastSight end
+            if entry.targetsMe and not known then
+                trackNow.unknownSince = p and p.unknownSince or t
+                entry.unknownFor = t - trackNow.unknownSince
+            end
+            trackNow.lastKnownX, trackNow.lastKnownY, trackNow.lastKnownZ = entry.lastKnownX, entry.lastKnownY, entry.lastKnownZ
             -- One on the floor: whether anyone stands on it, and, where this client runs it, what its reanimate timer
             -- has left (it gets up when that is out, unless it is stood on then: Rules.pinReach). In the lab's game the
             -- client ran every zombie near it.

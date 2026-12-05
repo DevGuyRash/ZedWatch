@@ -18,15 +18,15 @@ T.case("hide sight reads both random-sight bounds, the target identity and the c
     end
     isClient = yes
     local square = { isCouldSee = no, has = no, getLightLevel = zero }
-    local player = { isAiming = no, isGhostMode = no, getSneakSpotMod = one, hasTrait = no,
+    local player = { isAiming = no, isAsleep = no, isGhostMode = no, getSneakSpotMod = one, hasTrait = no,
         getPlayerNum = zero, getCurrentSquare = function() return square end }
     instanceof = function(obj, kind) return obj == player and kind == "IsoPlayer" end
     local z = { getCurrentSquare = player.getCurrentSquare, couldSeeHeadSquare = yes, isTargetLocationKnown = yes,
         getLookAngleRadians = zero, isUseless = no, isReanimatedForGrappleOnly = no,
         getWornItemsVisionModifier = one, getEatBodyTarget = function() return nil end,
-        getTarget = function() return player end }
+        getTarget = function() return player end, getPathFindBehavior2 = function() end }
     local entry = { id = z, x = 0, y = 0, z = 0, dist = 18, speed = 1, lunge = 1, state = "ZombieIdleState" }
-    local _, watchers = Sense.hideSight(player, {entry}, 0)
+    local _, watchers = Sense.pursuitSight(player, {entry}, 0)
     local w = watchers[1]
     T.eq(w.doomRadius, 20, "eagle eyes clamp to 20 in darkness")
     T.eq(w.radius, 15, "normal sight loses five tiles")
@@ -36,7 +36,7 @@ T.case("hide sight reads both random-sight bounds, the target identity and the c
     z.getTarget = function()
         return { getCurrentSquare = player.getCurrentSquare, getX = one, getY = one }
     end
-    _, watchers = Sense.hideSight(player, {entry}, 0)
+    _, watchers = Sense.pursuitSight(player, {entry}, 0)
     T.eq(watchers[1].doomRadius, 15, "normal is the keenest of normal and poor")
     T.eq(watchers[1].targetDistance, 2)
     T.eq(watchers[1].eligible, false, "another target is two squared tiles away")
@@ -59,4 +59,33 @@ T.case("a square uses mean RGB and the first matching sprite for each face", fun
     T.eq(tile.light, .25)
     T.eq(tile.W, 60, "west fence first")
     T.eq(tile.E, 100, "the bush is the first east match")
+end)
+
+T.case("sensing keeps a computed stair route to the survivor's previous tile", function()
+    local player = {}
+    local me = { x = 4.5, y = 3.5, z = 0 }
+    local function yes() return true end
+    local function no() return false end
+    local path = {
+        isMovingUsingPathFind = yes, isGoalLocation = yes, isGoalSound = no,
+        getTargetChar = function() return nil end,
+        getTargetX = function() return 2.5 end, getTargetY = function() return 3.5 end,
+        getTargetZ = function() return 0 end, getPathLength = function() return 6 end,
+    }
+    local zombie = {
+        getTarget = function() return player end, isTargetVisible = no, isRemoteZombie = no,
+        isMovingToPlayerSound = no, hasPath = yes, getPathFindBehavior2 = function() return path end,
+    }
+    local function sense()
+        local entry = { state = "PathFindState", z = 1 }
+        Sense.pursuit(zombie, player, me, entry)
+        return entry
+    end
+    local entry = sense()
+    T.eq(entry.pathLength, 6, "the route already computed by the engine")
+    T.eq(entry.pathX, 2.5, "the old destination is distinct from the survivor's current tile")
+    T.eq(entry.pathZ, 0, "the route ends on the survivor's floor")
+    zombie.hasPath = no
+    path.getPathLength = function() error("an unbuilt path reports a straight-line fallback") end
+    T.eq(sense().pathLength, nil)
 end)

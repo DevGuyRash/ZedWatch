@@ -32,3 +32,29 @@ T.case("many equals stay in order", function()
         T.truthy(a.d < b.d or (a.d == b.d and tonumber(a.name) < tonumber(b.name)), "sorted at " .. i)
     end
 end)
+
+T.case("yielding while sorting a crowd preserves each run of equal entries", function()
+    local entries = {}
+    for i=1,113 do entries[i] = { key = i % 7, number = i } end
+    local co = coroutine.create(function()
+        return Order.sort(entries,function(a,b) return a.key < b.key end,coroutine.yield)
+    end)
+    local slices, result = 0
+    repeat
+        local ok
+        ok, result = coroutine.resume(co)
+        T.truthy(ok, tostring(result))
+        slices = slices + 1
+    until coroutine.status(co) == "dead"
+    T.eq(result,entries)
+    T.truthy(slices > 1)
+    local at = 1
+    for key=0,6 do
+        for i=1,113 do
+            if i % 7 == key then
+                T.eq(entries[at].number,i)
+                at = at + 1
+            end
+        end
+    end
+end)

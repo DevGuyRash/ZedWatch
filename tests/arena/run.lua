@@ -118,6 +118,7 @@ for _, sc in ipairs(scenarios) do
     if (not filter or filter == "" or sc.name:find(filter, 1, true)) and mine(sc.name) then
         local survived, bites, kills, spawned, falls, bumps, decisions, ms, p95, max = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         local firsts, lost, fp = {}, {}, 0
+        local plans, planMs = 0, 0
         local profile
         for r = first, first + rounds - 1 do
             local v = Arena.variant(sc, r)
@@ -145,14 +146,15 @@ for _, sc in ipairs(scenarios) do
             if res.bites > 0 then bittenRounds = bittenRounds + 1 end
             falls, bumps, decisions = falls + res.falls, bumps + res.bumps, decisions + res.decisions
             ms = ms + res.msMean * res.decisions
+            plans, planMs = plans + res.plans, planMs + res.planMs
             if res.msP95 > p95 then p95 = res.msP95 end
             if res.msMax > max then max = res.msMax end
             fp = (fp * 131 + res.fingerprint) % 1000000007
         end
         table.sort(firsts)
-        print(string.format("ARENA %-22s %-6s %3d/%-3d survived bites=%d%s kills=%d/%d falls=%d bumps=%d decisions=%d ms=%.1f p95=%.1f max=%.1f fp=%d%s",
+        print(string.format("ARENA %-22s %-6s %3d/%-3d survived bites=%d%s kills=%d/%d falls=%d bumps=%d decisions=%d ms=%.1f p95=%.1f max=%.1f plan-ms=%.1f fp=%d%s",
             sc.name, profile, survived, rounds, bites, firsts[1] and string.format(" first=%.1fs", firsts[1]) or "",
-            kills, spawned, falls, bumps, decisions, decisions > 0 and ms / decisions or 0, p95, max, fp,
+            kills, spawned, falls, bumps, decisions, decisions > 0 and ms / decisions or 0, p95, max, plans > 0 and planMs / plans or 0, fp,
             #lost > 0 and (" lost=" .. table.concat(lost, ",")) or ""))
         local floor = ratchet and (baseline.survived[sc.name] or rounds) or rounds
         if survived < floor then

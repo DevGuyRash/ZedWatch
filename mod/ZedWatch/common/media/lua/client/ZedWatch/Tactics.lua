@@ -83,21 +83,21 @@ end
 -- The plan (Planner.decide): the moment as close combat sees it (Fight.view), the ground, and what the game offers
 -- here (Tactics.offers), every option played forward. A whole plan in one frame is a hitch the player sees, so with a plan
 -- in hand the next is made in slices, one a frame (the planner pauses between its stages; Tactics.planStep takes it
--- up again), and takes over when it is done; the first, and one asked for `now`, is made at once.
+-- up again), and takes over when it is done. A plan requested with `now` is made at once.
 -- Returns the choice, or nil while it is being made.
-function Tactics.choose(ctl, player, snap, s, t, now)
-    if ctl.planning and not now then return Tactics.planStep(ctl) end
+function Tactics.choose(ctl, player, snap, s, t, now, advice)
+    if ctl.planning and not now then return nil end
     Combat.toughness = Sense.lore().toughness
-    local sliced = not now and coroutine ~= nil and (ctl.plan ~= nil or (snap.me.building and ctl.opts.closeDoors))
+    local sliced = not now and coroutine ~= nil
     -- What crossing fences may cost this survivor as it is now: a tall fence's climb fails and struggles by its strength,
     -- fitness and moodles, a vault at a jog or a sprint trips by its endurance and load (the engine's own rolls).
     local wallFail, wallStruggle = Climb.wall(Sense.climber(player), Sense.lore().easyClimbing)
     local ctx = {
         risks = { wallFail = wallFail, wallStruggle = wallStruggle,
-            vault = { walk = 0, run = Gait.vaultRisk(snap.me, "run") / 100, sprint = Gait.vaultRisk(snap.me, "sprint") / 100 } },
-        view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb), pois = Tactics.entries(ctl, player, t),
-        current = ctl.plan, avoid = avoidList(ctl, t), extras = Tactics.offers(ctl, player, snap, s, t),
-        throwables = ctl.opts.throw ~= false and Tactics.throwables(ctl, player, snap) or nil,
+            vault = { sneak = 0, walk = 0, run = Gait.vaultRisk(snap.me, "run") / 100, sprint = Gait.vaultRisk(snap.me, "sprint") / 100 } },
+        view = Fight.view(ctl, player, snap, s, t), world = Sense.world(player, ctl.opts.climb),
+        seated = snap.me.vehicle and snap.me or nil,
+        sneak = ctl.opts.allowSneak == true, current = ctl.plan, avoid = avoidList(ctl, t),
         interval = Tactics.PLAN_INTERVAL + Rules.engine.think,
         -- (Only gaits it will be let take: with a zombie on its feet at hand, a sprint is a jog: Gait.clear. A plan that
         -- counted on a sprint it could not have was safe on paper and caught on the way.)
@@ -107,21 +107,25 @@ function Tactics.choose(ctl, player, snap, s, t, now)
             if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end
         end or nil,
     }
+    if sliced and not advice and not ctl.plan and not snap.me.vehicle and s.level >= Threat.THREAT then
+        ctx.preview = function(choice)
+            ctl.planning.preview = choice
+            coroutine.yield()
+        end
+    end
     -- (A way out at arm's length is close combat's to judge: Brain.leaves.)
     ctx.leaves = function(c, speed) return Brain.leaves(ctx.view, c.x, c.y, speed) end
     ctl.lastPlanT = t
+    local function snapshotPursuit()
+        ctx.pois = Tactics.entries(ctl, player, t, ctx.pause)
+        ctx.extras = Tactics.offers(ctl, player, snap, s, t)
+        ctx.throwables = ctl.opts.throw ~= false and Tactics.throwables(ctl, player, snap) or nil
+        local steps = setmetatable({ indoors = false }, { __index = snap.me.steps or {} })
+        ctx.spot, ctx.watchers = Sense.pursuitSight(player, snap.allZeds or snap.zeds, Route.LONGEST, ctx.pause, ctl.model,
+            Rules.footstepRadius("sprint", steps), Rollout.HORIZON, snap.me.forget)
+    end
     local decide = function()
-        for _, offer in ipairs(ctx.extras) do
-            if offer.refuge then
-                local gait = ctl.opts.allowSneak and "sneak" or "walk"
-                local speed = ctl.model:playerSpeed(gait)
-                local steps = setmetatable({indoors = false}, {__index = snap.me.steps or {}})
-                local spot, watchers = Sense.hideSight(player, snap.zeds, speed * Rollout.HORIZON, ctx.pause, ctl.model,
-                    Rules.footstepRadius(gait, steps), Rollout.HORIZON, snap.me.forget or Rules.forget())
-                ctx.shelter = {view = ctx.view, world = ctx.world, watchers = watchers, spot = spot, gait = gait, speed = speed,
-                    avoid = ctx.avoid, refuge = offer.refuge, pause = ctx.pause}
-            end
-        end
+        snapshotPursuit()
         return Planner.decide(ctx)
     end
     -- In a car, every way out of it is weighed: getting out by its own seat's door, and by each free seat's it could
@@ -130,6 +134,7 @@ function Tactics.choose(ctl, player, snap, s, t, now)
     local car = snap.me.vehicle
     if car and #car.exits > 1 then
         decide = function()
+            snapshotPursuit()
             local best, bestOptions
             for _, e in ipairs(car.exits) do
                 ctx.view = Fight.view(ctl, player, snap, s, t, e)
@@ -154,22 +159,29 @@ function Tactics.choose(ctl, player, snap, s, t, now)
         logOffers(ctl, options)
         return choice
     end
-    ctl.planning = { co = coroutine.create(decide), ms = 0, most = 0, slices = 0, t0 = 0, budget = 0 }
-    return Tactics.planStep(ctl)
+    ctl.planning = { advice = advice, floor = snap.me.z, origin = snap.me, sneak = ctl.opts.allowSneak, started = t,
+        co = coroutine.create(decide), ms = 0, most = 0, slices = 0, t0 = 0, budget = 0 }
+    return nil
 end
 
 -- The share of a frame's own time a plan in the making may take of each frame: so a plan is ready in a few frames
 -- whatever the frame rate, and costs no machine more than that share of its frames meanwhile.
 Tactics.SLICE_SHARE = 0.5
 
--- One more slice of the plan being made. Returns the choice once it is done.
-function Tactics.planStep(ctl)
+local function onPlanTile(origin, snap, player)
+    if origin and player then return Sense.onTile(player, origin) end
+    local me = snap and snap.me
+    return not origin or not me or (origin.z == me.z and math.floor(origin.x) == math.floor(me.x)
+        and math.floor(origin.y) == math.floor(me.y))
+end
+
+-- One more slice of the plan being made. It may publish an early escape.
+function Tactics.planStep(ctl, player)
     local p = ctl.planning
     if not p then return nil end
     local t0 = getTimestampMs()
-    p.t0, p.budget = t0, math.max(2, (ctl.frameMs or 16) * Tactics.SLICE_SHARE)
-    -- Leave headroom for a non-interruptible engine call and the millisecond clock.
-    if p.hide then p.budget = math.max(1, p.budget / 2) end
+    -- Keep half the slice available for the engine calls between two pause points.
+    p.t0, p.budget = t0, math.max(1, (ctl.frameMs or 16) * Tactics.SLICE_SHARE / 2)
     local ok, choice, options = coroutine.resume(p.co)
     local ms = getTimestampMs() - t0
     p.ms, p.slices = p.ms + ms, p.slices + 1
@@ -179,29 +191,31 @@ function Tactics.planStep(ctl)
         log("error in the plan:", tostring(choice))
         return nil
     end
-    if coroutine.status(p.co) ~= "dead" then return nil end
+    if coroutine.status(p.co) ~= "dead" then
+        local preview = p.preview
+        p.preview = nil
+        if preview then
+            ctl.lastThinkT = -math.huge
+            if not onPlanTile(p.origin or preview.origin, ctl.snap, player) then
+                ctl.planning, ctl.lastPlanT = nil, -math.huge
+                return nil
+            end
+            p.publishedPreview = true
+        end
+        return preview
+    end
     ctl.planning = nil
-    if p.hide then ctl.lastPlanT = Sense.now() end
+    if (choice.kind == "hold" or p.publishedPreview) and not onPlanTile(p.origin or choice.origin, ctl.snap, player) then
+        ctl.lastPlanT, ctl.lastThinkT = -math.huge, -math.huge
+        return nil
+    end
     choice.why = string.format("%s, %d options, %d ms in %d slices (most %d)", choice.why, #options, p.ms, p.slices, p.most)
-    if p.started then choice.why = choice.why .. string.format(", %.0f ms elapsed", (ctl.lastPlanT - p.started) * 1000) end
+    if p.started then choice.why = choice.why .. string.format(", %.0f ms elapsed", (Sense.now() - p.started) * 1000) end
     logOffers(ctl, options)
     return choice
 end
 
-local HIDE_ARRIVE = 0.5 -- a goal at tile centre must be reached on that tile
-local function onHideRoute(plan, me)
-    if plan.way then
-        local _, off = Route.near(plan.way, me.x, me.y)
-        return off <= Route.THERE
-    end
-    local origin = plan.origin
-    local dx, dy = plan.x - origin.x, plan.y - origin.y
-    local length2 = dx*dx + dy*dy
-    local f = length2 > 0 and ((me.x-origin.x)*dx + (me.y-origin.y)*dy) / length2 or 0
-    f = math.max(0, math.min(1, f))
-    return Planner.dist(origin.x + f*dx, origin.y + f*dy, me.x, me.y) <= Route.THERE
-end
-
+local COVER_ARRIVE = 0.5 -- a goal at tile centre must be reached on that tile
 local function go(ctl, player, goal, t)
     ctl.goal = goal
     -- The way out, for close combat while escaping (Fight.routeGoal).
@@ -213,7 +227,7 @@ local function go(ctl, player, goal, t)
     if wall then
         Motor.goTo(ctl.motor, player, wall.x, wall.y, goal.z, t, Tactics.FOOT, goal.way)
     else
-        Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t, (goal.hide or goal.precise) and HIDE_ARRIVE or nil, goal.way)
+        Motor.goTo(ctl.motor, player, goal.x, goal.y, goal.z, t, (goal.cover or goal.precise) and COVER_ARRIVE or nil, goal.way)
     end
     ctl.moving = true
 end
@@ -380,8 +394,11 @@ local function windowOffers(ctl, player, snap, s, t, out)
                 local sound = steps[1] == "smash" and Tactics.smashSound(player, e.obj) or nil
                 -- (Heard from the window's own square and its room, as IsoWindow.WeaponHit makes it.)
                 local wsq = sound and e.obj:getSquare()
-                local heard = wsq and { radius = sound.radius, x = wsq:getX() + 0.5, y = wsq:getY() + 0.5, z = me.z,
-                    room = wsq:getRoom() or false, at = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed + sound.at } or nil
+                if wsq then
+                    sound.x, sound.y, sound.z, sound.room = wsq:getX() + 0.5, wsq:getY() + 0.5, me.z, wsq:getRoom() or false
+                end
+                local heard = wsq and { radius = sound.radius, x = sound.x, y = sound.y, z = sound.z, room = sound.room,
+                    at = Planner.dist(me.x, me.y, nearX, nearY) / mySpeed + sound.at } or nil
                 local x = { name = "window (" .. table.concat(steps, ",") .. ")", kind = "window", x = nearX, y = nearY, z = me.z,
                     window = { entry = e, steps = steps, near = { x = nearX, y = nearY }, far = { x = farX, y = farY } },
                     act = { seconds = time, landing = arrival(s, farX, farY, heard), sound = sound } }
@@ -1018,7 +1035,7 @@ function Tactics.shelter(ctl, player, snap, s, t, plan)
                 return
             end
         end
-        while k <= way.n and Planner.dist(me.x, me.y, way.x[k], way.y[k]) < HIDE_ARRIVE do k = k + 1 end
+        while k <= way.n and Planner.dist(me.x, me.y, way.x[k], way.y[k]) < COVER_ARRIVE do k = k + 1 end
         goal.leg = k
         if k <= way.n then
             if ctl.motor.status ~= "working" or not ctl.goal or ctl.goal.x ~= way.x[k] or ctl.goal.y ~= way.y[k] then
@@ -1420,7 +1437,7 @@ end
 -- is half way over (the planner has weighed what may reach it while it climbs).
 function Tactics.wallStep(ctl, player, snap, s, t)
     local w, me = ctl.wall, snap.me
-    if (not (ctl.goal and ctl.goal.hide) and t - (ctl.wallT or -1e9) > 2) or math.floor(me.x) ~= math.floor(w.x) or math.floor(me.y) ~= math.floor(w.y) then return false end
+    if (not (ctl.goal and ctl.goal.cover) and t - (ctl.wallT or -1e9) > 2) or math.floor(me.x) ~= math.floor(w.x) or math.floor(me.y) ~= math.floor(w.y) then return false end
     if arrival(s, me.x, me.y) < Rules.facts.vaults.wall / 2 then return false end
     local dir
     for _, c in ipairs(CARDINALS) do
@@ -1434,7 +1451,7 @@ function Tactics.wallStep(ctl, player, snap, s, t)
     end
     ctl.wall = nil
     if not dir or not player:canClimbOverWall(IsoDirections[dir]) then
-        if ctl.goal and ctl.goal.hide then ctl.motor.status = "failed"; return true end
+        if ctl.goal and ctl.goal.cover then ctl.motor.status = "failed"; return true end
         table.insert(ctl.badGoals, { x = ctl.goal and ctl.goal.x or w.x, y = ctl.goal and ctl.goal.y or w.y, until_ = t + Tactics.BAD_GOAL_SECONDS, failed = true })
         return false
     end
@@ -1531,8 +1548,7 @@ function Tactics.carStep(ctl, player, snap, s, t)
         end
         ctl.leavingCar = nil
     end
-    -- (With nothing after it, it stays where it is: there is nothing to get out for.)
-    if s.level < Threat.THREAT then
+    if s.level < Threat.AWARE then
         ctl.plan, ctl.planning = nil, nil
         return
     end
@@ -1565,8 +1581,6 @@ end
 function Tactics.decide(ctl, player, snap, s, t)
     -- In a car (Sense.vehicle): its own step, until the survivor is out of it.
     if snap.me.vehicle then
-        if ctl.planning and ctl.planning.hide then ctl.planning = nil end
-        if ctl.plan and ctl.plan.hide then ctl.plan = nil end
         Tactics.carStep(ctl, player, snap, s, t)
         return
     end
@@ -1634,106 +1648,24 @@ function Tactics.decide(ctl, player, snap, s, t)
     end
     -- One plan for the moment (Planner.decide): fight, leave along a way at a gait, or take what the game offers here.
     -- Anew every PLAN_INTERVAL and whenever the way under way has failed, never in the middle of a strike.
-    local level = ctl.opts.combatLevel or Combat.WINNABLE
-    local threatened = s.level >= Threat.THREAT or Fight.downedNear(s)
-    -- (With the area to be cleared, or a zombie as good as on it, one that has not noticed is a matter for the plan too.)
-    local planned = threatened or (s.level == Threat.AWARE and level >= Combat.WINNABLE
-        and (level >= Combat.CLEAR or s.nearest <= Rules.engine.lungeRange + 1) and (snap.me.endurance or 1) >= Combat.REST_ENDURANCE)
-    -- Where hiding found nothing safe (the hide plan's own play), the whole planner decides, every way out and what the
-    -- game offers with it, until the level changes: a sprint to a climb may be safe where no hold or creep is.
-    if s.level ~= Threat.AWARE then ctl.hideUnsafe = nil end
-    if ctl.plan and ctl.plan.hide and ctl.plan.safe == false then ctl.hideUnsafe = true end
-    planned = planned or (s.level == Threat.AWARE and ctl.hideUnsafe) or false
-    if not planned and s.level == Threat.AWARE then
-        local gait = ctl.opts.allowSneak and "sneak" or "walk"
-        if ctl.goal and ctl.goal.hide and ctl.goal.z ~= snap.me.z then
-            stopMoving(ctl, player)
+    local planned = s.level >= Threat.AWARE or Fight.downedNear(s)
+    local current = ctl.plan
+    local moved = current and current.kind == "hold" and not onPlanTile(current, snap)
+    local changed = current and (current.gait == "sneak" and not ctl.opts.allowSneak)
+    if current and (changed or current.floor ~= snap.me.z or current.cover and ctl.motor.status == "failed") then
+        if current.cover and current.floor == snap.me.z and ctl.motor.status == "failed" then
+            ctl.badGoals = ctl.badGoals or {}
+            ctl.badGoals[#ctl.badGoals + 1] = { x = current.x, y = current.y, until_ = t + Tactics.BAD_GOAL_SECONDS }
         end
-        if ctl.goal and ctl.goal.hide and ctl.motor.status == "failed" then
-            ctl.hideFailed = ctl.hideFailed or {}
-            ctl.hideFailed[#ctl.hideFailed + 1] = ctl.goal
-            ctl.plan, ctl.planning = nil, nil
-            stopMoving(ctl, player)
-        end
-        ctl.holdGait = gait
-        if ctl.plan and (not ctl.plan.hide or ctl.plan.holdGait ~= gait or (ctl.plan.kind == "go" and ctl.plan.z ~= snap.me.z)) then ctl.plan = nil end
-        if ctl.planning and (not ctl.planning.hide or ctl.planning.gait ~= gait or ctl.planning.floor ~= snap.me.z) then ctl.planning = nil end
-        if ctl.plan and ctl.plan.origin then
-            local origin = ctl.plan.origin
-            if origin.z ~= snap.me.z then
-                ctl.plan = nil
-            elseif (math.floor(origin.x) ~= math.floor(snap.me.x) or math.floor(origin.y) ~= math.floor(snap.me.y))
-                and (ctl.plan.kind == "hold" or not onHideRoute(ctl.plan, snap.me)) then
-                ctl.plan = ctl.goal and ctl.goal.hide and ctl.goal or nil
-                ctl.lastPlanT = -math.huge
-            elseif ctl.plan.kind == "go" then
-                ctl.plan.origin = nil
-            end
-        end
-        if not ctl.planning and (not ctl.plan or needsReplan(ctl, t)) then
-            local function pause()
-                if getTimestampMs() - ctl.planning.t0 >= ctl.planning.budget then coroutine.yield() end
-            end
-            local function decide()
-                local view = Fight.view(ctl, player, snap, s, t)
-                local speed = ctl.model:playerSpeed(gait)
-                local walkSpeed = ctl.model:playerSpeed("walk")
-                local steps = setmetatable({ indoors = false }, { __index = snap.me.steps })
-                local spot, watchers = Sense.hideSight(player, snap.allZeds or snap.zeds, math.max(speed, walkSpeed) * Rollout.HORIZON, pause, ctl.model,
-                    math.max(Rules.footstepRadius(gait, steps), Rules.footstepRadius("walk", steps)), Rollout.HORIZON)
-                local risks
-                if ctl.opts.climb then
-                    local fail, struggle = Climb.wall(Sense.climber(player), Sense.lore().easyClimbing)
-                    risks = {wallFail = fail, wallStruggle = struggle}
-                end
-                local avoid = {}
-                for _, g in ipairs(avoidList(ctl, t)) do avoid[#avoid+1] = g end
-                for _, g in ipairs(ctl.hideFailed or {}) do
-                    if g.z == snap.me.z then avoid[#avoid+1] = g end
-                end
-                local choice = Planner.decide({ view = view, world = Sense.world(player, ctl.opts.climb),
-                    risks = risks, avoid = avoid, current = ctl.goal,
-                    pois = Tactics.entries(ctl, player, t, pause), watchers = watchers, spot = spot, gait = gait,
-                    speed = speed, walkSpeed = walkSpeed, pause = pause })
-                choice.hide, choice.origin, choice.holdGait = true, snap.me, gait
-                return choice, {}
-            end
-            ctl.planning = { hide = true, floor = snap.me.z, started = t, gait = gait, co = coroutine.create(decide), ms = 0, most = 0, slices = 0 }
-            ctl.lastPlanT = t
-        end
-        local choice = ctl.plan
-        if choice then ctl.planWhy = choice.why end
-        if choice and choice.kind == "go" then
-            ctl.tactic, ctl.gait = "hide", choice.gait
-            local sameGoal = ctl.goal and ctl.goal.hide and ctl.goal.x == choice.x and ctl.goal.y == choice.y and ctl.goal.z == choice.z
-            if sameGoal and ctl.goal ~= choice then
-                local old = ctl.goal.way and ctl.goal.way.wall
-                local new = choice.way and choice.way.wall
-                sameGoal = old == new or (old and new and old.x == new.x and old.y == new.y and old.dx == new.dx and old.dy == new.dy)
-                if sameGoal then
-                    ctl.goal, ctl.routeGoal, ctl.routeGoalT, ctl.routeGait = choice, choice, t, choice.gait
-                    ctl.motor.way, ctl.motor.viaT = choice.way, nil
-                end
-            end
-            if sameGoal and ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
-            if not sameGoal or (ctl.motor.status ~= "working"
-                and Planner.dist(snap.me.x, snap.me.y, choice.x, choice.y) >= HIDE_ARRIVE) then
-                go(ctl, player, choice, t)
-            end
-        else
-            ctl.tactic = choice and choice.safe and "lurk" or "hide"
-            stopMoving(ctl, player)
-            if choice and choice.rest then Fight.rest(ctl, player, snap, s, t) end
-        end
-        return
+        ctl.plan, ctl.planning = nil, nil
+        stopMoving(ctl, player)
     end
-    ctl.hideFailed = nil
-    if ctl.plan and ctl.plan.hide then ctl.plan = nil end
-    if ctl.planning and ctl.planning.hide then ctl.planning = nil end
+    if ctl.planning and (ctl.planning.floor ~= snap.me.z or ctl.planning.sneak ~= ctl.opts.allowSneak) then ctl.planning = nil end
     if planned then
-        if not ctl.plan or ctl.planning or needsReplan(ctl, t) then
+        if not ctl.plan or moved or ctl.planning or needsReplan(ctl, t) then
             local choice = Tactics.choose(ctl, player, snap, s, t)
             if choice then
+                choice.floor = snap.me.z
                 ctl.plan = choice
                 if ctl.opts.debug then log("plan:", choice.kind, choice.why) end
             end
@@ -1764,14 +1696,17 @@ function Tactics.decide(ctl, player, snap, s, t)
         ctl.routeGoal, ctl.routeGoalT, ctl.routeGait = route, t, route and route.gait or nil
         if Fight.step(ctl, player, snap, s, t) then return end
         if plan.kind == "hold" then
+            if ctl.moving and ctl.fight.step and t < ctl.fight.step.till then return end
+            if moved and route and s.level >= Threat.THREAT and Fight.opportunity(ctl, player, snap, s, t) then return end
             ctl.tactic = "lurk"
             stopMoving(ctl, player)
-            ctl.holdGait = ctl.opts.allowSneak and "sneak" or "walk"
-            Fight.rest(ctl, player, snap, s, t)
+            ctl.holdGait = plan.gait or "walk"
+            if not moved and plan.safe and plan.doom and plan.doom.hunting == 0 then Fight.rest(ctl, player, snap, s, t) end
             return
         end
         if not route then return end
-        ctl.tactic = "evade"
+        ctl.tactic = route.cover and "hide" or "evade"
+        if route.cover then ctl.holdGait = route.gait end
         if s.nearest > 1.5 and (ctl.moving or #(ctl.badGoals or {}) > 0) and stuck(ctl, snap, t) and Tactics.unstick(ctl, player, snap, s, t) then
             -- The goal that got us stuck is not worth chasing again for a while.
             if ctl.stuckGoal then
@@ -1782,12 +1717,22 @@ function Tactics.decide(ctl, player, snap, s, t)
         -- (With a zombie at hand it does not sprint on; nor into a wall's climb, which is refused sprinting.)
         ctl.gait, ctl.gaitReason = Gait.clear(route.gait, s.population or s.all), plan.why
         if (ctl.climbPending or -1) > t and ctl.gait == "sprint" then ctl.gait = "run" end
-        if ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
         -- A zombie at arm's length gets shoved; a lone leader gets hit (kiting).
         if Fight.opportunity(ctl, player, snap, s, t) then return end
-        if not ctl.goal or ctl.motor.status ~= "working" or Planner.dist(ctl.goal.x, ctl.goal.y, route.x, route.y) > 0.5 then
-            go(ctl, player, { x = route.x, y = route.y, z = route.z or snap.me.z, way = route.way, why = plan.why }, t)
+        local have = ctl.goal and ctl.goal.way and ctl.goal.way.wall
+        local need = route.way and route.way.wall
+        local newWall = have ~= need and (not have or not need or have.x ~= need.x or have.y ~= need.y
+            or have.dx ~= need.dx or have.dy ~= need.dy)
+        if not newWall and ctl.wall and Tactics.wallStep(ctl, player, snap, s, t) then return end
+        if newWall or not ctl.goal or ctl.goal.z ~= route.z or Planner.dist(ctl.goal.x, ctl.goal.y, route.x, route.y) > 0.5
+            or (not not ctl.goal.cover) ~= (not not route.cover)
+            or (ctl.motor.status ~= "working" and (not route.cover or Planner.dist(snap.me.x, snap.me.y, route.x, route.y) >= COVER_ARRIVE)) then
+            go(ctl, player, { x = route.x, y = route.y, z = route.z or snap.me.z, way = route.way, why = plan.why, cover = route.cover }, t)
+        elseif ctl.goal.way ~= route.way then
+            ctl.goal.way, ctl.motor.way, ctl.motor.viaT = route.way, route.way, nil
         end
+    elseif ctl.planning then
+        if s.level >= Threat.THREAT then Fight.opportunity(ctl, player, snap, s, t) end
     else
         ctl.tactic = "standby"
         stopMoving(ctl, player)

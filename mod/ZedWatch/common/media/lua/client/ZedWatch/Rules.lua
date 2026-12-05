@@ -1236,7 +1236,9 @@ function Rules.pursuitTimes(spot, forget)
     if (spot.frameSeconds or 0) > 0 and (spot.multiplier or 0) > 0 then
         ticks = spot.multiplier / spot.frameSeconds
     end
-    return Rules.spotBonusTicks / ticks, (forget or Rules.forget()) * Rules.engine.ticks / ticks
+    local soundClocks = Facts.formulas["IsoZombie.updateInternal"]
+    return Rules.spotBonusTicks / ticks, (forget or Rules.forget()) * Rules.engine.ticks / ticks,
+        soundClocks[1] / ticks, soundClocks[2] * Facts.formulas["GameTime.getThirtyFPSMultiplier"][1] / ticks
 end
 
 -- What a blast of `power` (and the item's `extra`) does to one on a square it reaches, where R's luck has the roll.

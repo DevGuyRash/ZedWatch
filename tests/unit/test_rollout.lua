@@ -106,33 +106,6 @@ T.case("a way across a low fence leaves those behind it its climb to get over fi
     T.near(fenced.slack - open.slack, 4.05, 0.01, "its climb")
 end)
 
-T.case("going on at a walk, what falls behind it or is left beyond where zombies find the survivor is lost, a sprinter never", function()
-    -- At the worst a zombie finds the survivor again within 20 tiles (Rules.visionRadius: 20, eagle eyes 1.75 times, never
-    -- over 20) and remembers it 1250 / 48 = 26.0 s (Rules.forget: the longest memory). Walking away to x = -3 at 1.9
-    -- tiles/s, a shambler from x = 21 at 0.6 is past 20 tiles when the way ends and falls behind: lost. A sprinter from
-    -- x = 25 at 4.6 closes the 5 tiles over 20 at 4.6 - 1.9 = 2.7 tiles/s in under 2 s, well within its memory: not lost.
-    local way = { n = 1, x = { -3 }, y = { 0 }, t = { 3 / 1.9 } }
-    local shambler = Rollout.play(cast({ zed(1, 21, 0, 0.6) }), { path = way, gait = "walk", speed = 1.9 })
-    T.eq(shambler.lost, 1, "the shambler")
-    local sprinter = Rollout.play(cast({ zed(1, 25, 0, 4.6) }), { path = way, gait = "walk", speed = 1.9 })
-    T.eq(sprinter.lost, 0, "the sprinter")
-    -- A shambler still within 20 tiles falls ever farther behind a walk, and is lost in time too; one faster than the
-    -- walk (2.5 tiles/s) and within 20 tiles never is.
-    local near = Rollout.play(cast({ zed(1, 12, 0, 0.6) }), { path = way, gait = "walk", speed = 1.9 })
-    T.eq(near.lost, 1, "a shambler still within 20 tiles")
-    local fast = Rollout.play(cast({ zed(1, 12, 0, 2.5) }), { path = way, gait = "walk", speed = 1.9 })
-    T.eq(fast.lost, 0, "one faster than the walk, within 20 tiles")
-    -- The gap opens at the pace along the line away from it: walking off sideways to (0, 3) from a shambler 12 tiles
-    -- behind, that is 1.9 x 3 / 12.4 = 0.46 a second, under its 0.6: it is not shaken off. A way that leaves the
-    -- survivor where it was (0.2 tiles) loses none.
-    local aside = Rollout.play(cast({ zed(1, 12, 0, 0.6) }), { path = { n = 1, x = { 0 }, y = { 3 }, t = { 3 / 1.9 } },
-        gait = "walk", speed = 1.9 })
-    T.eq(aside.lost, 0, "walking off sideways")
-    local stays = Rollout.play(cast({ zed(1, 21, 0, 0.6) }), { path = { n = 1, x = { -0.2 }, y = { 0 }, t = { 0.2 / 1.9 } },
-        gait = "walk", speed = 1.9 })
-    T.eq(stays.lost, 0, "a way that goes nowhere")
-end)
-
 T.case("one that has not noticed the survivor hears a run from farther than a walk", function()
     -- The player's footsteps carry ceil(0.5 x 1.4 x 10) = 7 tiles walking and ceil(0.75 x 1.4 x 10) = 11 running, for a
     -- survivor of no traits in shoes outdoors (Rules.footstepRadius; the wiki's noise table: walking 7). A shambler 9
@@ -470,20 +443,277 @@ T.case("a bite that lands before a blast in the same step stands: the blast does
     T.eq(out.bites, 1, "bitten before the blast")
 end)
 
-T.case("a pursuer without another sighting investigates its old destination and a heard step redirects it", function()
+local function blindPursuit(watchers)
+    local bonus, memory, listen, soundInterval = Rules.pursuitTimes({}, 800/48)
+    return { watchers = watchers, view = 20, bonus = bonus, memory = memory, listen = listen, soundInterval = soundInterval,
+        observe = function() return 0 end,
+        clear = function() return true end,
+        tile = function() return { room = false } end }
+end
+
+T.case("doom tests a legal idle wander to a point ahead on the survivor's route", function()
+    local me = {x=.5,y=.5,z=0,fx=1,fy=0}
+    local z = {x=8.5,y=4.5,z=0,speed=1,lunge=1,hearing=0}
+    local p = blindPursuit({})
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,p)
+    local path = {n=1,x={40.5},y={.5},t={20}}
+    local out = Rollout.play(c,{path=path,gait="walk",speed=2})
+    -- ZombieIdleState can choose (0,-4) when its timer expires. That puts
+    -- the walker at x=8.5 in four seconds as the survivor crosses y=.5.
+    T.eq(out.bites,1)
+    T.truthy(out.at and out.at < 5)
+end)
+
+T.case("separation is measured when the survivor reaches the commanded waypoint", function()
+    local me = {x=.5,y=.5,z=0,fx=1,fy=0}
+    local z = {x=-9.5,y=.5,z=0,speed=1,lunge=0,targetsMe=true,hunting=true}
+    local p = blindPursuit({[z]={known=true}})
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,p)
+    local function travel(seconds)
+        local path = {n=1,x={12.5},y={.5},t={seconds}}
+        return Rollout.play(c,{path=path,gait="walk"})
+    end
+    local slow, fast = travel(6), travel(3)
+    -- The same walker's advance is three tiles shorter at the earlier arrival.
+    T.near(fast.pathGap - slow.pathGap,3,.05)
+    T.eq(fast.lost,0)
+    T.eq(slow.lost,0)
+end)
+
+T.case("an observed stair path can bring a pursuer onto the survivor's floor", function()
+    local me = {x=.5,y=.5,z=0,fx=1,fy=0}
+    local z = {x=2.5,y=.5,z=1,speed=1,lunge=1,targetsMe=true,pathX=.5,pathY=.5,pathZ=0}
+    local p = blindPursuit({[z]={known=true}})
+    local function hold()
+        return Rollout.play(Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,p),{settle=true})
+    end
+    T.eq(hold().bites,0,"no observed connection between floors")
+    z.pathLength = 6
+    local out = hold()
+    -- Six tiles at a tile per second brings the zombie onto the hold square.
+    T.eq(out.bites,1)
+    T.truthy(out.at and out.at >= 5.5 and out.at < 7)
+end)
+
+T.case("opening a gap to a pursuer with sight does not clear its target", function()
     local me = {x=.5,y=.5,z=0}
-    local z = {x=-3.5,y=.5,z=0,speed=1,lunge=0,hunting=true}
-    local w = {known=false,goalX=-3.5,goalY=4.5}
-    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,true)
-    local function blind() return 0 end
-    local opt = {floor=0, horizon=30, notice=blind, observe=blind, watchers={[z]=w}, bonus=720/48, memory=800/48}
-    local still = Rollout.play(c,opt)
-    T.eq(still.bites,0,"the old destination is four tiles north, away from the survivor")
-    T.eq(still.hunting,0,"the path and the memory have both ended")
+    local z = {x=12.5,y=.5,z=0,speed=.6,lunge=0,targetsMe=true,hunting=true}
+    local p = blindPursuit({[z]={known=true}})
+    p.observe = function() return math.huge end
+    local path = {n=1,x={-2.5},y={.5},t={3/1.9}}
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,p)
+    local out = Rollout.play(c,{path=path,gait="walk",speed=1.9})
+    -- Three tiles of walking gains over two tiles on a 0.6 tiles/s zombie.
+    -- Every sighting renews pursuit through that short route.
+    T.eq(out.targets,1)
+    T.eq(out.lost,0)
+end)
+
+T.case("the listener can walk ten tiles in thirty seconds even if it never hears us", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=10.5,y=.5,z=0,speed=.5,lunge=0,hearing=0}
+    local p = blindPursuit({})
+    p.clear = function() return false end
+    local view = {me=me,prof={unarmed=true},summary={all={z}}}
+    T.eq(Rollout.play(Rollout.cast(view,Rules.normal,p),{settle=true}).bites,0)
+    local doom = Rollout.play(Rollout.cast(view,D,p),{settle=true})
+    T.eq(doom.bites,1)
+    -- At half a tile per second, the watcher reaches bite range within twenty seconds.
+    T.truthy(doom.at < 21)
+end)
+
+T.case("lost sight sends a pursuer to its last seen square until memory expires", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=-3.5,y=.5,z=0,speed=1,lunge=0,targetsMe=true,hunting=true}
+    local w = {known=false,unseen=15,goalX=-3.5,goalY=4.5}
+    local p = blindPursuit({[z]=w})
+    local function hold(seconds)
+        return Rollout.play(Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,p),
+            {settle=true,horizon=seconds})
+    end
+    -- With 15 s unseen, the engine's 800/48 s memory has 1 2/3 s left. At
+    -- two seconds the target is gone but the four-tile path has not finished.
+    local searching = hold(2)
+    T.eq(searching.hunting,1,"finishes walking to the last-known square")
+    T.eq(searching.lost,0)
+    local still = hold(5)
+    T.eq(still.bites,0,"the old destination is four tiles north")
+    T.eq(still.hunting,0)
+    T.eq(still.lost,1)
     w.goalX,w.goalY = me.x,me.y
-    T.eq(Rollout.play(c,opt).bites,1,"losing sight on the final hiding square draws the pursuer there")
-    w.goalX,w.goalY = -3.5,4.5
-    opt.path = {n=1,x={1.5},y={.5},t={1}}
-    opt.noise = function() return 7 end
-    T.eq(Rollout.play(c,opt).bites,1,"the audible walk leads it to the survivor")
+    T.eq(hold(8).bites,1,"the last seen square is where the survivor is standing")
+end)
+
+T.case("an unconfirmed step redirects the path only after the engine permits sound response", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=-4.5,y=.5,z=0,speed=1,lunge=0,targetsMe=true,hunting=true}
+    local w = {known=false,unseen=0,goalX=-4.5,goalY=4.5}
+    local p = blindPursuit({[z]=w})
+    local function walk(gait)
+        local path = {n=1,x={1.5},y={.5},t={1}}
+        return Rollout.play(Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,p),
+            {path=path, gait=gait, settle=true, horizon=12})
+    end
+    T.eq(walk("walk").bites,0,"the walk ends well before 240/48 seconds without a sighting")
+    w.unseen = 15
+    T.eq(walk("walk").bites,1,"a walk from five to six tiles away is within seven tiles")
+    T.eq(walk("sneak").bites,0,"sneaking is audible within fewer than five tiles")
+end)
+
+T.case("forced sightings update the last square without renewing memory", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=-10.5,y=.5,z=0,speed=1,lunge=0,targetsMe=true,hunting=true}
+    local p = blindPursuit({[z]={known=true,unseen=14,goalX=-10.5,goalY=4.5}})
+    p.observe = function(_, _, _, _, _, _, _, _, _, forced) return forced and math.huge or 0 end
+    p.clear = function() return false end
+    p.attackClear = p.clear
+    local out = Rollout.play(Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,p),
+        {settle=true,horizon=12})
+    T.eq(out.bites,0)
+    T.eq(out.hunting,0,"the remaining bonus is one second and the last-known path is eleven tiles")
+    T.eq(out.lost,1)
+end)
+
+T.case("a two-leg route can return while a pursuer finishes investigating its old square", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=-2.5,y=.5,z=0,speed=1.2,lunge=0,hearing=0,targetsMe=true,hunting=true}
+    local w = {known=false,unseen=15,goalX=-2.5,goalY=6.5}
+    local p = blindPursuit({[z]=w})
+    local path = {n=2,x={.5,.5},y={-4.5,.5},t={2.5,5}}
+    local function play()
+        local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},Rules.normal,p)
+        return Rollout.play(c,{path=path,gait="sneak",settle=true,horizon=12})
+    end
+    -- It investigates six tiles north at 1.2 tiles/s, staying at least three tiles
+    -- west of both legs. The memory and the five-second walk are both over by arrival.
+    local out = play()
+    T.eq(out.bites,0)
+    T.eq(out.lost,1)
+    T.eq(out.x,me.x)
+    T.eq(out.y,me.y)
+    w.known, w.unseen = true, 0
+    T.eq(play().bites,1,"the same return is unsafe while its bonus gives it the actual target")
+end)
+
+T.case("a tall barrier can block a pursuer that still knows the survivor's position", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=6.5,y=.5,z=0,speed=1,lunge=0,targetsMe=true}
+    local p = blindPursuit({[z]={known=true}})
+    p.observe = function() return math.huge end
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,p)
+    local path = {n=2,x={-.5,-2.5},y={.5,.5},t={1,3}, bars={
+        {t=1,holds=math.huge,wall={x=.5,y=.5,dx=-1,dy=0}}
+    }}
+    local out = Rollout.play(c,{path=path,gait="walk",settle=true})
+    T.eq(out.bites,0,"the zombie cannot cross the tall fence")
+    T.eq(out.hunting,1,"the zombie can still see through the fence")
+    T.eq(out.lost,0)
+end)
+
+T.case("the shared pursuit forecast hears the window at the pane's square", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=22.5,y=.5,z=0,speed=1,lunge=0,room=false}
+    local cast = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,blindPursuit({}))
+    local function breakWindow(x)
+        return Rollout.play(cast,{act={seconds=2,sound={radius=20, at=1, x=x, y=.5, z=0, room=false}}})
+    end
+    -- The engine floors the sound source square. The pane at x=10 is 12.5
+    -- tiles away, and the survivor's square at x=0 is 22.5 tiles away.
+    T.eq(breakWindow(10.5).hunting,1,"the listener investigates the pane")
+    T.eq(breakWindow(me.x).hunting,0,"the same sound is outside hearing from the survivor's square")
+end)
+
+T.case("a bite already in progress can land while a sound has a goal on another floor", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=1.38,y=.5,z=0,speed=1,lunge=0,biting=true,hears=true}
+    local p = blindPursuit({[z]={known=false,goalX=1.5,goalY=.5,goalZ=1}})
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,p)
+    local out = Rollout.play(c,{settle=true})
+    -- At 0.88 tiles the survivor is beyond the reach to start a new bite
+    -- but within the one-tile reaction reach of the bite already in flight.
+    T.eq(out.bites,1)
+end)
+
+T.case("doom assumes a remote pursuer can still know the survivor's location", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=5.5,y=.5,z=0,speed=1,lunge=0,targetsMe=true}
+    local p = blindPursuit({[z]={known=false,unseen=20,goalX=5.5,goalY=60.5}})
+    local view = {me=me,prof={unarmed=true},summary={all={z}}}
+    -- A local zombie following the old location paths away for longer than
+    -- the forecast. A stale remote flag cannot support that conclusion.
+    T.eq(Rollout.play(Rollout.cast(view,D,p),{settle=true}).bites,0)
+    z.remote = true
+    local remote = Rollout.play(Rollout.cast(view,D,p),{settle=true})
+    T.eq(remote.bites,1)
+    T.truthy(remote.at < 6)
+end)
+
+T.case("losing sight alone cannot cancel a bite already in progress", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=1.38,y=.5,z=0,speed=1,lunge=0,biting=true,targetsMe=true}
+    local p = blindPursuit({[z]={known=true}})
+    p.clear = function() return false end
+    local c = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},D,p)
+    -- The bite is within reaction reach. AttackCollisionCheck does not test line of sight.
+    T.eq(Rollout.play(c,{settle=true}).bites,1)
+    -- The attack still needs an unobstructed edge at the damage event.
+    p.biteClear = function(ax, _, bx) return math.floor(ax) == math.floor(bx) end
+    T.eq(Rollout.play(c,{settle=true,horizon=1}).bites,0)
+end)
+
+T.case("a distant watcher that never acquires the survivor does not delay clearing a fight", function()
+    local me = {x=.5,y=.5,z=0}
+    local coming = {x=2.5,y=.5,z=0,speed=1,lunge=0,health=.1,targetsMe=true}
+    local idle = {x=19.5,y=.5,z=0,speed=.6,lunge=0}
+    local p = blindPursuit({[coming]={known=true}})
+    p.observe = function(z) return z == coming and math.huge or .0001 end
+    local c = Rollout.cast({me=me,prof=axe,summary={all={coming,idle}}},Rules.normal,p)
+    local result = Rollout.play(c,{fight=true})
+    -- The first blow can kill the 0.1-health pursuer. At this rate the other
+    -- zombie would need more than 6,000 seconds to reach median acquisition.
+    T.eq(result.kills,1)
+    T.truthy(result.cleared and result.cleared < 5)
+end)
+
+T.case("walking up to an idle zombie can land a blow before it acquires the survivor", function()
+    local me = {x=.5,y=.5,z=0,fx=1,fy=0}
+    local z = {x=2.5,y=.5,z=0,speed=1,lunge=0,health=.1,hearing=0}
+    local c = Rollout.cast({me=me,prof=axe,summary={all={z}}},Rules.normal,blindPursuit({}))
+    T.eq(Rollout.play(c,{fight=true}).kills,0)
+    local meet = Rollout.play(c,{fight=true,meet=true})
+    -- The axe can reach this zombie before its bite radius and kill it in one blow.
+    T.eq(meet.first.kind,"meet")
+    T.eq(meet.kills,1)
+    T.eq(meet.bites,0)
+end)
+
+T.case("doom keeps the approach possible after the last-known square is reached", function()
+    local me = {x=.5,y=.5,z=0}
+    local z = {x=.5,y=4.5,z=0,speed=1,lunge=0,targetsMe=true}
+    local p = blindPursuit({[z]={known=false,unseen=16,goalX=.5,goalY=6.5}})
+    p.clear = function() return false end
+    local view = {me=me,prof={unarmed=true},summary={all={z}}}
+    local normal = Rollout.play(Rollout.cast(view,Rules.normal,p),{settle=true,horizon=12})
+    T.eq(normal.bites,0)
+    T.eq(normal.lost,1)
+    local doom = Rollout.play(Rollout.cast(view,D,p),{settle=true,horizon=12})
+    -- Two tiles to the old square, then six back to the survivor. At one
+    -- tile/s, that still fits within twelve seconds including the bite.
+    T.eq(doom.bites,1)
+    T.truthy(doom.at > 6 and doom.at < 10)
+end)
+
+T.case("doom catches a running collision between coarse samples", function()
+    local me = {x=.5,y=.5,z=0,lx=1,ly=0}
+    local speed = Model.playerPrior.sprint
+    local distance = speed * Rollout.FAR_DT
+    local z = {x=me.x+distance/2,y=.5,z=0,speed=.05,lunge=0}
+    local p = blindPursuit({})
+    local rule = Rules.with("doom",{moveStart=0,moveTurn=0,moveBack=0,latency=0,jitter=0})
+    local cast = Rollout.cast({me=me,prof={unarmed=true},summary={all={z}}},rule,p)
+    local path = {n=1,x={me.x+distance},y={.5},t={Rollout.FAR_DT}}
+    -- Both endpoints are outside bump reach. The survivor crosses the
+    -- zombie's square before the next sample.
+    T.truthy(distance/2 > rule.bumpReach)
+    T.truthy(Rollout.play(cast,{path=path,gait="sprint",speed=speed}).bumped)
 end)

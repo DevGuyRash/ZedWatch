@@ -1308,6 +1308,7 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("IsoZombie.isVehicleBetween", 2),
     ("NetworkZombieManager.canSpotted", 1),
     ("IsoZombie.spottedNew", 99),
+    ("IsoZombie.updateInternal", 2),
     ("IsoGameCharacter.getSneakSpotMod", 12),
     ("IsoZombie.updateVisionRadius", 6),
     ("IsoZombie.getVisionRadiusAdjusted", 4),

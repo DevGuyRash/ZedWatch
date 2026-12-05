@@ -67,13 +67,28 @@ function Ground.new(spec)
     function g:walkable(x, y) return at(floor(x), floor(y)) ~= "#" end
     function g:cover(x, y) return at(floor(x), floor(y)) == "T" and 1 or 0 end
     function g:indoors() return false end
+    local daylight = { light = 1, room = false }
+    function g:spotTile() return daylight end
+    -- Arena geometry is fixed for a round.
+    g.zombieRouteCache = {}
+    local sight = {}
     function g:losClear(x0, y0, x1, y1)
+        x0, y0, x1, y1 = floor(x0), floor(y0), floor(x1), floor(y1)
+        local source, target = x0 .. "," .. y0, x1 .. "," .. y1
+        local row = sight[source]
+        if not row then row = {}; sight[source] = row end
+        if row[target] ~= nil then return row[target] end
         local d = sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2)
         local n = math.max(1, math.ceil(d / 0.5))
+        local clear = true
         for k = 0, n do
-            if at(floor(x0 + (x1 - x0) * k / n), floor(y0 + (y1 - y0) * k / n)) == "#" then return false end
+            if at(floor(x0 + 0.5 + (x1 - x0) * k / n), floor(y0 + 0.5 + (y1 - y0) * k / n)) == "#" then
+                clear = false
+                break
+            end
         end
-        return true
+        row[target] = clear
+        return clear
     end
     function g:step(x0, y0, x1, y1)
         local rule = edge(x0, y0, x1, y1)
@@ -117,6 +132,8 @@ function Ground.new(spec)
         end
         return true
     end
+
+    function g:attackClear(x0, y0, x1, y1) return open(x0, y0, x1, y1) end
 
     -- The squares a zombie can get to the survivor from, each with the square before it on its way there: flooded from
     -- the survivor's square whenever it changes.

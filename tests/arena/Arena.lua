@@ -187,11 +187,13 @@ function Arena.rng(seed)
 end
 
 -- Open ground for the planner: everything walkable, no cover, clear sight.
-local openWorld = {}
+local openWorld = { open = true }
 function openWorld:walkable() return true end
 function openWorld:cover() return 0 end
 function openWorld:losClear() return true end
 function openWorld:indoors() return false end
+local daylightTile = { light = 1, room = false }
+function openWorld:spotTile() return daylightTile end
 
 -- The walk types of each class of zombie, in a fixed order.
 local WALKS = {}
@@ -340,6 +342,13 @@ function Arena.run(sc)
     local memory = Threat.newMemory()
     local fight = {}
     local world = ground or openWorld
+    local doomSight, sight = Rules.sightClasses()
+    local doomRadius, radius = Rules.visionRadius(1, 0, 0, doomSight), Rules.visionRadius(1, 0, 0, sight)
+    local viewDistance = w.lose and w.lose.radius or doomRadius
+    local spot = { view = viewDistance, viewMax = viewDistance, legacy = w.lose ~= nil, goalUntilForgotten = w.lose ~= nil }
+    -- The simulation forgets in the escape scenarios. Other scenarios
+    -- intentionally keep their targets through the round.
+    local forget = w.lose and w.lose.forget or math.huge
     local wallTried = false
     local wallFail, wallStruggle = Climb.wall(char)
     local risks = { wallFail = wallFail, wallStruggle = wallStruggle, vault = { walk = 0,
@@ -387,7 +396,7 @@ function Arena.run(sc)
     end
     local tactic, routeGoal, planT, lastRoute, choice, pursued = nil, nil, -1e9, nil, nil, false
     local tThink, lastThink = 0, -1e9
-    local stats = { decisions = 0, ms = 0, msMax = 0, all = {} }
+    local stats = { decisions = 0, ms = 0, msMax = 0, plans = 0, planMs = 0, all = {} }
     local onlyShove = level == Combat.NEVER
 
     local trace = sc.trace
@@ -455,14 +464,17 @@ function Arena.run(sc)
             lastThink = w.t
             tThink = tThink + R.think
             local entries = Sim.observe(w)
-            for _, e in ipairs(entries) do e.class, e.sees = classes[e.id], true end
             local mx, my = w.me.x, w.me.y
+            for _, e in ipairs(entries) do
+                e.class = classes[e.id]
+                e.sees = e.targetsMe and world:losClear(e.x,e.y,mx,my,0)
+            end
             local snap = { t = w.t, me = { x = mx, y = my, z = 0 }, zeds = entries }
             local s = Threat.assess(snap, model, memory)
             -- Where it looks apart from the worst a turn carried on may add, which plans add (carry).
             local lx, ly = Sim.lookAt(w, w.t, true)
             local me = { x = mx, y = my, z = 0, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly, endurance = endurance,
-                strength = char.strength, heavyLoad = char.heavy, panic = char.panic, canStomp = true }
+                strength = char.strength, heavyLoad = char.heavy, panic = char.panic, canStomp = true, forget = forget }
             local view = {
                 me = me, summary = s, prof = weapon, character = char, level = level, toughness = toughness,
                 fighting = tactic == "fight",
@@ -475,7 +487,7 @@ function Arena.run(sc)
                 idleFor = (not w.me.moving and w.me.free <= w.t + 1e-9) and (w.t - math.max(w.me.idleFrom, -1e9)) or nil,
                 -- Its look not closing on its facing shows its body carrying on an earlier turn.
                 carry = math.max(0, w.me.carryUntil - w.t),
-                walk = me0.walk, run = me0.run, sprint = me0.sprint, routeGoal = routeGoal, rules = planRules,
+                walk = me0.walk, run = me0.run, sprint = me0.sprint, sneak = model:playerSpeed("sneak"), limping = model.limp ~= nil, routeGoal = routeGoal, rules = planRules,
                 -- (On ground close combat steps only where a step is free: Fight's canMove in the game.)
                 canMove = ground and function(ax, ay, bx, by)
                     if not ground:walkable(bx, by) then return false end
@@ -496,10 +508,29 @@ function Arena.run(sc)
             -- (Not in the middle of a strike: what it is committed to is not a plan's to change, and its blow is yet to land.)
             if #s.all > 0 and (not choice or view.free and (w.t - planT >= Arena.PLAN - 1e-9 or (#s.engaged > 0) ~= pursued)) then
                 view.busy = math.max(0, w.me.free - w.t)
+                local start = clock and clock() or 0
+                local watchers = {}
+                for i, e in ipairs(entries) do
+                    local z = w.zs[e.id]
+                    local unseen = z.beyond or 0
+                    e.stationary = z.pause > 0 and z.pauseFor >= duration - w.t
+                    e.resumeWithin = z.pauseWake
+                    local distance = math.max(1e-6, e.dist)
+                    watchers[i] = { entry = e, x = e.x, y = e.y, z = e.z,
+                        lx = z.hx or (mx - e.x) / distance, ly = z.hy or (my - e.y) / distance, radius = radius,
+                        doomRadius = doomRadius, sight = sight, doomSight = doomSight,
+                        eligible = z.notice <= 0 or z.notice < duration - w.t,
+                        target = e.targetsMe, known = e.targetsMe,
+                        knownFor = e.targetsMe and math.max(0, forget - unseen) or nil, unseen = unseen,
+                        goalX = e.targetsMe and (z.lastSeenX or mx), goalY = e.targetsMe and (z.lastSeenY or my), goalZ = 0 }
+                end
                 local options
                 choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think,
+                    spot = spot, watchers = watchers, sneak = true,
                     sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks,
                     leaves = function(c, speed) return Brain.leaves(view, c.x, c.y, speed) end })
+                assert(choice.doom and choice.doom.pursuit, "arena decision must use the pursuit forecast")
+                stats.planMs, stats.plans = stats.planMs + ((clock and clock() or 0) - start) * 1000, stats.plans + 1
                 planT, pursued = w.t, #s.engaged > 0
                 if trace then say("plan", choice.kind, choice.why) end
                 if trace == "explain" then
@@ -607,7 +638,7 @@ function Arena.run(sc)
         name = sc.name, profile = R.name or sc.profile or "doom",
         survived = out.bites == 0 and not out.dead and out.kills >= (sc.kills or 0) and (not sc.clear or lost == alive), lost = lost,
         bites = out.bites, firstBite = out.firstBite, dead = out.dead, kills = out.kills, spawned = spawned, alive = alive,
-        time = w.t, decisions = stats.decisions, msMean = stats.decisions > 0 and stats.ms / stats.decisions or 0,
+        time = w.t, plans = stats.plans, planMs = stats.planMs, decisions = stats.decisions, msMean = stats.decisions > 0 and stats.ms / stats.decisions or 0,
         msMax = stats.msMax, msP95 = p95, falls = out.falls, bumps = out.bumps, fingerprint = fp,
     }
 end

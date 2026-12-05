@@ -590,6 +590,7 @@ function Fight.view(ctl, player, snap, s, t, exit)
         me = me, summary = s, prof = prof, learned = learned, toughness = Combat.toughness, rising = rising > 0 and rising or nil,
         step = step and { x = step.x, y = step.y, speed = step.speed, left = step.till - t } or nil,
         character = Sense.character(player, prof.item),
+        sneak = ctl.model:playerSpeed("sneak"), limping = ctl.model.limp ~= nil,
         level = ctl.opts.combatLevel or Combat.WINNABLE, plan = ctl.plan, fighting = ctl.tactic == "fight",
         free = free, busy = busy, strikeIn = strikeIn, shoveIn = shoveIn, guard = (up and not recoil) and busy or 0, shoving = shoving,
         floor = (floor and not recoil) and busy or 0, idleFor = Sense.idleFor(player, t), carry = f.carry,

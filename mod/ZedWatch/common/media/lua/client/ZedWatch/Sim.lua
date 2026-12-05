@@ -1549,7 +1549,7 @@ function Sim.step(w)
                         if z.beyond >= w.lose.forget then z.lost, z.notice = true, math.huge end
                     end
                 else
-                    z.beyond = 0
+                    z.beyond, z.lastSeenX, z.lastSeenY = 0, me.x, me.y
                     if z.lost then z.lost, z.notice = false, 0 end
                 end
             end

@@ -43,7 +43,9 @@ function Route.flood(me, world, speed, pause)
     local function walkable(i)
         local v = open[i]
         if v == nil then
-            v = world:walkable(x0 + (i - 1) % w, y0 + floor((i - 1) / w), z) and true or false
+            local canWalk, loaded = world:walkable(x0 + (i - 1) % w, y0 + floor((i - 1) / w), z)
+            if loaded == false then g.incomplete = true end
+            v = canWalk and true or false
             open[i] = v
         end
         return v
@@ -68,6 +70,7 @@ function Route.flood(me, world, speed, pause)
     local buckets, last, c = { [0] = { start } }, 0, 0
     local function relax(i, j, to)
         local old = cost[j]
+        if to > limit and not old then g.incomplete = true end
         if to <= limit and (not old or to < old) then
             cost[j], from[j] = to, i
             local b = buckets[to]
@@ -83,6 +86,7 @@ function Route.flood(me, world, speed, pause)
                 local i = b[k]
                 if cost[i] == c then
                     local cx = (i - 1) % w
+                    if cx == 0 or cx == w - 1 or i <= w or i > all - w then g.frontier = true end
                     local e, u, s, n = false, false, false, false
                     if cx < w - 1 then e = east[i]; if e == nil then e = between(east, i, i + 1) end end
                     if cx > 0 then u = east[i - 1]; if u == nil then u = between(east, i - 1, i) end end
@@ -142,6 +146,27 @@ local function index(g, x, y)
     local cx, cy = floor(x) - g.x0, floor(y) - g.y0
     if cx < 0 or cy < 0 or cx >= g.w or cy >= g.w then return nil end
     return cy * g.w + cx + 1
+end
+
+local function edgeDistance(g, x, y)
+    return math.min(x - g.x0, y - g.y0, g.x0 + g.w - x, g.y0 + g.w - y)
+end
+
+-- One step down a distance field flooded from the destination. When the search
+-- is incomplete, also return a lower bound on an unsearched route's length.
+function Route.toward(g, x, y, targetX, targetY)
+    local i = index(g, x, y)
+    if not i then return targetX, targetY, nil, 0 end
+    local next_ = g.from[i]
+    if next_ then return g.x0 + (next_ - 1) % g.w + 0.5, g.y0 + floor((next_ - 1) / g.w) + 0.5 end
+    if g.cost[i] then return targetX, targetY end
+    local detour
+    if g.incomplete then
+        detour = 0
+    elseif g.frontier then
+        detour = edgeDistance(g, x, y) + edgeDistance(g, targetX, targetY)
+    end
+    return x, y, false, detour
 end
 
 -- The way to square i, from the survivor's own (left out): its squares' centres, each with how far on it is (tiles), and

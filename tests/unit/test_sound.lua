@@ -121,3 +121,13 @@ T.case("of two sprinters behind the shamblers, the nearer is played as well as t
     T.truthy(near, "the nearer sprinter is in the play")
     T.truthy(far, "and the faster")
 end)
+
+T.case("pursuit and sound clocks both follow the sampled game rate", function()
+    -- At 60 updates per second, getMultiplier() == 1.6 advances the sight
+    -- clock 96 units/s. getThirtyFPSMultiplier() divides that by 1.6.
+    local bonus, memory, listen, cooldown = Rules.pursuitTimes({frameSeconds=1/60,multiplier=1.6},800/48)
+    T.near(bonus,720/96)
+    T.near(memory,800/96)
+    T.near(listen,240/96)
+    T.near(cooldown,5/60)
+end)

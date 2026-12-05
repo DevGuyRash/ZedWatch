@@ -189,7 +189,7 @@ local function think(ctl, player, t)
     if refuge then
         local kept = {}
         for _, z in ipairs(snap.zeds) do
-            if z.z == snap.me.z then kept[#kept + 1] = z end
+            if z.z == snap.me.z or (z.pathLength and z.pathZ == snap.me.z) then kept[#kept + 1] = z end
         end
         snap.zeds = kept
     end
@@ -225,9 +225,16 @@ local function think(ctl, player, t)
         }, ctl.opts)
         ctl.assist, ctl.reason = d.assist, d.reason
         if d.engage then Controller.engage(ctl, player, d.reason) end
-        if ctl.assist and ctl.opts.hud and t - (ctl.adviceT or -1e9) > 1.0 then
-            ctl.advice = Tactics.choose(ctl, player, snap, s, t, true)
-            ctl.adviceT = t
+        if ctl.mode == "armed" then
+            if ctl.assist and ctl.opts.hud then
+                if not ctl.planning and t - (ctl.adviceT or -1e9) > 1.0 then
+                    local advice = Tactics.choose(ctl, player, snap, s, t, false, true)
+                    if advice then ctl.advice = advice end
+                    ctl.adviceT = t
+                end
+            elseif ctl.planning and ctl.planning.advice then
+                ctl.planning = nil
+            end
         end
     end
     -- Getting into a car, or driving the one it is in, is the player's: control goes back to them. (Taken while seated in
@@ -297,16 +304,19 @@ function Controller.update(ctl, player)
         ctl.lastThinkT, ctl.thinkSoon = t, false
         guarded(ctl, t, "think step", think, ctl, player, t)
     end
-    if ctl.mode == "engaged" and player:getVehicle() then
+    if ctl.mode == "armed" and ctl.planning and ctl.planning.advice then
+        local advice = Tactics.planStep(ctl, player)
+        if advice then ctl.advice = advice end
+    elseif ctl.mode == "engaged" and player:getVehicle() then
         -- In a car (Tactics.carStep) a plan is still made a slice a frame, but nothing moves, runs or strikes from a seat.
         if ctl.planning then
-            local choice = Tactics.planStep(ctl)
+            local choice = Tactics.planStep(ctl, player)
             if choice then ctl.plan = choice end
         end
     elseif ctl.mode == "engaged" then
         -- A plan being made goes on a slice a frame, and takes over when it is done.
         if ctl.planning then
-            local choice = Tactics.planStep(ctl)
+            local choice = Tactics.planStep(ctl, player)
             if choice then
                 ctl.plan = choice
                 if ctl.opts.debug then log(ctl, "debug", "plan: " .. choice.kind .. " " .. choice.why) end

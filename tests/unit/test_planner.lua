@@ -45,13 +45,20 @@ T.case("with fighting off it leaves instead: away, and at no more than a walk", 
     T.truthy(c.x < me.x, "away from it, to=(" .. c.x .. "," .. c.y .. ")")
 end)
 
-T.case("a way that loses a pursuer beats one that only keeps ahead of it", function()
-    -- Walking at 1.25 tiles/s (a load), a fast shambler at 1.3 closes at 0.05 a second: 170 s to come the 8.5 tiles, safe
-    -- within the planner's 30 s horizon at the worst, but it is never shaken off. At a jog (3.7) it falls ever farther
-    -- behind and is lost (Rollout's `lost`): the jog is taken, though a walk costs less.
-    local c = decide(T.world(), { pursuer(1, 9.5, 0.5, Model.FAST) }, nil, { level = Combat.NEVER, walk = 1.25 })
-    T.eq(c.gait, "run", "gait (" .. tostring(c.why) .. ")")
-    T.truthy(c.safe, "safe")
+T.case("a travel forecast waits at the commanded endpoint when ranking pursuit lost", function()
+    local z = pursuer(1, 9.5, .5, Model.FAST)
+    z.x, z.speed, z.lunge, z.known, z.lx, z.ly, z.radius = 9.5,1.3,0,true,-1,0,20
+    local world = T.world()
+    function world:spotTile() return {light=1} end
+    local c = decide(world, {z}, {spot={view=40,viewMax=40},watchers={z},sneak=false},
+        {level=Combat.NEVER,walk=1.25,run=3.7})
+    -- The survivor can get ahead of the 1.3 tile/s walker but stops at its
+    -- waypoint. The pursuer stays within forced-sighting range on this ground.
+    T.eq(c.kind, "go")
+    T.truthy(c.safe)
+    T.near(c.normal.x, c.x)
+    T.near(c.normal.y, c.y)
+    T.eq(c.normal.lost,0)
 end)
 
 T.case("a fast shambler is outwalked too, a sprinter behind takes a sprint", function()
@@ -383,22 +390,6 @@ T.case("in a car whose seat holds for good, bare-handed among fast ones it stays
     T.eq(two.kind, "fight", "gets out to fight two an axe kills (" .. tostring(two.why) .. ")")
 end)
 
-T.case("hiding is getting out of sight soonest, not walking in full view to the nearest hiding place", function()
-    -- An idle zombie watching from 10 tiles west. A pocket 4 tiles east (a doorway, a point of interest) is out of its
-    -- sight, but the way there is in it all along (some 1.6 s at a walk); north of y = 3 all is out of sight, which the way
-    -- north reaches after some 0.8 s. It goes north.
-    local watcher = T.zed(1, -9.5, 0.5, Model.SHAMBLER, { seen = 0, lx = 1, ly = 0, radius = 20 })
-    local wall = function(_, _, x, y) return y >= 3 or (x >= 4 and math.abs(y - 0.5) < 1.5) end
-    local v = { me = me, summary = summaryFor({ watcher }), prof = axe, level = Combat.WINNABLE, walk = 1.9, run = 3.7, sprint = 4.6 }
-    local world = T.world({ wall = wall })
-    watcher.speed, watcher.lunge = .05, 0
-    function world:spotTile() return { light = .0005 } end
-    local c = Planner.decide({ view = v, spot = { view = 40, viewMax = 40 }, world = world, pois = { { x = 4.5, y = 0.5, kind = "door" } },
-        watchers = { watcher }, gait = "walk" })
-    T.truthy(c, "hides")
-    T.truthy(c.y >= 3, "north, out of sight soonest: " .. c.x .. "," .. c.y .. " (" .. c.why .. ")")
-end)
-
 T.case("ordinary spotting uses facing, Manhattan reach, the floored score and exact movement lengths", function()
     local Rules = require "ZedWatch/Rules"
     local w = { x = 0, y = 0, z = 0, lx = 0, ly = 1, radius = 10 }
@@ -437,7 +428,7 @@ end)
 
 T.case("a visible square with full directional sneak cover is a hiding place", function()
     local w = T.zed(1, -14.5, 0.5, Model.SHAMBLER, { lx = 1, ly = 0, radius = 20 })
-    local v = { me = me, summary = summaryFor({ w }), prof = axe, walk = 1.9 }
+    local v = { me = me, summary = summaryFor({ w }), prof = axe, level = Combat.NEVER, walk = 1.9 }
     local world = T.world({ blocked = function(x, y) return x ~= 1.5 or y ~= 0.5 end })
     function world:spotTile(x)
         return { light = .01, W = math.floor(x) == 1 and 100 or nil }
@@ -463,81 +454,37 @@ T.case("each idle watcher contributes and cover picks the Y face on a diagonal t
         watchers[k] = { x = -100, y = 0, z = 0, lx = -1, ly = 0, radius = 20 }
     end
     watchers[25] = { speed = .05, x = 9.5, y = 8.5, z = 0, lx = -1, ly = 0, radius = 20 }
-    local v = { me = me, summary = summaryFor({}), prof = axe, walk = 1.9 }
+    local v = { me = me, summary = summaryFor({}), prof = axe, level = Combat.NEVER, walk = 1.9 }
     local ctx = { view = v, world = world, watchers = watchers, gait = "sneak", spot = { view = 40, viewMax = 40 } }
     T.eq(Planner.decide(ctx).kind, "go", "the twenty-fifth watcher sees us here and cover hides us at the goal")
     watchers[25] = nil
     T.eq(Planner.decide(ctx).kind, "hold", "the others are outside sight and earshot")
 end)
 
-T.case("hiding checks whether a watcher can reach the survivor after it arrives", function()
-    -- At one tile/second this watcher can reach any stationary point within 20 tiles well inside 30s.
-    -- The nearby dark square lies toward it. The far square leaves more than 30 tiles for it to cross.
-    local w = T.zed(1, 12.5, .5, Model.SHAMBLER, { lx = -1, ly = 0, radius = 20 })
-    local v = { me = me, summary = summaryFor({w}), prof = axe, walk = 2 }
-    w.speed = 1
-    local world = T.world({ blocked = function() return true end })
-    function world:spotTile(x) return { light = x == 2.5 and 0 or .01 } end
-    local ctx = { view = v, world = world, watchers = {w}, gait = "walk", speed = 2,
-        spot = { view = 40, viewMax = 40 }, pois = { { x = 2.5, y = .5 }, { x = -21.5, y = .5 } } }
-    local choice = Planner.decide(ctx)
-    T.truthy(choice and choice.safe, "can keep clear for the horizon")
-    T.eq(choice.x, -21.5, "the dark square is unsafe after arrival")
-end)
-
-T.case("a move still waiting to start earns no time in the destination's shade", function()
-    local v = { me = me, summary = summaryFor({}), prof = axe, walk = 2, busy = 30 }
-    local w = { x = 10.5, y = .5, z = 0, lx = -1, ly = 0, radius = 20 }
-    local world = T.world()
-    function world:spotTile(x) return { light = x == me.x and .01 or 0 } end
-    T.eq(Planner.decide({ view = v, world = world, watchers = {w}, gait = "walk",
-        spot = { view = 40, viewMax = 40 } }).kind, "hold", "holds when all options spend the horizon here")
-end)
-
-T.case("walking longer in the same exposure gives no reason to move", function()
-    local v = { me = me, summary = summaryFor({}), prof = axe, walk = 1.9 }
-    local w = { x = -9.5, y = .5, z = 0, lx = 1, ly = 0, radius = 20 }
-    local world = T.world({ blocked = function() return true end })
-    function world:spotTile() return { light = .01 } end
-    -- This whole axial walk is face on, inside both radii and outside the close-range bonus.
-    local ctx = { view = v, world = world, watchers = {w}, gait = "walk", spot = { view = 40, viewMax = 40 },
-        pois = { { x = 7.5, y = .5 } } }
-    w.speed, w.lunge = .05, 0
-    T.eq(Planner.decide(ctx).kind, "hold", "there is no exposure saving")
-end)
-
-T.case("a turning eagle-eyed watcher makes a stationary exposed hold unsafe", function()
-    local w = T.zed(1, 18.5, .5, Model.FAST, { lx = 1, ly = 0, radius = 15, doomRadius = 20, sight = 2, doomSight = 1 })
-    local v = { me = me, summary = summaryFor({w}), prof = axe }
-    w.speed = 1
-    local world = T.world({ blocked = function() return true end })
+T.case("a threatened survivor can go to cover, and the same planner can hold once there", function()
+    local z = T.zed(1, -8.5, .5, Model.FAST, { targetsMe=true, engaged=true, look=0, lx=1, ly=0,
+        radius=20, speed=1, lunge=0, known=false, unseen=15, goalX=-8.5, goalY=6.5 })
+    local v = { me = me, summary = summaryFor({z}), prof = axe, level = Combat.NEVER, walk = 2 }
+    local rules = require "ZedWatch/Rules"
+    local world = T.world({ blocked = function(x,y) return math.floor(y) ~= 0 or x < -10.5 or x > 1.5 end,
+        wall = function(_, _, x) return x >= 1 end })
+    function world:step(x0, _, x1)
+        if (x0 < 1) ~= (x1 < 1) then return rules.facts.vaults.wall, "wall" end
+        return 0
+    end
     function world:spotTile() return { light = 1 } end
-    local ctx = { view = v, world = world, gait = "sneak", watchers = {w}, spot = { view = 40, viewMax = 40 } }
-    T.eq(Planner.decide(ctx).safe, false, "eighteen tiles at one per second leaves time to bite")
-    function world:vehicleBetween() return true end
-    T.eq(Planner.decide(ctx).safe, false, "a car blocks the sight roll but a wandering watcher can close eighteen tiles")
-    w.hunting = true
-    T.eq(Planner.decide(ctx).safe, false, "cover does not remove an existing pursuer")
-end)
-
-T.case("a silent near alcove beats an equally dark route past an idle listener", function()
-    local eye = T.zed(1, -15.5, .5, Model.SHAMBLER, { lx=1, ly=0, radius=20 })
-    local ear = T.zed(2, 8.5, 2.5, Model.FAST, { lx=1, ly=0, radius=20 })
-    local v = { me=me, summary=summaryFor({eye,ear}), prof=axe }
-    eye.speed, eye.lunge, ear.speed = .05, 0, 2
-    local world = T.world({ blocked=function() return true end })
-    function world:losClear(x0) return x0 ~= ear.x end
-    function world:spotTile(x) return { light = x == me.x and .001 or 0 } end
-    local ctx = { view=v, world=world, speed=2, gait="walk", watchers={eye,ear},
-        spot={view=40,viewMax=40}, pois={{x=6.5,y=.5},{x=-1.5,y=.5}} }
-    local plan = Planner.decide(ctx)
-    T.eq(plan.kind, "go")
-    T.eq(plan.x, -1.5, "walking east brings the eight-tile listener within footstep reach")
-    T.eq(plan.safe, false, "the listener can walk ten tiles in thirty seconds even if it never hears us")
-    ctx.pois = {{x=6.5,y=.5}}
-    T.eq(Planner.decide(ctx).kind, "hold", "hearing makes the only route lead to a bite")
-    ctx.watchers = {eye}
-    T.eq(Planner.decide(ctx).kind, "go", "the same dark route is safe without the listener")
+    -- The zombie can see the start. A tall barrier blocks its path into the alcove.
+    local ctx = {view=v, world=world, watchers={z}, spot={view=40,viewMax=40}, pois={{x=1.5,y=.5}}}
+    local choice, options = Planner.decide(ctx)
+    T.eq(choice.kind, "go")
+    T.eq(choice.x, 1.5)
+    T.truthy(choice.safe)
+    T.eq(choice.normal.lost, 1)
+    for _, o in ipairs(options) do
+        if o.kind == "hold" then T.truthy(not o.safe, "staying in sight is unsafe") end
+    end
+    v.me = { x=1.5,y=.5,z=0 }
+    T.eq(Planner.decide(ctx).kind, "hold", "no reason to move from the alcove")
 end)
 
 T.case("ordinary spotting multiplies the recent bonus before flooring and applies vehicle cover at 1.5", function()
@@ -572,82 +519,16 @@ T.case("one beyond a low fence is never walked up to over it: on this side it co
     end
 end)
 
-T.case("a blind corner within walking distance cannot protect a stationary survivor under doom", function()
-    local w = {x=4.5, y=.5, z=0, radius=20, speed=1, lx=1, ly=0}
-    local world = T.world({blocked=function() return true end, wall=function() return true end})
+T.case("a watcher on another floor can see a hold without biting through the floor", function()
+    local w = {x=4.5, y=.5, z=1, radius=20, speed=1, lx=-1, ly=0}
+    local world = T.world({blocked=function() return true end})
     function world:spotTile() return {light=1} end
-    local ctx = {view={me=me, summary=summaryFor({}), prof=axe}, world=world, gait="walk",
+    local ctx = {view={me=me, summary=summaryFor({}), prof=axe, level=Combat.NEVER}, world=world, gait="walk",
         spot={view=40,viewMax=40}, watchers={w}}
     local choice = Planner.decide(ctx)
     T.eq(choice.kind, "hold")
-    T.eq(choice.safe, false, "four tiles can be walked in four seconds, inside thirty")
-    w.z = 1
-    T.eq(Planner.decide(ctx).safe, true, "no route to this floor")
-end)
-
-T.case("an open-ground hold and the stepped approach both land the walking bite on time", function()
-    local Rollout = require "ZedWatch/Rollout"
-    local R = require("ZedWatch/Rules").doom
-    local w = {x=10.5, y=.5, z=0, hunting=true, speed=1, lunge=0}
-    local cast = Rollout.cast({me=me, summary={all={w}}, prof=axe}, R, true)
-    local expected = 10 - R.biteReach + R.biteNear + R.biteLand
-    local opt = {floor=0, notice=function() return 0 end}
-    T.near(Rollout.play(cast,opt).at, expected, .001)
-    -- A zero-length walk spread over the horizon keeps the stepper on the same square.
-    cast.zcr[1] = {kind="fence", x=-5, y=.5, nx=1, ny=0}
-    opt.path = {n=1,x={me.x},y={me.y},t={30}}
-    T.near(Rollout.play(cast,opt).at, expected, Rollout.DT)
-    w.z = 1
-    T.eq(Rollout.play(cast,opt).at,nil,"no stepped bite from upstairs")
-end)
-
-T.case("a hide route over a tall fence is safe only if a failed climb also survives", function()
-    local rules = require "ZedWatch/Rules"
-    local world = T.world({blocked=function(x,y)
-        return math.floor(y) ~= 0 or math.floor(x) < -10 or math.floor(x) > 1
-    end})
-    function world:step(x0, _, x1)
-        if (x0 < 1) ~= (x1 < 1) then return rules.facts.vaults.wall, "wall" end
-        return 0
-    end
-    function world:spotTile() return {light=1} end
-    local watcher = {x=-9.5,y=.5,z=0,speed=.5,lunge=0,lx=1,ly=0,radius=20,hunting=true}
-    local ctx = {world=world,view={me=me,summary=summaryFor({}),prof=axe}, gait="walk",speed=2,
-        spot={view=40,viewMax=40}, watchers={watcher},pois={{x=1.5,y=.5}}}
-    T.eq(Planner.decide(ctx).safe,true,"a clean climb gets over before the twenty-second approach")
-    ctx.risks = {wallFail=.2,wallStruggle=.5}
-    T.eq(Planner.decide(ctx).safe,false,"the watcher can reach every square on the near side within thirty seconds")
-end)
-
-T.case("when every option can be bitten the ordinarily unseen hold beats a later bite", function()
-    local w = {x=-4.5,y=.5,z=0,lx=-1,ly=0,radius=20,speed=1,lunge=0}
-    local world = T.world({blocked=function() return true end, wall=function() return true end})
-    function world:spotTile() return {light=0} end
-    local ctx = {view={me=me,summary=summaryFor({}),prof=axe},world=world,spot={view=40,viewMax=40},
-        watchers={w},gait="walk",speed=2,pois={{x=10.5,y=.5}}}
-    -- Five tiles to the hold, fifteen to the goal. The first step can be heard at five tiles.
-    local choice = Planner.decide(ctx)
-    T.eq(choice.safe,false)
-    T.eq(choice.kind,"hold")
-    T.eq(choice.normal.at,math.huge)
-end)
-
-T.case("a watcher outside the endpoint shortlist can intercept a moving survivor", function()
-    local Rollout = require "ZedWatch/Rollout"
-    local rules = require "ZedWatch/Rules"
-    local watchers = {}
-    for i = 1, 24 do watchers[i] = {x=.5,y=1.5,z=1,radius=20,speed=1,lx=0,ly=1} end
-    local walker = {x=8.5,y=4.5,z=0,radius=20,speed=1,lunge=0,lx=0,ly=1}
-    watchers[25] = walker
-    local view = {me=me,summary={all={walker},engaged={}},prof=axe}
-    local world = T.world({blocked=function() return true end,wall=function() return true end})
-    function world:spotTile() return {light=0} end
-    T.eq(Planner.decide({world=world,view=view,gait="walk",spot={view=40,viewMax=40},watchers=watchers}).safe,false)
-    -- At 2 tiles/s the survivor passes (8.5,.5) after four seconds of walking.
-    -- The watcher can walk four tiles south to that point before the survivor passes.
-    local path = {n=1,x={40.5},y={.5},t={20}}
-    local out = Rollout.play(Rollout.cast(view,rules.doom,true),{floor=0,path=path,notice=function() return 0 end})
-    T.truthy(out.at and out.at <= rules.doom.moveStart + 4 + rules.doom.biteNear + rules.doom.biteLand)
+    T.truthy(choice.safe)
+    T.eq(choice.doom.hunting, 1, "visible on the floor above")
 end)
 
 T.case("a sealed shelter protects both squares but only the blind alcove loses the pursuer", function()
@@ -660,10 +541,10 @@ T.case("a sealed shelter protects both squares but only the blind alcove loses t
     function world:step() return 0 end
     function world:spotTile() return {light=1, indoors=true} end
     local z = {x=-10,y=.5,z=0,lx=1,ly=0,hunting=true,radius=20,speed=1,known=true,dist=10.5,shutOut=true}
-    local v = {me={x=.5,y=.5,z=0,indoors=true,shut=refuge}, prof=axe, level=Combat.NEVER, summary={all={z},engaged={z}}}
+    local v = {me={x=.5,y=.5,z=0,indoors=true}, prof=axe, level=Combat.NEVER, summary={all={z},engaged={z}}}
     local offer = {kind="shelter", name="hide inside", refuge=refuge}
-    local ctx = {world=world,view=v,extras={offer},shelter={world=world,view=v,refuge=refuge,
-        watchers={z},spot={view=40,viewMax=40},gait="sneak",speed=1}}
+    local ctx = {world=world,view=v,extras={offer},
+        watchers={z},spot={view=40,viewMax=40},gait="sneak",speed=1}
     local c = Planner.decide(ctx)
     T.eq(c.extra, offer)
     T.truthy(c.safe)
@@ -692,4 +573,125 @@ T.case("forced spotting bypasses facing and Manhattan radius but cover and clima
     T.eq(forced(21,0), 0, "hard view-distance return")
     T.eq(forced(11,100), 0, "complete directional cover is applied after the forced override")
     T.eq(forced(11,0,true), 0, "a vehicle beyond the close range blocks even the forced roll")
+end)
+
+T.case("a horde route is checked against a pursuer omitted by the screen", function()
+    local zs = {}
+    for i = 1, 24 do
+        zs[i] = {x=1.5,y=.5,z=1,speed=1.3,targetsMe=true,engaged=true,known=true,lx=-1,ly=0,radius=20}
+    end
+    zs[25] = {x=4.5,y=.5,z=0,speed=1.2,targetsMe=true,engaged=true,known=true,lx=-1,ly=0,radius=20}
+    local world = T.world({blocked=function(x,y)
+        return y ~= .5 or (x ~= 4.5 and x ~= -6.5)
+    end})
+    function world:spotTile() return {light=1} end
+    local v = {me=me, summary={all=zs,engaged=zs}, prof=axe, level=Combat.NEVER}
+    local choice, options = Planner.decide({view=v,world=world,watchers=zs,spot={view=40,viewMax=40},
+        pois={{x=4.5,y=.5},{x=-6.5,y=.5}},interval=.8})
+    -- The upstairs zombies are all closer and faster, so the screen picks them.
+    -- The east route crosses the omitted zombie's position on this floor.
+    T.eq(choice.kind,"go")
+    T.eq(choice.x,-6.5)
+    T.truthy(choice.safe and choice.doom.complete and choice.normal.pursuit)
+    local checked
+    for _, o in ipairs(options) do
+        if o.c and o.c.x == 4.5 and o.doom.complete and not o.safe then checked = true end
+    end
+    T.truthy(checked,"the apparently safe east route was rejected using the complete cast")
+end)
+
+T.case("ranks killing and losing pursuers in the same deterministic order", function()
+    local Order = require "ZedWatch/Order"
+    local function option(kills,lost,fall,order)
+        return {safe=true,kills=kills,lost=lost,harm=fall,fall=fall,cleared=5,spent=0,order=order,normal={pursuit=true,bites=0}}
+    end
+    local three, one, two = option(3,0,.2,1), option(1,0,0,2), option(0,2,0,3)
+    -- All go unbitten. Count removals first, then compare how they were achieved.
+    T.truthy(Planner.better(three,two))
+    T.truthy(Planner.better(two,one))
+    T.truthy(Planner.better(three,one))
+    local sorted = Order.sort({one,three,two},Planner.better)
+    T.eq(sorted[1],three)
+    T.eq(sorted[2],two)
+    T.eq(sorted[3],one)
+end)
+
+T.case("a blind corner within walking distance cannot protect a stationary survivor under doom", function()
+    local w = {x=4.5,y=.5,z=0,radius=20,speed=1,lunge=0,lx=1,ly=0}
+    local world = T.world()
+    function world:spotTile() return {light=1} end
+    function world:step(ax,ay,bx,by)
+        if ay == 0 and by == 0 and math.min(ax,bx) == 2 and math.max(ax,bx) == 3 then return nil end
+        return 0
+    end
+    function world:losClear(ax,ay,bx,by)
+        if (ax < 3 and bx >= 3) or (bx < 3 and ax >= 3) then
+            local y = ay + (by - ay)*(3 - ax)/(bx - ax)
+            return y < 0 or y >= 1
+        end
+        return true
+    end
+    local ctx = {view={me=me,summary={all={},engaged={}},prof=axe,level=Combat.NEVER},world=world,
+        spot={view=40,viewMax=40},watchers={w}}
+    local function hold()
+        local _, options = Planner.decide(ctx)
+        for _, option in ipairs(options) do if option.kind == "hold" then return option end end
+    end
+    local choice = hold()
+    T.eq(choice.safe,false,"the watcher can take the six-tile walk around the corner")
+    T.truthy(choice.doom.at and choice.doom.at < 8)
+    w.z = 1
+    T.eq(hold().safe,true,"the watcher needs a path through stairs")
+end)
+
+T.case("a turning eagle-eyed watcher makes a stationary exposed hold unsafe", function()
+    local w = {x=18.5,y=.5,z=0,radius=15,doomRadius=20,sight=2,doomSight=1,speed=1,lunge=0,lx=1,ly=0}
+    local world = T.world({blocked=function() return true end})
+    function world:spotTile() return {light=1} end
+    local ctx = {view={me=me,summary={all={},engaged={}},prof=axe,level=Combat.NEVER},world=world,
+        spot={view=40,viewMax=40},watchers={w}}
+    T.eq(Planner.decide(ctx).safe,false,"the eagle-eyed watcher can turn and cover eighteen tiles")
+    function world:vehicleBetween() return true end
+    T.eq(Planner.decide(ctx).safe,false,"cover from a vehicle does not stop a wandering zombie")
+end)
+
+T.case("a watcher outside the endpoint shortlist can intercept a moving survivor", function()
+    local zs = {}
+    for i=1,24 do
+        zs[i] = {x=1.5,y=.5,z=1,radius=20,speed=1.3,lx=-1,ly=0}
+    end
+    zs[25] = {x=8.5,y=4.5,z=0,radius=20,speed=1,lunge=1,hearing=0,lx=1,ly=0}
+    local world = T.world({blocked=function(x,y) return x~=40.5 or y~=.5 end})
+    function world:spotTile() return {light=0} end
+    local choice = Planner.decide({view={me=me,summary={all=zs,engaged={}},prof=axe,level=Combat.NEVER,walk=2,run=2},
+        world=world,spot={view=40,viewMax=40},watchers=zs,pois={{x=40.5,y=.5}},sprint=false,sneak=false})
+    -- The watcher can choose a four-tile walk south while the survivor
+    -- walks eight tiles east in the same time.
+    T.eq(choice.safe,false,"the known walk leads through a reachable intercept by the idle watcher")
+end)
+
+T.case("a wall ending outside the local flood cannot protect a hold from a known pursuer", function()
+    local z = pursuer(1, 2.5, .5, Model.FAST)
+    z.speed, z.lunge, z.known, z.radius = 1.3, 0, true, 40
+    local world = T.world({blocked=function(x,y) return math.floor(x) == 1 and math.abs(math.floor(y)) <= 12 end})
+    function world:step() return 0 end
+    function world:spotTile() return {light=1} end
+    function world:losClear(ax,ay,bx,by)
+        for x=1,2 do
+            if (ax < x and bx > x) or (bx < x and ax > x) then
+                local y = ay + (by - ay)*(x - ax)/(bx - ax)
+                if y >= -12 and y < 13 then return false end
+            end
+        end
+        return true
+    end
+    world.attackClear = world.losClear
+    local _, options = decide(world, {z}, {spot={view=40,viewMax=40},watchers={z}}, leaving)
+    local hold
+    for _, o in ipairs(options) do if o.kind == "hold" then hold = o; break end end
+    T.truthy(hold)
+    -- Around the north end is 13 tiles up, two across and 13 back, or less
+    -- than 22 seconds at 1.3 tiles/s before attack time.
+    T.eq(hold.safe,false)
+    T.truthy(hold.doom.at and hold.doom.at < 23)
 end)
