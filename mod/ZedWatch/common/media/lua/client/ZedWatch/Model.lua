@@ -109,6 +109,12 @@ function Model.limpShare(gait, injury, speed)
     return clamp(hurt / whole, 0, 1)
 end
 
+-- A measured healthy pace scaled by the clip blend at the simulated WalkInjury and WalkSpeed.
+function Model.locomotionPace(gait, injury, speed, healthy)
+    local grid = Facts.limps[gait]
+    return Model.playerPrior[gait] * blend(grid, injury or 0, speed) / blend(grid, 0, healthy)
+end
+
 -- How the survivor's legs are now, as the game has them (Sense.walkInjury: WalkInjury and WalkSpeed, for `gait`).
 function Model:setLimp(injury, speed, gait)
     if not injury or injury == 0 then self.limp = nil; return end

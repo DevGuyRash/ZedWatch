@@ -168,7 +168,7 @@ do
     local seed = 4242
     local function rnd() seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 end
     for k = 0, 5 do
-        local wave = { t = 5 * k }
+        local wave = { t = 5 * k, fixed = true }
         for j = 1, 3 do
             wave[#wave + 1] = { x = (rnd() * 2 - 1) * 3, y = -16 - rnd() * 4, kind = j == 1 and "fast" or "shambler" }
             wave[#wave + 1] = { x = (rnd() * 2 - 1) * 3, y = 16 + rnd() * 4, kind = (j == 1 and k % 3 == 2) and "sprinter" or "shambler" }
@@ -193,13 +193,25 @@ do
     local streets = { { 0, -14 }, { 14, 0 }, { 0, 14 }, { -14, 0 } }
     for k = 0, 8 do
         local st = streets[k % 4 + 1]
-        waves[#waves + 1] = { t = 8 * k, { x = st[1] + (st[1] == 0 and 1 or 0), y = st[2] + (st[2] == 0 and 1 or 0), kind = k % 3 == 1 and "fast" or "shambler" },
+        waves[#waves + 1] = { t = 8 * k, fixed = true, { x = st[1] + (st[1] == 0 and 1 or 0), y = st[2] + (st[2] == 0 and 1 or 0), kind = k % 3 == 1 and "fast" or "shambler" },
             { x = st[1] - (st[1] == 0 and 1.5 or 0), y = st[2] - (st[2] == 0 and 1.5 or 0), kind = "shambler" } }
     end
     S[#S + 1] = { name = "town-wave", about = "Normal luck: zombies from every street of a crossroads between four houses for a minute and a half, and a crowbar: kill three",
         profile = "normal", jitter = 0.02, seed = 53, duration = 100, weapon = "crowbar", character = "average", kills = 3,
         ground = { rows = rows }, zeds = { { x = 9, y = 1, kind = "shambler" } }, waves = waves }
 end
+
+-- A shut entry and a joined upper floor, with no action specific to either map.
+S[#S + 1] = { name = "door-breach", about = "A worn locked door with two pursuers arriving outside; an axe",
+    seed = 81, duration = 30, weapon = "axe", character = "average",
+    ground = { rows = {"########", "#..@ii.#", "########"}, start = "i",
+        edges = { ["i."] = false }, doors = { { a = {0, 0, 0}, b = {-1, 0, 0}, locked = true, health = 12 } } },
+    zeds = { { x = -1.3, y = 0, kind = "fast" }, { x = -2.3, y = 0, kind = "fast" } } }
+S[#S + 1] = { name = "stair-pursuit", about = "A fast shambler in the hall below and another due behind it; an axe on the landing",
+    seed = 82, duration = 30, weapon = "axe", character = "average", floor = 1, at = { -1.5, 0.5 },
+    ground = { rows = {"########", "#..@ii.#", "########"}, start = "i",
+        floors = { [1] = {"        ", " ii     "} }, stairs = { {1, 0, 0, "W"} } },
+    zeds = { { x = 4.3, y = 0, kind = "fast" }, { x = 4.8, y = 0, kind = "fast", noticeIn = 4 } } }
 
 -- Fair and kind luck, last.
 S[#S + 1] = { name = "normal-lone-shambler", about = "Normal luck: one shambler and an axe", profile = "normal", jitter = 0.02,

@@ -1052,9 +1052,14 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
         files.sort();
         for path in files {
             let clip = load_node(&path)?;
-            let hits = clip.by_id.values().filter(|e| e.event && e.name.as_deref() == Some("ThumpFrame")).count();
-            if hits > 0 {
-                thumps.push(format!("{} = {{ seconds = {}, hits = {} }}", clip.name, num(seconds(&clip, &index)?), hits));
+            let mut frames = clip.by_id.values().filter(|e| e.event && e.name.as_deref() == Some("ThumpFrame"))
+                .map(|e| e.time.with_context(|| format!("ThumpFrame has no time in {}", path.display())))
+                .collect::<Result<Vec<_>>>()?;
+            if !frames.is_empty() {
+                let seconds = seconds(&clip, &index)?;
+                frames.sort_by(f64::total_cmp);
+                let events = frames.iter().map(|t| num(t * seconds)).collect::<Vec<_>>().join(", ");
+                thumps.push(format!("{} = {{ seconds = {}, hits = {}, events = {{ {} }} }}", clip.name, num(seconds), frames.len(), events));
             }
         }
         if thumps.is_empty() {
@@ -1173,6 +1178,24 @@ fn game_facts(media: &Path, probe: &str) -> Result<String> {
     let hands = items.iter().find(|w| w.name == "BareHands").context("no BareHands item script")?;
     let value = |k: &str| hands.fields.get(k).and_then(|v| v.parse::<f64>().ok()).with_context(|| format!("BareHands has no {k}"));
     writeln!(out, "    }},\n    bareHands = {{ range = {}, angle = {}, hits = {} }},", num(value("MaxRange")?), num(value("MinAngle")?), num(value("MaxHitcount")?))?;
+    let defines = std::fs::read_to_string(media.join("lua/shared/defines.lua")).context("read endurance defines.lua")?;
+    let rate = |key: &str| -> Result<f64> {
+        let expr = defines.lines().filter_map(|line| line.trim().split_once('='))
+            .find_map(|(name, value)| (name.trim() == key).then_some(value.split("--").next().unwrap_or("").trim().trim_end_matches(',')))
+            .with_context(|| format!("defines.lua has no {key}"))?;
+        let parse = |literal: &str| literal.trim().parse::<f64>().with_context(|| format!("unsupported {key} expression: {expr}"));
+        if let Some((value, divisor)) = expr.split_once('/') {
+            let divisor = parse(divisor)?;
+            if !divisor.is_finite() || divisor <= 0.0 {
+                bail!("invalid divisor for {key}: {expr}");
+            }
+            Ok(parse(value)? / divisor)
+        } else {
+            parse(expr)
+        }
+    };
+    writeln!(out, "    endurance = {{ run = {}, sprint = {}, recover = {} }},",
+        rate("RunningEnduranceReduce")?, rate("SprintingEnduranceReduce")?, rate("ImobileEnduranceIncrease")?)?;
     out.push_str("    formulas = {\n");
     write_formulas(&mut out, probe)?;
     out.push_str("    },\n    cover = {\n");
@@ -1313,6 +1336,18 @@ const FORMULA_SHAPES: &[(&str, usize)] = &[
     ("IsoZombie.getVisionRadiusAdjusted", 4),
     ("IsoPlayer.DoFootstepSound", 14),
     ("IsoGameCharacter.DoFootstepSound", 12),
+    ("IsoPlayer.updateEndurance", 40),
+    ("IsoGameCharacter.calculateBaseSpeed", 11),
+    ("IsoGameCharacter.calculateWalkSpeed", 12),
+    ("IsoGameCharacter.getPacingMod", 11),
+    ("IsoGameCharacter.getRecoveryMod", 22),
+    ("IsoGameCharacter.getHyperthermiaMod", 4),
+    ("IsoGameCharacter.canSprint", 7),
+    ("IsoGameCharacter.isRunning", 2),
+    ("IsoGridSquare.getApparentZ", 11),
+    ("PerformanceSettings.getLockFPS", 1),
+    ("IsoDoor.initialHealth", 1),
+    ("IsoMovingObject.lambda$getSurroundingThumpers$0", 1),
     ("IsoMovingObject.separate", 48),
     ("IsoMovingObject.<init>", 2),
     ("IsoZombie.<init>", 14),

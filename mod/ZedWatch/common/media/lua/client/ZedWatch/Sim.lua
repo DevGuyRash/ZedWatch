@@ -109,7 +109,7 @@ function Sim.world(state, R, opts)
         R = R, prof = Sim.timed(state.prof, R), t = 0, H = opts.horizon or Sim.HORIZON, shoveKnock = state.shoveKnock or 0,
         rng = opts.rng, jitter = opts.jitter or 0, latency = opts.latency or 0, lose = opts.lose,
         me = {
-            x = m0.x, y = m0.y, fx = m0.fx or 1, fy = m0.fy or 0,
+            x = m0.x, y = m0.y, z = m0.z or 0, endurance = m0.endurance, fx = m0.fx or 1, fy = m0.fy or 0,
             -- `free`: committed until then (a strike, a shove, a stomp, recoiling, falling);
             -- `till`: the current action's own end (moves, holds, ambushes are interruptible).
             -- `strikeFrom`, `shoveFrom`: when the next strike, and a shove, may be pressed (the melee delay).
@@ -197,7 +197,7 @@ function Sim.add(w, z, i)
         landed = outcome == "success" and z.biteAt >= landsAt(w.R, z)
     end
     w.zs[i] = {
-        x = z.x, y = z.y, speed = z.speed or 0.6, crawling = z.crawling or false, sprinter = z.class == Model.SPRINTER,
+        x = z.x, y = z.y, z = z.z or 0, speed = z.speed or 0.6, crawling = z.crawling or false, sprinter = z.class == Model.SPRINTER,
         down = z.downLeft or 0, falls = falls, rises = rises, kneels = z.kneels, stagger = z.staggerLeft or 0, staggerKind = z.staggerKind or "hit",
         climb = 0, flops = 0, ups = 0, hand = 0, climbOf = z.climbOf, fence = z.fence, notice = z.noticeIn or 0, seen = z.seen or 1, health = z.health or Rules.zombieHealth(w.R),
         lunge = z.lunge or w.R.lungeSpeed, lean = z.lean or w.R.lungeLean, leanMost = z.leanMost or w.R.leanMost, hits = z.hits or 0, takes = z.takes or 1, takesHead = z.takesHead or z.takes or 1,
@@ -419,6 +419,24 @@ local function leg(w, from, t)
     l.from, l.till, l.x, l.y, l.vx, l.vy = from, t, me.x, me.y, me.vx, me.vy
 end
 
+local function place(w, actor, x, y, player)
+    if w.ground then return w.ground:move(actor, x, y, player) end
+    actor.x, actor.y = x, y
+    return true
+end
+
+local function advance(w, from, till)
+    local me = w.me
+    local run = till - from
+    leg(w, from, till)
+    if not place(w, me, me.x + me.vx * run, me.y + me.vy * run, true) then
+        me.legs.n = me.legs.n - 1
+        return false
+    end
+    w.out.moved = w.out.moved + run
+    return true
+end
+
 -- Stop there: once stopped the step's own move does not run. (Actions start before that move, so it is never
 -- counted twice.)
 local function standAt(w, t)
@@ -426,9 +444,7 @@ local function standAt(w, t)
     local run = stopsIn(w, t)
     if run > 0 then
         local from = math.max(w.t, me.go)
-        leg(w, from, from + run)
-        me.x, me.y = me.x + me.vx * run, me.y + me.vy * run
-        w.out.moved = w.out.moved + run
+        advance(w, from, from + run)
     end
     halt(w, t)
 end
@@ -442,9 +458,7 @@ local function goesOn(w, t)
     local legs = me.legs
     for k = 1, legs.n do if legs[k].till > t then legs[k].till = t end end
     if run > 0 then
-        leg(w, from, from + run)
-        me.x, me.y = me.x + me.vx * run, me.y + me.vy * run
-        w.out.moved = w.out.moved + run
+        advance(w, from, from + run)
     end
 end
 
@@ -456,9 +470,7 @@ local function underWay(w, nx, ny, t)
     local v = sqrt(me.vx * me.vx + me.vy * me.vy)
     if t > me.go and v > 1e-6 and me.vx * nx + me.vy * ny < Sim.BACK * v then
         local coast = math.max(0, math.min(R.moveStop or 0, me.stopAt - t))
-        leg(w, t, t + coast)
-        me.x, me.y = me.x + me.vx * coast, me.y + me.vy * coast
-        w.out.moved = w.out.moved + coast
+        advance(w, t, t + coast)
         return t + R.moveBack
     end
     return math.max(t, me.go)
@@ -494,6 +506,45 @@ end
 -- it is a sprinter (speedType 1), which reeling is as solid as ever.
 local function solid(z)
     return standing(z) and not (z.stagger > 0 and z.staggerKind == "hit" and not z.sprinter)
+end
+
+-- The engine applies a fraction of the overlap to each pushable zombie's proposed position.
+-- A solid biter or thumper can push a moving zombie aside without moving itself.
+local function separate(w, dt)
+    local zs, gap = w.zs, w.R.zombieGap
+    local rule = Rules.facts.formulas["IsoMovingObject.separate"]
+    local ticks = dt * w.frames
+    local remains = 1 - 1 / rule[46]
+    local one = 1 - remains ^ ticks
+    local both = (1 - remains ^ (2 * ticks)) / (1 + remains)
+    for i, a in ipairs(zs) do
+        if solid(a) then
+            for j = i + 1, #zs do
+                local b = zs[j]
+                local dx, dy = a.x - b.x, a.y - b.y
+                if math.abs(dx) < gap and math.abs(dy) < gap and solid(b)
+                    and math.abs((a.height or a.z) - (b.height or b.z)) <= rule[4] then
+                    local d = sqrt(dx * dx + dy * dy)
+                    if d < gap and (not w.ground or w.ground:unblocked(a, b)) then
+                        if d == 0 then dx, dy = 1, 0 else dx, dy = dx / d, dy / d end
+                        local pushA = not (a.biteT0 or a.thump)
+                        local pushB = not (b.biteT0 or b.thump)
+                        local overlap = gap - d
+                        local amount = overlap * (pushA and pushB and both or one)
+                        if pushA then
+                            local x, y = a.x + dx * amount, a.y + dy * amount
+                            place(w, a, x, y)
+                        end
+                        if pushB then
+                            local move = pushA and amount * remains or amount
+                            local x, y = b.x - dx * move, b.y - dy * move
+                            place(w, b, x, y)
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local bumpZombie -- (below)
@@ -589,7 +640,7 @@ end
 
 -- The survivor's own way in a step, from t until t1.
 local function travel(w, t, t1)
-    local me, out = w.me, w.out
+    local me = w.me
     local from = t
     while me.moving and from < t1 - 1e-9 do
         if from >= me.stopAt - 1e-9 then halt(w, me.stopAt); return end
@@ -602,11 +653,9 @@ local function travel(w, t, t1)
             -- Not under way yet; on the run, it bumps what is at hand all the same as soon as it runs.
             if me.go < to then to = me.go end
             if me.gait > 0 and me.runsFrom > from + 1e-9 and me.runsFrom < to then to = me.runsFrom end
-        elseif to > from then
-            local run = to - from
-            leg(w, from, to)
-            me.x, me.y = me.x + me.vx * run, me.y + me.vy * run
-            out.moved = out.moved + run
+        elseif to > from and not advance(w, from, to) then
+            halt(w, from)
+            return
         end
         if bumping and to >= me.bumpUntil - 1e-9 then bumpOver(w, me.bumpUntil) end
         from = to
@@ -725,7 +774,7 @@ end
 
 -- Can a blow pass from the survivor to zombie z, where each is now?
 local function sees(w, z)
-    return not w.sight or w.sight(w.me.x, w.me.y, z.x, z.y)
+    return (not w.ground or w.ground:melee(w.me, z)) and (not w.sight or w.sight(w.me.x, w.me.y, z.x, z.y))
 end
 Sim.sees = sees
 
@@ -1093,13 +1142,14 @@ function Sim.act(w, a, at, pressed)
         local d = math.sqrt(dx * dx + dy * dy)
         me.guard, me.engage = 0, nil
         if d > 1e-6 then
-            local gait = Sim.gaitOf(me, a.speed)
+            local gait = a.gait or Sim.gaitOf(me, a.speed)
             if gait > 0 and not (me.moving and me.gait > 0 and t >= me.runsFrom) then me.runsFrom = t + R.bumpStart end
             me.go = underWay(w, dx / d, dy / d, t)
             me.vx, me.vy = dx / d * a.speed, dy / d * a.speed
             setFacing(w, dx / d, dy / d, t)
             me.stopAt = me.go + d / a.speed
-            me.moving, me.gait, me.goal = true, gait, { x = a.x, y = a.y, speed = a.speed }
+            me.moving, me.gait, me.goal = true, gait, { x = a.x, y = a.y, speed = a.speed, gait = gait,
+                pace = w.physiology and w.physiology.paces(me.endurance)[gait] }
         end
         me.till = t + (a.dur or w.H)
         if a.speed > me.run * 0.9 then out.effort = out.effort + 0.02 * math.min(a.dur or w.H, 2) end
@@ -1133,7 +1183,7 @@ local function blowDamage(w, d, k)
     local at = prof.damageAt or (prof.range - R.rangeMargin)
     -- (Where critical blows are rolled, the others do what the formula says, and not a share measured over both.)
     local share = (w.rng and (R.crits or 0) > 0) and 1 or R.damage
-    return prof.damage * share * Rules.rangeDel(d, maxRange) / Rules.rangeDel(at, maxRange) / (k or 1)
+    return prof.damage * share * (w.damageShare or 1) * Rules.rangeDel(d, maxRange) / Rules.rangeDel(at, maxRange) / (k or 1)
 end
 
 -- The damage a floor blow (bare-handed, a stomp) does zombie z, `d` tiles off, the k-th it takes, pressed
@@ -1160,7 +1210,7 @@ function Sim.floorBlow(w, z, d, k)
     end
     local dmg
     if prof.unarmed then
-        dmg = (prof.stomp or Rules.stomp(nil, R)) * Rules.rangeDel(d, prof.maxRange or prof.range or 1)
+        dmg = (prof.stomp or Rules.stomp(nil, R)) * (w.damageShare or 1) * Rules.rangeDel(d, prof.maxRange or prof.range or 1)
     else
         dmg = blowDamage(w, d, k) * math.max(R.floorBonus, prof.critMultiplier or 0)
     end
@@ -1194,8 +1244,15 @@ local function settleBite(w, z, at)
     if z.biteT0 and not z.landed and not interrupts(w, z, at) then biteStep(w, z, w.t, z.biteT0 + landsAt(w.R, z) + 1e-6) end
 end
 
-local function hit(w, z, dmg, standingHit, at, knocks)
+local function hit(w, z, dmg, standingHit, at, knocks, floorShove)
     if z.dead then return end
+    if w.physiology then
+        local prof = w.prof
+        local cost = floorShove and prof.stompCost or prof.hitCost
+        local maxDamage = floorShove and prof.handDamage or prof.maxDamage
+        local share = dmg > 0 and maxDamage and math.min(dmg, z.health, maxDamage) / maxDamage or 1
+        w.me.endurance = math.max(0, w.me.endurance - (cost or 0) * share)
+    end
     local out = w.out
     -- A blow too late to stop a bite under way does not stop it, even one that kills.
     settleBite(w, z, at)
@@ -1228,8 +1285,9 @@ local function hit(w, z, dmg, standingHit, at, knocks)
         reelFrom(w, z, w.R.hitReaction, at)
         local d = dist(z.x, z.y, w.me.x, w.me.y)
         if d > 1e-6 then
-            z.x = z.x + (z.x - w.me.x) / d * w.R.hitPush
-            z.y = z.y + (z.y - w.me.y) / d * w.R.hitPush
+            local x = z.x + (z.x - w.me.x) / d * w.R.hitPush
+            local y = z.y + (z.y - w.me.y) / d * w.R.hitPush
+            place(w, z, x, y)
             if not w.rng then z.loose = math.max(0, w.R.hitPushMost - w.R.hitPush) end
         end
         out.stun = out.stun + 1
@@ -1281,8 +1339,7 @@ local function shoved(w, z, d0, at)
     end
     if interrupts(w, z, at) then z.biteT0, z.outcome, z.landed = nil, nil, false end
     if d0 > 1e-6 then
-        z.x = z.x + (z.x - me.x) / d0 * R.shovePush
-        z.y = z.y + (z.y - me.y) / d0 * R.shovePush
+        place(w, z, z.x + (z.x - me.x) / d0 * R.shovePush, z.y + (z.y - me.y) / d0 * R.shovePush)
     end
 end
 
@@ -1336,6 +1393,11 @@ end
 
 local function resolve(w, p)
     local R, me, prof = w.R, w.me, w.prof
+    if w.physiology then
+        local cost = p.kind == "swing" and prof.swingCost or prof.handCost
+        me.endurance = math.max(0, me.endurance - (cost or 0))
+        w.damageShare = Rules.enduranceDamage(me.endurance)
+    end
     if p.void then return end
     if p.kind == "swing" then
         if p.floor then
@@ -1391,7 +1453,7 @@ local function resolve(w, p)
         local z = p.z
         local d = dist(z.x, z.y, me.x, me.y)
         if not z.dead and prone(w, z) and d <= R.stompReach and sees(w, z) and (not p.found or p.found[z]) then
-            hit(w, z, Sim.floorBlow(w, z, d), false, p.t)
+            hit(w, z, Sim.floorBlow(w, z, d), false, p.t, nil, true)
         end
     end
 end
@@ -1443,7 +1505,8 @@ local function attackers(w)
     local me, R, n = w.me, w.R, 0
     for _, z in ipairs(w.zs) do
         if not z.dead and not z.crawling and z.climb <= 0 and z.down <= 0
-            and (z.biteT0 or (z.stagger <= 0 and z.notice <= 0)) and dist(z.x, z.y, me.x, me.y) < R.dragNear then
+            and (z.biteT0 or (z.stagger <= 0 and z.notice <= 0)) and dist(z.x, z.y, me.x, me.y) < R.dragNear
+            and (not w.ground or w.ground:contact(me, z)) then
             n = n + 1
         end
     end
@@ -1486,11 +1549,11 @@ function biteStep(w, z, t, t1)
     local latest = (z.crawling and not w.rng) and z.biteT0 + R.crawlerReactLate or decide
     if not z.outcome and decide < t1 then
         local mx, my = meAt(w, math.max(decide, t))
-        local comes = dist(z.x, z.y, mx, my) <= reach
+        local comes = (not w.ground or w.ground:contact(me, z, mx, my)) and dist(z.x, z.y, mx, my) <= reach
         if not comes and latest > decide and latest < t1 then
             decide = math.max(latest, t)
             mx, my = meAt(w, decide)
-            comes = dist(z.x, z.y, mx, my) <= reach
+            comes = (not w.ground or w.ground:contact(me, z, mx, my)) and dist(z.x, z.y, mx, my) <= reach
         end
         if comes or latest < t1 then z.outcome = comes and "success" or "fail" end
         -- A crawler's attack that comes off puts the survivor into a hit reaction as it takes
@@ -1506,7 +1569,7 @@ function biteStep(w, z, t, t1)
         -- It misses a survivor out of its reach as it lands (a standing zombie's is longer
         -- than the one it decided from), and does nothing the guard covers.
         local mx, my = meAt(w, math.max(land, t))
-        local inReach = dist(z.x, z.y, mx, my) <= (z.crawling and R.crawlerLandReach or R.landReach)
+        local inReach = (not w.ground or w.ground:contact(me, z, mx, my)) and dist(z.x, z.y, mx, my) <= (z.crawling and R.crawlerLandReach or R.landReach)
         if inReach and not (z.due and land >= z.due) and (z.crawling and chance(w, R.crawlerWound) or not z.crawling and not guarded(w, z, land)) then
             out.bites = out.bites + 1
             if not out.firstBite then out.firstBite = math.max(0, land) end
@@ -1532,11 +1595,47 @@ function Sim.vault(w, x, y, seconds)
     w.vault = { x = x, y = y, at = w.t + seconds }
 end
 
+-- Motor forces either run or sprint. The engine treats a denied gait as walking until it
+-- receives another command or the moodle clears.
+function Sim.movingGait(gait, endurance)
+    if (gait == 2 and not Rules.enduranceCanSprint(endurance)) or (gait == 1 and not Rules.enduranceCanRun(endurance)) then
+        return 0
+    end
+    return gait
+end
+
+-- Re-evaluate the commanded gait when endurance crosses a limit or changes pace.
+local function repace(w, t)
+    local me, p = w.me, w.physiology
+    local goal = me.goal
+    if not goal or me.bumpUntil > t then return end
+    local dx, dy = goal.x - me.x, goal.y - me.y
+    local d = sqrt(dx * dx + dy * dy)
+    if d <= 1e-6 then return end
+    local gait = Sim.movingGait(goal.gait, me.endurance)
+    local pace = p.paces(me.endurance)[gait]
+    local speed = gait == goal.gait and goal.speed * pace / goal.pace or pace
+    me.gait, me.stopAt = gait, math.max(t, me.go) + d / speed
+    me.vx, me.vy = dx / d * speed, dy / d * speed
+end
+
+local function exert(w, dt, moved, gait)
+    local me = w.me
+    local r = w.physiology.rates
+    local rate = gait == 2 and r.sprint or gait == 1 and r.run or r.walk
+    if gait == 0 and not r.loaded and not Rules.enduranceCanSprint(me.endurance) then
+        rate = r.exhausted * w.frames
+    end
+    me.endurance = math.max(0, math.min(1, me.endurance + moved * rate + (dt - moved) * r.stop))
+    me.minEndurance = math.min(me.minEndurance or 1, me.endurance)
+end
+
 function Sim.step(w)
     local R, me, prof, out = w.R, w.me, w.prof, w.out
     local t = w.t
     local dt = Sim.DT
     local t1 = t + dt
+    local moved = out.moved
     -- Losing the survivor (opts.lose): beyond where it finds the survivor again (IsoZombie.spottedNew, within the vision
     -- radius) for as long as it remembers it (its memory: updateInternal drops the target), a zombie stops coming; within
     -- that again, it finds it and comes.
@@ -1557,6 +1656,7 @@ function Sim.step(w)
     end
     if w.vault and t1 >= w.vault.at - 1e-9 then
         me.x, me.y = w.vault.x, w.vault.y
+        if w.ground then w.ground:place(me) end
         w.vault = nil
     end
     -- (Bumping, it takes up nothing until that is over.)
@@ -1689,8 +1789,10 @@ function Sim.step(w)
             setFacing(w, dx / d, dy / d, t)
         end
     end
-    local px, py, ran = me.x, me.y, me.moving and me.gait > 0
+    if w.physiology and me.moving then repace(w, t) end
+    local px, py, gait, ran = me.x, me.y, me.gait, me.moving and me.gait > 0
     if me.moving then travel(w, t, t1) end
+    if w.physiology then exert(w, dt, math.min(dt, math.max(0, out.moved - moved)), gait) end
     ran = ran and me.moving and me.gait > 0 and t1 > me.runsFrom
     local passed, passedAt, passing = nil, nil, 0
     -- The zombies.
@@ -1703,6 +1805,7 @@ function Sim.step(w)
         local z = zs[i]
         if not z.dead then
             local zx, zy = z.x, z.y
+            if z.stagger > 0 or z.down > 0 or z.biteT0 then z.thump = nil end
             if z.biteT0 then biteStep(w, z, t, t1) end
             local dx, dy = z.x - mx, z.y - my
             local d = sqrt(dx * dx + dy * dy)
@@ -1713,11 +1816,10 @@ function Sim.step(w)
                 local pace = left > z.comeBy and z.comePace or (left > z.restBy and z.restPace or 0)
                 local len = math.min(pace * math.max(0, dt - math.max(0, left - z.comeFrom)), d - bodyGap)
                 if len > 0 then
-                    z.x, z.y = z.x - dx / d * len, z.y - dy / d * len
-                    d = d - len
+                    if place(w, z, z.x - dx / d * len, z.y - dy / d * len) then d = d - len end
                 end
                 if z.hand > 0 and z.climb <= z.hand then
-                    if left >= z.handTo and d <= R.handOff + R.lungeHand then
+                    if left >= z.handTo and d <= R.handOff + R.lungeHand and (not w.ground or w.ground:contact(me, z)) then
                         lunged(w, t)
                         z.hand = 0
                     elseif z.climb < z.handTo then z.hand = 0 end
@@ -1730,7 +1832,7 @@ function Sim.step(w)
                 local lies = z.down > R.downGetUp
                 local hold = R.downGetUp + math.max(R.offRise, dt)
                 z.down = z.down - dt
-                if lies and z.down < hold and standsOn(R, me, z) then z.down = hold end
+                if lies and z.down < hold and standsOn(R, me, z) and (not w.ground or w.ground:contact(me, z)) then z.down = hold end
                 if z.down <= 0 then z.stateT = t1 end
             else
                 if z.down > 0 then z.down = z.down - dt end
@@ -1745,7 +1847,7 @@ function Sim.step(w)
                     if z.pauseAround ~= 0 and z.pauseFor > 0 then
                         local turn = z.pauseAround * math.min(dt, z.pause) / z.pauseFor
                         local c, sn = math.cos(turn), math.sin(turn)
-                        z.x, z.y = mx + dx * c - dy * sn, my + dx * sn + dy * c
+                        place(w, z, mx + dx * c - dy * sn, my + dx * sn + dy * c)
                         dx, dy = z.x - mx, z.y - my
                     end
                     z.pause = (z.pauseWake and d <= z.pauseWake) and 0 or z.pause - dt
@@ -1763,8 +1865,8 @@ function Sim.step(w)
                         local ux, uy, barred = 0, 0, false
                         if d > 1e-6 then
                             ux, uy = -dx / d, -dy / d
-                            if w.ground then ux, uy, barred = w.ground(z, mx, my, ux, uy) end
                         end
+                        if w.ground then ux, uy, barred = w.ground:steer(w, z, ux, uy, t1) end
                         local v = z.speed
                         if not z.crawling and d <= lungeRange and v < z.lunge and not barred then v = z.lunge end
                         -- It closes in at its pace, up to a body's width from us, or to bite: having had us in reach
@@ -1787,9 +1889,16 @@ function Sim.step(w)
                                 z.biteT0, z.outcome, z.landed, z.stateT = starts, nil, false, starts
                             end
                         end
-                        if d > 1e-6 and len > 0 then
-                            z.x = z.x + ux * len
-                            z.y = z.y + uy * len
+                        if len > 0 and (ux ~= 0 or uy ~= 0) then
+                            local x, y = z.x + ux * len, z.y + uy * len
+                            local f = z.fence
+                            -- The fence's own crossing starts its climb. Other movement still checks the ground.
+                            if f and (x - f.x) * f.nx + (y - f.y) * f.ny <= 0 then
+                                z.x, z.y = x, y
+                                if w.ground then w.ground:place(z) end
+                            else
+                                place(w, z, x, y)
+                            end
                             dx, dy = z.x - mx, z.y - my
                             d = sqrt(dx * dx + dy * dy)
                         end
@@ -1807,11 +1916,11 @@ function Sim.step(w)
                         end
                     end
                 end
-                if not z.crawling and d <= 0.9 then close = close + 1 end
+                if not z.crawling and d <= R.dragNear and (not w.ground or w.ground:contact(me, z)) then close = close + 1 end
             end
             z.d = d
             -- How near the two came on their ways, the survivor on the run (bump sees them at its ends only).
-            if ran and solid(z) then
+            if ran and solid(z) and (not w.ground or w.ground:contact(me, z)) then
                 local n = nearest(zx - px, zy - py, z.x - me.x, z.y - me.y)
                 if n < bumpsFrom(w, z) then
                     passing = passing + 1
@@ -1819,6 +1928,10 @@ function Sim.step(w)
                 end
             end
         end
+    end
+    if w.separation then
+        separate(w, dt)
+        for _, z in ipairs(zs) do z.d = dist(z.x, z.y, mx, my) end
     end
     if passed and me.moving then runsInto(w, t1, passed, passedAt, passing) end
     if close > out.crowd then out.crowd = close end
@@ -2073,7 +2186,7 @@ function Sim.observe(w)
     for _, z in ipairs(w.zs) do
         if not z.dead then
             local d = dist(z.x, z.y, me.x, me.y)
-            local coming = z.notice <= 0 and z.stagger <= 0 and z.down <= 0 and z.climb <= 0 and z.pause <= 0
+            local coming = z.notice <= 0 and z.stagger <= 0 and z.down <= 0 and z.climb <= 0 and z.pause <= 0 and not z.thump
             local state = "WalkTowardState"
             local held = w.t - (z.stateT or 0)
             local climb
@@ -2093,10 +2206,11 @@ function Sim.observe(w)
             elseif z.stagger > 0 then state = z.staggerKind == "shove" and "StaggerBackState" or z.staggerKind == "bump" and "BumpedState" or "ZombieHitReactionState"
             elseif z.biteT0 then state, held = "AttackState", w.t - z.biteT0
             elseif z.notice > 0 then state = "ZombieIdleState"
+            elseif z.thump then state = "ThumpState"
             elseif z.pause > 0 then state = "PathFindState"
             elseif not z.crawling and d <= R.lungeRange then state = "LungeState" end
             entries[#entries + 1] = {
-                id = z.i, x = z.x, y = z.y, z = 0, dist = d, speed = z.speed, crawling = z.crawling,
+                id = z.i, x = z.x, y = z.y, z = z.z, dist = d, speed = z.speed, crawling = z.crawling,
                 down = not z.crawling and (z.down > z.rises or flopped(z)), prone = prone(w, z) and true or false, climbing = climb ~= nil, climb = climb,
                 staggered = z.stagger > 0,
                 state = state, stateFor = held, health = z.health,

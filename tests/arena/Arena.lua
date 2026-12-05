@@ -15,13 +15,14 @@
 --   { name, about, profile ("doom"|"normal"|"happy"), rules (overrides), seed, jitter,
 --     duration (s), toughness (Arena.TOUGHNESS), character (Arena.CHARACTERS or a table), weapon (a game weapon's script
 --     name, an alias in Arena.ALIASES, or "hands"),
---     endurance (0..1), level (Combat level), zeds = { spec }, waves = { { t, spec... } },
+--     endurance (0..1), level (Combat level), multiHit (sandbox flag), floor (start z), zeds = { spec },
+--     waves = { { t, fixed (anchor to start rather than the survivor), spec... } },
 --     clear (a round counts as survived only with every zombie left having lost the survivor: zombies lose it here, and
 --     only here, beyond their vision radius for as long as they remember it),
 --     kills (a round counts as survived only with at least this many killed, as the lab's
 --     fight scenarios require), ground (a map: Ground.lua; the scene is then not turned from round to round), at and
 --     facing (where in its starting square the survivor stands, and which way it looks: a replay's) }
--- A zombie spec: { x, y (relative to the survivor), kind = "shambler"|"fast"|"sprinter"|
+-- A zombie spec: { x, y (relative to the spawn anchor), z (floor), kind = "shambler"|"fast"|"sprinter"|
 --   "crawler", walk (its walk type, where known: a replay's), noticeIn, health, over = { kind = "fence"|"window", at } (it comes at the survivor over a fence,
 --   or through a window, across its way: `at` tiles east of where the survivor started, as x and y are), pause = { at, seconds, around, wake } (the first time
 --   it comes within `at` tiles it stops coming for that long, as one finding its way round
@@ -82,21 +83,26 @@ Arena.MULTI_HIT = false
 -- The profile of weapon `name` (a script name, an alias or "hands") for a character, as
 -- Sense.weaponProfile reads it from the item in game: the script's reach, least reach, cone,
 -- hit count, speed and type, and the damage a blow does at the character's skill level.
-function Arena.weapon(name, char)
+function Arena.weapon(name, char, multiHit)
+    if multiHit == nil then multiHit = Arena.MULTI_HIT end
+    local bare = byName.BareHands
+    local handCost, stompCost = Rules.swingCosts({ weight = bare.weight, mod = bare.enduranceMod })
+    stompCost = stompCost * Rules.facts.combat.ENDURANCE_LOSS_FLOOR_SHOVE_MULTIPLIER
     if name == "hands" then
-        local bare = byName.BareHands
-        return { name = "hands", unarmed = true, range = bare and bare.range or 1.1, minRange = 0,
-            angle = bare and bare.angle or 0.5, hits = 1, damage = 0, endurance = 0.006, maxRange = bare and bare.range or 1.1,
-            stomp = Rules.stomp(char, Rules.doom) }
+        return { name = "hands", unarmed = true, range = bare.range, minRange = 0,
+            angle = bare.angle, hits = 1, damage = 0, endurance = handCost + stompCost, maxRange = bare.range,
+            stomp = Rules.stomp(char, Rules.doom), handCost = handCost, stompCost = stompCost, handDamage = bare.maxDamage }
     end
     local w = byName[Arena.ALIASES[name] or name]
     if not w then error("no weapon " .. tostring(name)) end
     -- Its blow's damage as Sense.weaponProfile has it: at the doom reach's edge (Rules.damage,
     -- Rules.rangeDel over the script's MaxRange).
     local at = w.range - Rules.doom.rangeMargin
+    local swingCost, hitCost = Rules.swingCosts({ weight = w.weight, mod = w.enduranceMod,
+        wrongHands = char and char.oneHandedTwoHander })
     return {
         name = w.name, weaponType = w.type, range = w.range, minRange = w.minRange, angle = w.angle,
-        hits = Arena.MULTI_HIT and w.hits or 1, shoveHits = Arena.MULTI_HIT and Rules.shoveHits or 1,
+        hits = multiHit and w.hits or 1, shoveHits = multiHit and Rules.shoveHits or 1,
         baseSpeed = w.baseSpeed, twoHanded = w.twoHanded, axe = hasCategory(w, "axe"),
         maxRange = w.range, damageAt = at, critMultiplier = w.critMultiplier, length = w.length,
         -- (A knife's blow is critical only as its jaw stab, which is not in the model.)
@@ -105,7 +111,8 @@ function Arena.weapon(name, char)
             { panic = char.panic, stress = char.stress, tired = char.tired, oneHanded = char.oneHandedTwoHander,
                 pain = char.armPain and Rules.painDivide(char.armPain) or nil })
             * Rules.rangeDel(at, w.range),
-        endurance = Rules.swingEndurance({ weight = w.weight, mod = w.enduranceMod, wrongHands = char and char.oneHandedTwoHander }),
+        endurance = swingCost + hitCost, swingCost = swingCost, hitCost = hitCost, maxDamage = w.maxDamage,
+        handCost = handCost, stompCost = stompCost, handDamage = bare.maxDamage,
     }
 end
 
@@ -214,7 +221,7 @@ local function zombieOf(spec, x0, y0, model, R, toughness, luck, gait)
     local over = spec.over
     return {
         fence = over and { kind = over.kind, x = x0 + over.nx * over.at, y = y0 + over.ny * over.at, nx = over.nx, ny = over.ny } or nil,
-        x = x0 + spec.x, y = y0 + spec.y, speed = model:zombieSpeed(k.class, walk), crawling = k.crawling or false,
+        x = x0 + spec.x, y = y0 + spec.y, z = spec.z or 0, speed = model:zombieSpeed(k.class, walk), crawling = k.crawling or false,
         lunge = model:lungeSpeed(k.class, walk) * R.lungeShare, lean = lean, leanMost = leanMost,
         noticeIn = spec.noticeIn or 0, seen = spec.seen or 1,
         health = spec.health or range[1] + (range[2] - range[1]) * luck,
@@ -261,7 +268,9 @@ function Arena.variant(sc, r)
             local d = math.sqrt(x * x + y * y)
             local scale = 1 + (rnd() * 2 - 1) * 0.1
             local side = (rnd() * 2 - 1) * 0.3
-            if d > 1e-6 then x, y = x * scale - y / d * side, y * scale + x / d * side end
+            if d > 1e-6 and not (sc.ground and (sc.ground.doors or sc.ground.stairs)) then
+                x, y = x * scale - y / d * side, y * scale + x / d * side
+            end
         end
         out.x, out.y = x * c - y * s, x * s + y * c
         return out
@@ -271,7 +280,7 @@ function Arena.variant(sc, r)
     if sc.waves then
         v.waves = {}
         for i, wave in ipairs(sc.waves) do
-            local nw = { t = wave.t }
+            local nw = { t = wave.t, fixed = wave.fixed }
             for j, spec in ipairs(wave) do nw[j] = move(spec) end
             v.waves[i] = nw
         end
@@ -294,21 +303,22 @@ function Arena.run(sc)
     -- pain (getDamage divides a blow by it: Rules.painDivide). A scenario names them, or draws them each round
     -- (`injuries = "random"`) from the stages the engine's own rules give (Arena.INJURY_STAGES).
     local hurt = sc.injuries == "random" and Arena.drawInjuries(Arena.rng((sc.seed or 1) * 41 + 3)) or sc.injuries or {}
-    char.privateShare, char.armPain = hurt.arms, hurt.armPain
-    model:setLimp(hurt.walkInjury)
-    local weapon = Arena.weapon(sc.weapon or "axe", char)
+    char.privateShare, char.armPain, char.walkInjury = hurt.arms, hurt.armPain, hurt.walkInjury
+    local thresholds = Rules.facts.moodles.ENDURANCE
+    local endurance = sc.endurance or thresholds[char.endurance or 0] or 1
+    char.endurance = Rules.enduranceLevel(endurance)
+    local weapon = Arena.weapon(sc.weapon or "axe", char, sc.multiHit)
     char.baseSpeed, char.axe, char.weaponType, char.twoHanded = weapon.baseSpeed, weapon.axe, weapon.weaponType, weapon.twoHanded
     char.unarmed = weapon.unarmed
     -- The world's swing is the character's, at the world's roll; Brain learns it as the game does.
     -- The world's timing of this character's strikes, under the world's rules (each swing's
     -- blow then lands somewhere between the soonest and this, as the engine rolls it).
     for k, v in pairs(Rules.timing(char, R)) do weapon[k] = v end
-    local endurance = sc.endurance or 1
     local level = sc.level or Combat.WINNABLE
     -- (On ground the survivor starts in the middle of its square.)
-    local ground = sc.ground and Ground.new(sc.ground) or nil
+    local ground = sc.ground and Ground.new(sc.ground, R, sc.lore, Arena.rng((sc.seed or 1) * 29 + 7)) or nil
     local me0 = { x = sc.at and sc.at[1] or (ground and 0.5 or 0), y = sc.at and sc.at[2] or (ground and 0.5 or 0),
-        fx = sc.facing and sc.facing[1] or 1, fy = sc.facing and sc.facing[2] or 0, busy = 0, moving = false,
+        z = sc.floor or 0, endurance = endurance, fx = sc.facing and sc.facing[1] or 1, fy = sc.facing and sc.facing[2] or 0, busy = 0, moving = false,
         walk = model:playerSpeed("walk"), run = model:playerSpeed("run"), sprint = model:playerSpeed("sprint") }
     local w = Sim.world({ me = me0, zeds = {}, prof = weapon, shoveKnock = Rules.shoveKnock(char), bumpBase = Rules.bumpBase(char) }, R,
         { rng = rng, jitter = sc.jitter or R.jitter or 0, latency = R.latency or 0, horizon = 1e9,
@@ -316,23 +326,59 @@ function Arena.run(sc)
           -- as the record was made.)
           lose = sc.clear and { radius = Rules.visionRadius(1, 0, 0, R.name == "doom" and 1 or 2),
               forget = Rules.forget({ memory = R.name == "doom" and 1 or 2 }) } or nil })
-    if ground then w.ground = ground.hook end
+    local byMoodle, healthy = {}, {}
+    local moveGaits = { [0] = "walk", "run", "sprint" }
+    local function paces(e)
+        local moodle = Rules.enduranceLevel(e)
+        if not byMoodle[moodle] then
+            local speeds = {}
+            for k = 0, 2 do
+                local gait = moveGaits[k]
+                speeds[k] = Model.locomotionPace(gait, hurt.walkInjury, Rules.walkSpeed(gait, e, char), Rules.walkSpeed(gait, 1, healthy))
+            end
+            byMoodle[moodle] = speeds
+        end
+        return byMoodle[moodle]
+    end
+    w.physiology = { rates = Rules.enduranceRates(char), paces = paces }
+    w.frames = Rules.facts.formulas["PerformanceSettings.getLockFPS"][1]
+    w.separation, w.ground = true, ground
+    if ground then
+        ground.player = w.me
+        ground:place(w.me)
+        if not ground:walkable(w.me.x, w.me.y, w.me.z) then error("arena start is outside a walkable floor: " .. sc.name) end
+    end
+    local function pace(gait)
+        return paces(w.me.endurance)[gait == "sprint" and 2 or gait == "run" and 1 or 0]
+    end
+    local function snapshotPaces()
+        w.me.walk, w.me.run, w.me.sprint = pace("walk"), pace("run"), pace("sprint")
+    end
+    snapshotPaces()
+    local function sight(x, y, tx, ty)
+        return ground:fits({ x = x, y = y, z = w.me.z }, tx, ty)
+    end
     local spawned, classes = 0, {}
     -- Healths and walks are drawn apart from the fight's own dice, so a change that rolls them once more or
     -- less does not change who is met.
     local toughness, lucky = sc.toughness or Arena.TOUGHNESS, Arena.rng((sc.seed or 1) * 17 + 5)
     local gaits = Arena.rng((sc.seed or 1) * 23 + 11)
     local x0, y0 = w.me.x, w.me.y
-    local function spawn(spec)
-        -- (A fence or a window stays where it is; the rest come from around the survivor.)
+    local function spawn(spec, fixed)
         local x, y = w.me.x, w.me.y
-        if spec.over then x, y = x0, y0 end
+        if fixed or spec.over then x, y = x0, y0 end
         local z = zombieOf(spec, x, y, model, R, toughness, lucky(), gaits())
         local added = Sim.add(w, z)
+        if ground then
+            ground:place(added)
+            if (sc.ground.stairs or sc.ground.doors) and not ground:walkable(added.x, added.y, added.z) then
+                error("arena spawn is outside a walkable floor: " .. sc.name)
+            end
+        end
         classes[added.i] = z.class
         spawned = spawned + 1
     end
-    for _, spec in ipairs(sc.zeds or {}) do spawn(spec) end
+    for _, spec in ipairs(sc.zeds or {}) do spawn(spec, true) end
     local waves = {}
     for _, wave in ipairs(sc.waves or {}) do waves[#waves + 1] = wave end
     Order.sort(waves, function(a, b) return a.t < b.t end)
@@ -341,10 +387,12 @@ function Arena.run(sc)
     local fight = {}
     local world = ground or openWorld
     local wallTried = false
-    local wallFail, wallStruggle = Climb.wall(char)
-    local risks = { wallFail = wallFail, wallStruggle = wallStruggle, vault = { walk = 0,
-        run = Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "run") / 100,
-        sprint = Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "sprint") / 100 } }
+    local function risks()
+        local wallFail, wallStruggle = Climb.wall(char)
+        local moodles = { endurance = w.me.endurance, heavyLoad = char.heavy }
+        return { wallFail = wallFail, wallStruggle = wallStruggle, vault = { walk = 0,
+            run = Gait.vaultRisk(moodles, "run") / 100, sprint = Gait.vaultRisk(moodles, "sprint") / 100 } }
+    end
     -- A fence on the way is climbed as the game climbs it: from the middle of the square before it, standing for as long
     -- as it takes (the way's own count of it), and on the far side then. Returns whether a climb was begun.
     local function vault(way, speed)
@@ -376,8 +424,8 @@ function Arena.run(sc)
             wallTried = true
             if struggled or failed then seconds = Rules.facts.vaults.struggle end
             if failed then tx, ty, what = x, y, "fails to climb" end
-        elseif Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "run") > 0
-            and (R.name == "doom" or rng() < Gait.vaultRisk({ endurance = endurance, heavyLoad = char.heavy }, "run") / 100) then
+        elseif Gait.vaultRisk({ endurance = w.me.endurance, heavyLoad = char.heavy }, "run") > 0
+            and (R.name == "doom" or rng() < Gait.vaultRisk({ endurance = w.me.endurance, heavyLoad = char.heavy }, "run") / 100) then
             -- A vault at a jog trips by the engine's roll: it lies on the far side for as long as a fall takes.
             seconds, what = seconds + R.fallTime, "trips over"
         end
@@ -427,11 +475,22 @@ function Arena.run(sc)
     -- A fingerprint of the survivor's path: equal runs give equal fingerprints, so a scenario
     -- run alone and in the whole set can be compared (the arena must be hermetic).
     local fp = 0
+    local lastFloor = w.me.z
+    local zombieFloors, doorHits = {}, {}
     local duration = sc.duration or 30
     while w.t < duration - 1e-9 and not w.out.dead do
         while waves[1] and waves[1].t <= w.t + 1e-9 do
-            for _, spec in ipairs(waves[1]) do spawn(spec) end
+            for _, spec in ipairs(waves[1]) do spawn(spec, waves[1].fixed) end
             table.remove(waves, 1)
+        end
+        local moodle = Rules.enduranceLevel(w.me.endurance)
+        if moodle ~= char.endurance then
+            snapshotPaces()
+            char.endurance = moodle
+            weapon = Arena.weapon(sc.weapon or "axe", char, sc.multiHit)
+            for k, v in pairs(Rules.timing(char, R)) do weapon[k] = v end
+            w.prof = Sim.timed(weapon, R)
+            w.shoveKnock = Rules.shoveKnock(char)
         end
         -- The frame reflex: standing or closing in, and free, a zombie at hand is struck at once. (Thinking
         -- instead, with the whole simulation, at the moment the survivor is free again was
@@ -441,8 +500,16 @@ function Arena.run(sc)
         local goIn, stopIn = math.max(0, w.me.go - w.t), math.max(0, w.me.stopAt - w.t)
         if Sim.isFree(w) and (not w.me.moving or w.me.engage) then
             local lx, ly = Sim.lookAt(w, w.t, true)
-            local now = { x = w.me.x, y = w.me.y, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly }
-            local kind, target = Brain.reflex(now, Sim.observe(w), weapon, { onlyShove = onlyShove, carry = math.max(0, w.me.carryUntil - w.t),
+            local now = { x = w.me.x, y = w.me.y, z = w.me.z, endurance = w.me.endurance, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly }
+            local nearby = Sim.observe(w)
+            if ground then
+                local sameFloor = {}
+                for _, e in ipairs(nearby) do
+                    if e.z == now.z then sameFloor[#sameFloor + 1] = e end
+                end
+                nearby = sameFloor
+            end
+            local kind, target = Brain.reflex(now, nearby, weapon, { onlyShove = onlyShove, sight = ground and sight or nil, carry = math.max(0, w.me.carryUntil - w.t),
                 moving = w.me.moving, vx = w.me.vx, vy = w.me.vy, goIn = goIn, stopIn = stopIn, gait = w.me.moving and w.me.gait or nil,
                 strikeIn = math.max(0, w.me.strikeFrom - w.t), shoveIn = math.max(0, w.me.shoveFrom - w.t) })
             if kind then
@@ -455,14 +522,21 @@ function Arena.run(sc)
             lastThink = w.t
             tThink = tThink + R.think
             local entries = Sim.observe(w)
-            for _, e in ipairs(entries) do e.class, e.sees = classes[e.id], true end
-            local mx, my = w.me.x, w.me.y
-            local snap = { t = w.t, me = { x = mx, y = my, z = 0 }, zeds = entries }
-            local s = Threat.assess(snap, model, memory)
+            local mx, my, mz = w.me.x, w.me.y, w.me.z
+            local shut = ground and ground:shutIn(w.me)
+            for _, e in ipairs(entries) do
+                e.class, e.sees = classes[e.id], not ground or ground:losClear(e.x, e.y, mx, my, e.z, mz)
+                e.indoors = ground and ground:indoors(e.x, e.y, e.z) or false
+                e.shutOut = shut and (e.z ~= mz or not shut.inside(e.x, e.y)) or nil
+                if ground and e.z ~= mz then e.pathLength = ground:pathLength(e, w.me) end
+            end
             -- Where it looks apart from the worst a turn carried on may add, which plans add (carry).
             local lx, ly = Sim.lookAt(w, w.t, true)
-            local me = { x = mx, y = my, z = 0, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly, endurance = endurance,
-                strength = char.strength, heavyLoad = char.heavy, panic = char.panic, canStomp = true }
+            local me = { x = mx, y = my, z = mz, fx = w.me.fx, fy = w.me.fy, lx = lx, ly = ly, endurance = w.me.endurance,
+                strength = char.strength, heavyLoad = char.heavy, panic = char.panic, canStomp = true,
+                indoors = ground and ground:indoors(mx, my, mz) or false, shut = shut,
+                canRun = Rules.enduranceCanRun(w.me.endurance), canSprint = Rules.enduranceCanSprint(w.me.endurance) }
+            local s = Threat.assess({ t = w.t, me = me, zeds = entries }, model, memory)
             local view = {
                 me = me, summary = s, prof = weapon, character = char, level = level, toughness = toughness,
                 fighting = tactic == "fight",
@@ -475,15 +549,9 @@ function Arena.run(sc)
                 idleFor = (not w.me.moving and w.me.free <= w.t + 1e-9) and (w.t - math.max(w.me.idleFrom, -1e9)) or nil,
                 -- Its look not closing on its facing shows its body carrying on an earlier turn.
                 carry = math.max(0, w.me.carryUntil - w.t),
-                walk = me0.walk, run = me0.run, sprint = me0.sprint, routeGoal = routeGoal, rules = planRules,
-                -- (On ground close combat steps only where a step is free: Fight's canMove in the game.)
-                canMove = ground and function(ax, ay, bx, by)
-                    if not ground:walkable(bx, by) then return false end
-                    local cx, cy, dx, dy = math.floor(ax), math.floor(ay), math.floor(bx), math.floor(by)
-                    if cx == dx and cy == dy then return true end
-                    if math.abs(cx - dx) + math.abs(cy - dy) > 1 then return ground:step(cx, cy, dx, cy) == 0 and ground:step(dx, cy, dx, dy) == 0 end
-                    return ground:step(cx, cy, dx, dy) == 0
-                end or nil,
+                walk = pace("walk"), run = pace("run"), sprint = pace("sprint"), routeGoal = routeGoal, rules = planRules,
+                sight = ground and sight or nil,
+                canMove = ground and sight or nil,
                 explain = trace == "explain",
             }
             local function explain(out)
@@ -494,14 +562,25 @@ function Arena.run(sc)
             local c0 = clock and clock() or 0
             -- The plan (Planner.decide): anew every PLAN seconds, and at once when zombies come or the last are gone.
             -- (Not in the middle of a strike: what it is committed to is not a plan's to change, and its blow is yet to land.)
-            if #s.all > 0 and (not choice or view.free and (w.t - planT >= Arena.PLAN - 1e-9 or (#s.engaged > 0) ~= pursued)) then
+            if #entries > 0 and (not choice or view.free and (w.t - planT >= Arena.PLAN - 1e-9 or (#s.engaged > 0) ~= pursued)) then
                 view.busy = math.max(0, w.me.free - w.t)
+                local extras
+                if shut then
+                    local count, breached = 0, false
+                    for _, z in ipairs(s.engaged) do
+                        if z.shutOut then count = count + 1 else breached = true end
+                    end
+                    if not breached then
+                        extras = { { name = "stay behind shut doors", kind = "shelter", x = mx, y = my, z = mz,
+                            act = { seconds = 0, away = true, holds = Rules.shutHolds(shut, count, Rules.doom) } } }
+                    end
+                end
                 local options
                 choice, options = Planner.decide({ view = view, world = world, current = choice, interval = Arena.PLAN + R.think,
-                    sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks,
+                    sprint = Gait.clear("sprint", s.all) == "sprint", risks = risks(), extras = extras,
                     leaves = function(c, speed) return Brain.leaves(view, c.x, c.y, speed) end })
                 planT, pursued = w.t, #s.engaged > 0
-                if trace then say("plan", choice.kind, choice.why) end
+                if trace then say("plan", choice.kind, choice.why, string.format("floor=%d endurance=%.3f", mz, me.endurance)) end
                 if trace == "explain" then
                     for k, o in ipairs(options) do
                         if o.kind ~= "go" or k <= 3 then
@@ -512,18 +591,21 @@ function Arena.run(sc)
                         end
                     end
                 end
-            elseif #s.all == 0 then
+            elseif #entries == 0 then
                 choice = nil
             end
             view.plan = choice
-            local canRunGait = "run"
+            local canRunGait = me.canRun and "run" or "walk"
             -- The way out: the choice's own, or the best there is while a fight is on.
             local route = choice and (choice.kind == "go" and choice or choice.route) or nil
             if route then
                 local to = route.way and Route.next(route.way, mx, my) or route
                 -- (With a zombie at hand it does not sprint on.)
                 local gait = Gait.clear(route.gait, s.all)
-                routeGoal = { x = to.x, y = to.y, speed = model:playerSpeed(gait) }
+                local requested = gait == "sprint" and 2 or gait == "run" and 1 or 0
+                local active = Sim.movingGait(requested, me.endurance)
+                routeGoal = { x = to.x, y = to.y, speed = paces(me.endurance)[active],
+                    gait = requested, requestedSpeed = pace(gait) }
             else
                 routeGoal = nil
             end
@@ -547,15 +629,18 @@ function Arena.run(sc)
                 tactic = "evade"
                 local a, why, _, eout = Brain.escapeStep(view)
                 explain(eout)
-                if not a and Sim.isFree(w) and vault(route.way, model:playerSpeed(canRunGait)) then
+                if not a and Sim.isFree(w) and vault(route.way, pace(canRunGait)) then
                     lastRoute = nil
                 elseif a then
                     apply(a, why)
                     lastRoute = nil
-                elseif Sim.isFree(w) and (not lastRoute or lastRoute.x ~= routeGoal.x or lastRoute.y ~= routeGoal.y or lastRoute.speed ~= routeGoal.speed or not w.me.moving) then
-                    apply({ kind = "move", x = routeGoal.x, y = routeGoal.y, speed = routeGoal.speed, dur = Arena.PLAN })
+                elseif Sim.isFree(w) and (not lastRoute or lastRoute.x ~= routeGoal.x or lastRoute.y ~= routeGoal.y or lastRoute.requestedSpeed ~= routeGoal.requestedSpeed or lastRoute.gait ~= routeGoal.gait or not w.me.moving) then
+                    apply({ kind = "move", x = routeGoal.x, y = routeGoal.y, speed = routeGoal.requestedSpeed, gait = routeGoal.gait, dur = Arena.PLAN })
                     lastRoute = routeGoal
                 end
+            elseif choice and choice.kind == "extra" and choice.extra.kind == "shelter" then
+                if Sim.isFree(w) and w.me.moving then apply({ kind = "wait" }, "shelter") end
+                tactic, lastRoute = "shelter", nil
             else
                 tactic = nil
             end
@@ -566,6 +651,23 @@ function Arena.run(sc)
             if ms > stats.msMax then stats.msMax = ms end
         end
         Sim.step(w)
+        if trace and ground then
+            for i, z in ipairs(w.zs) do
+                local was = zombieFloors[i]
+                if was and z.z ~= was then say("stairs", "z" .. i, was, z.z) end
+                zombieFloors[i] = z.z
+            end
+            for i, door in ipairs(ground.doors) do
+                local count = door.thumps or 0
+                if count > (doorHits[i] or 0) then
+                    say("door", i, "thumps=" .. count, "health=" .. door.health)
+                    doorHits[i] = count
+                end
+            end
+        end
+        if w.me.z ~= lastFloor then
+            lastFloor, lastRoute, choice = w.me.z, nil, nil
+        end
         fp = (fp * 31 + (math.floor(w.me.x * 1000) + 1e6) * 7 + math.floor(w.me.y * 1000) + 1e6) % 1000000007
         if trace == "steps" then
             local near = {}
@@ -607,7 +709,7 @@ function Arena.run(sc)
         name = sc.name, profile = R.name or sc.profile or "doom",
         survived = out.bites == 0 and not out.dead and out.kills >= (sc.kills or 0) and (not sc.clear or lost == alive), lost = lost,
         bites = out.bites, firstBite = out.firstBite, dead = out.dead, kills = out.kills, spawned = spawned, alive = alive,
-        time = w.t, decisions = stats.decisions, msMean = stats.decisions > 0 and stats.ms / stats.decisions or 0,
+        time = w.t, endurance = w.me.endurance, minEndurance = w.me.minEndurance, decisions = stats.decisions, msMean = stats.decisions > 0 and stats.ms / stats.decisions or 0,
         msMax = stats.msMax, msP95 = p95, falls = out.falls, bumps = out.bumps, fingerprint = fp,
     }
 end

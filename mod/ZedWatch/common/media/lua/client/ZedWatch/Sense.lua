@@ -122,7 +122,7 @@ end
 -- What getting across the edge between two squares beside one another takes the survivor on top of its walk (s; nil: no
 -- way; "wall": a tall fence; "hop": a low one, its vault): a fence's vault, an open or broken window's climb, a shut door's
 -- opening (the path finder sees to all three; not a door that is locked or barred, unless it is locked from within).
-Sense.DOOR = 0.05    -- it is opened as it is walked into: next to nothing, but no corner is cut through one
+Sense.DOOR = Rules.doorStep
 local function edge(player, a, b)
     local hop = a:getHoppableTo(b)
     if hop then

@@ -622,16 +622,29 @@ local function zombieStrength(lore, R)
     return strength
 end
 
+-- Damage from one ThumpFrame, with the thumper itself among the nearby zombies.
+function Rules.doorBlow(k, lore, R)
+    local e = Rules.engine
+    if k < e.thumpersLeast then return 0 end
+    return zombieStrength(lore, R) + (lore.strength == e.superhuman and 2 * k or 0)
+end
+
+-- Opening on contact is immediate. Route uses a nonzero cost to keep diagonals from cutting the door's corner.
+Rules.doorStep = 0.05
+
+function Rules.zombieOpensDoor(lore, locked, inside)
+    return lore.cognition == Rules.engine.smartCognition and (not locked or inside)
+end
+
 -- How long (s) a shut door holds, with `health` left (the door's and its barricades': Sense.entryHealth), against `k`
 -- zombies thumping it together, under the sandbox's lore (`lore`: Sense.lore, its strength and cognition) and profile
 -- R: for good with fewer than two of them; not at all against smart zombies unless it is locked; else its health over
 -- their blows a second.
 function Rules.doorHolds(health, k, lore, R, locked)
     R, lore = R or Rules.doom, lore or {}
-    local e = Rules.engine
-    if lore.cognition == e.smartCognition and not locked then return 0 end
-    if k < e.thumpersLeast then return math.huge end
-    local blow = zombieStrength(lore, R) + (lore.strength == e.superhuman and 2 * k or 0)
+    if Rules.zombieOpensDoor(lore, locked) then return 0 end
+    local blow = Rules.doorBlow(k, lore, R)
+    if blow == 0 then return math.huge end
     return math.max(0, health) / (k * R.thumpRate * blow)
 end
 
@@ -744,6 +757,72 @@ end
 -- obese, overweight, underweight, veryUnderweight, thickSkinned, axeman }, plus the held
 -- weapon's baseSpeed, axe, oneHandedTwoHander, the survivor's chopSpeed and, in game, the engine's
 -- own engineSpeed.
+
+-- WalkSpeed is the blend coordinate of the locomotion clips. The server computes this
+-- value for multiplayer clients; calculateWalkSpeed subtracts the running offset.
+function Rules.walkSpeed(gait, endurance, character)
+    local base = Facts.formulas["IsoGameCharacter.calculateBaseSpeed"]
+    local run = Facts.formulas["IsoGameCharacter.calculateWalkSpeed"]
+    local level = Rules.enduranceLevel(endurance)
+    local speed = base[1] - level * base[2] - (character.heavy or 0) * base[3]
+    if gait == "run" or gait == "sprint" then
+        speed = speed - run[1] + (character.sprinting or 0) / run[2] - math.abs(character.walkInjury or 0) / run[3]
+    end
+    return math.min(1, speed)
+end
+
+function Rules.enduranceCanRun(endurance)
+    return Rules.enduranceLevel(endurance) < Facts.formulas["IsoGameCharacter.isRunning"][1]
+end
+
+function Rules.enduranceCanSprint(endurance)
+    return Rules.enduranceLevel(endurance) < Facts.formulas["IsoGameCharacter.canSprint"][5]
+end
+
+-- Change per game-clock unit. updateEndurance scales all branches by GameTime's
+-- multiplier except ordinary exhausted walking, which removes a fixed amount per update.
+function Rules.enduranceRates(c)
+    local f = Facts.formulas
+    local update, pacing, recovery = f["IsoPlayer.updateEndurance"], f["IsoGameCharacter.getPacingMod"], f["IsoGameCharacter.getRecoveryMod"]
+    local rates, fit, heavy = Facts.endurance, c.fitness or 5, c.heavy or 0
+    local fatigue = c.fatigue or 0
+    local gain = fit == 3 and 1 or recovery[fit < 3 and fit + 1 or fit]
+    if c.obese then gain = gain * recovery[11] end
+    if c.overweight then gain = gain * recovery[12] end
+    if c.veryUnderweight then gain = gain * recovery[13] end
+    if c.emaciated then gain = gain * recovery[14] end
+    if c.lipids then
+        if c.lipids < recovery[15] then gain = gain * recovery[16]
+        elseif c.lipids < recovery[17] then gain = gain * recovery[18] end
+    end
+    if c.proteins then
+        if c.proteins < recovery[19] then gain = gain * recovery[20]
+        elseif c.proteins < recovery[21] then gain = gain * recovery[22] end
+    end
+    gain = gain * rates.recover * (c.regen or 1)
+    local body = c.athletic and update[6] or (c.overweight and update[5] or update[4])
+    local heat = f["IsoGameCharacter.getHyperthermiaMod"]
+    local effort = body * (pacing[fit] or pacing[11]) * (c.hyperthermia == heat[3] and heat[4] or 1)
+    local asthma = c.asthmatic and 1 or update[8]
+    local load = heavy > 0 and update[10 + heavy] or 1
+    local run = effort * update[7] * asthma * load * update[10]
+    local loaded = heavy > update[17]
+    local walk = 0
+    if loaded then
+        local load = heavy <= #Facts.moodles.HEAVY_LOAD - 1 and update[23 + heavy] or update[24]
+        walk = -rates.run * effort * update[23] * asthma * load * update[28] / update[29]
+    elseif heavy <= update[38] then
+        walk = gain * (1 - fatigue) / update[39]
+    end
+    return {
+        stop = heavy <= update[33] and gain * (1 - fatigue * update[32]) * TICKS or 0,
+        walk = walk * TICKS,
+        loaded = loaded,
+        exhausted = -rates.run / update[40],
+        run = -rates.run * run * TICKS,
+        sprint = -rates.sprint * run * TICKS,
+    }
+end
 
 -- Melee damage multiplier from the endurance moodle (levels at 0.75, 0.5, 0.25, 0.1 left):
 -- getHitDamage's cut for its level (Rules.engine.enduranceCuts).
@@ -986,13 +1065,18 @@ end
 -- engine's scales, and a two-hander's penalty in one hand (`wrongHands`); the traits' multiplier on
 -- the swing. The hit's share counts in full, as a blow that does the weapon's greatest damage.
 local swingCost = Facts.formulas["CombatManager.processWeaponEndurance"]
-function Rules.swingEndurance(c)
+function Rules.swingCosts(c)
     local K = Facts.combat
     local weight, share = c.weight or 1, (c.fatigue or 1) * (c.mod or 1)
     local swingPenalty = c.wrongHands and weight / swingCost[1] / swingCost[2] or 0
     local swing = (weight * swingCost[3] * share * swingCost[4] + swingPenalty) * swingCost[5] * (c.trait or 1)
     local hitPenalty = c.wrongHands and weight / K.ENDURANCE_LOSS_TWO_HANDED_PENALTY_DIVISOR / K.ENDURANCE_LOSS_TWO_HANDED_PENALTY_SCALE or 0
     local hit = (weight * K.ENDURANCE_LOSS_BASE_SCALE * share * K.ENDURANCE_LOSS_WEIGHT_MODIFIER + hitPenalty) * K.ENDURANCE_LOSS_FINAL_MULTIPLIER
+    return swing, hit
+end
+
+function Rules.swingEndurance(c)
+    local swing, hit = Rules.swingCosts(c)
     return swing + hit
 end
 

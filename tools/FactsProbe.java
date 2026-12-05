@@ -57,6 +57,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import zombie.characters.Moodles.MoodleStat;
+import zombie.core.PerformanceSettings;
 import zombie.combat.CombatConfigKey;
 
 public final class FactsProbe {
@@ -106,6 +107,16 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "getVisionRadiusAdjusted", "3", "float" },
         { "zombie.characters.IsoPlayer", "DoFootstepSound", "1", "all" },
         { "zombie.characters.IsoGameCharacter", "DoFootstepSound", "1", "float" },
+        { "zombie.characters.IsoPlayer", "updateEndurance", "0", "all" },
+        { "zombie.characters.IsoGameCharacter", "calculateBaseSpeed", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "calculateWalkSpeed", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "getPacingMod", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "getRecoveryMod", "0", "float" },
+        { "zombie.characters.IsoGameCharacter", "getHyperthermiaMod", "0", "all" },
+        { "zombie.characters.IsoGameCharacter", "canSprint", "0", "all" },
+        { "zombie.characters.IsoGameCharacter", "isRunning", "0", "all" },
+        { "zombie.iso.IsoGridSquare", "getApparentZ", "2", "float" },
+        { "zombie.iso.IsoMovingObject", "lambda$getSurroundingThumpers$0", "1", "float" },
         { "zombie.iso.IsoMovingObject", "separate", "0", "steps" },
         { "zombie.iso.IsoMovingObject", "<init>", "2", "float" },
         { "zombie.characters.IsoZombie", "<init>", "3", "float" },
@@ -220,6 +231,25 @@ public final class FactsProbe {
         { "zombie.characters.IsoZombie", "checkClimbOverFenceHit", "a blow on one that has come over the top, not on the floor yet, puts it there (Sim)" },
         { "zombie.characters.IsoZombie", "checkClimbThroughWindowHit", "the same through a window (Sim)" },
         { "zombie.characters.IsoZombie", "climbFenceWindowHit", "... on its front (Sim)" },
+        { "zombie.characters.IsoPlayer", "updateEndurance", "exertion and recovery by gait, load and fatigue (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "calculateBaseSpeed", "endurance and load contributions to the animation's WalkSpeed (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "calculateWalkSpeed", "running share of the animation's WalkSpeed (arena world)" },
+        { "zombie.characters.IsoPlayer", "calculateWalkSpeed", "multiplayer uses the server's walk and run speeds (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "getPacingMod", "exertion by Fitness (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "getRecoveryMod", "recovery by Fitness, traits and nutrition (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "getHyperthermiaMod", "exertion in extreme heat (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "canSprint", "endurance moodle that disables sprinting (arena world)" },
+        { "zombie.characters.IsoGameCharacter", "isRunning", "endurance moodle that disables jogging (arena world)" },
+        { "zombie.iso.IsoGridSquare", "getApparentZ", "height of bottom, middle and top stair tiles (arena world)" },
+        { "zombie.iso.IsoGridSquare", "TreatAsSolidFloor", "which stairs and floor tiles support an actor (arena world)" },
+        { "zombie.pathfind.VGAStar", "canNotMoveBetween", "blocking edges on stair tiles (arena world)" },
+        { "zombie.core.PerformanceSettings", "<clinit>", "default update rate for unscaled per-frame rules (arena world)" },
+        { "zombie.iso.objects.IsoDoor", "<init>", "initial door health (arena world)" },
+        { "zombie.iso.IsoMovingObject", "lambda$getSurroundingThumpers$0", "radius around each thumper (arena world)" },
+        { "zombie.characters.IsoZombie", "isSolidForSeparate", "which zombie states occupy space (Sim)" },
+        { "zombie.characters.IsoZombie", "isPushableForSeparate", "which solid zombies stand their ground (Sim)" },
+        { "zombie.characters.IsoZombie", "isPushedByForSeparate", "hit reactions that refuse zombie separation (Sim)" },
+        { "zombie.ZomboidGlobals", "Load", "endurance rates read from defines.lua" },
         { "zombie.iso.IsoMovingObject", "separate", "a survivor running into a zombie: how near, when it falls (GameFacts.formulas, Rules.engine.bumpReach, Rules.bumpFall, Sim)" },
         { "zombie.ai.states.BumpedState", "*", "a survivor bumping goes on as it goes, one that falls does not; a bumped zombie reels (GameFacts.reactions.bumped, Measured.bump, Sim)" },
         { "zombie.characters.IsoZombie", "updateInternal", "a zombie drops its target once it has not seen it for longer than its memory, counted in ticks of the clock's multiplier (Rules.forget, Threat)" },
@@ -244,6 +274,9 @@ public final class FactsProbe {
             for (Number c : constants) line.append(' ').append(c);
             System.out.println(line);
         }
+        System.out.println("formula PerformanceSettings.getLockFPS " + PerformanceSettings.getLockFPS());
+        List<Number> door = constants("zombie.iso.objects.IsoDoor", "<init>", 4, "all");
+        System.out.println("formula IsoDoor.initialHealth " + door.getFirst());
         for (String[] f : CALLBACKS) {
             StringBuilder line = new StringBuilder("formula " + shortName(f[0]) + "." + f[1]);
             for (Number c : callback(f[0], f[1], f[2])) line.append(' ').append(c);
