@@ -25,6 +25,7 @@ local Combat = require "ZedWatch/Combat"
 local Threat = require "ZedWatch/Threat"
 local Rollout = require "ZedWatch/Rollout"
 local Order = require "ZedWatch/Order"
+local Sim = require "ZedWatch/Sim"
 
 local Planner = {}
 
@@ -1395,7 +1396,31 @@ end
 -- Share Sim's mean weapon damage and hit weights. Use the earliest possible
 -- edge loss for damage (at most one increment per contact), and the actual
 -- independent wear rolls for break risk. No predicted position is advanced.
-local function armDamage(prof, R, contacts, endurance, floor, z, me, rank, distance)
+-- Where one on the floor is struck from (armDamage): the same for every blow at it, so worked out once a target.
+-- One lying down is walked up to and struck from anywhere within the strike's reach: close combat aims at the head where it
+-- can and never means the legs, which take a twentieth. Priced at the best of the distances the engine's own samples
+-- along a floor strike tell apart (Rules.floorPart), each at the worst of its placements. (Priced from the strike's whole
+-- reach, a long weapon's blow fell on the feet, and in the game a screwdriver was drawn over an axe for the one zombie
+-- lying down.) A crawler comes at it head first, struck where the blow meets it (Sim.floorReachOf); a standing one
+-- bare-handed is stomped from its reach.
+local function floorDistance(prof, R, z, me, rank)
+    local d = dist(me.x, me.y, z.x, z.y)
+    if not prone(z) then return math.min(R.stompReach, d) end
+    if z.crawling then
+        return math.min(Sim.floorReachOf(prof, R, z, (z.x - me.x) / math.max(d, 1e-6), (z.y - me.y) / math.max(d, 1e-6)), d)
+    end
+    local reach = math.min(prof.unarmed and R.stompReach or Rules.floorReach(prof, R), d)
+    local step = (prof.unarmed and R.stompLength or (prof.length or Rules.weaponLength) + R.floorLength) / R.floorSamples
+    local best, at, k = -1, reach, reach
+    while k > 0 do
+        local v = Rules.floorBlow(prof, z, me, k, rank or 1, R, prof.damage)
+        if v > best then best, at = v, k end
+        k = k - step
+    end
+    return at
+end
+
+local function armDamage(prof, R, contacts, endurance, floor, z, me, rank, distance, floorAt)
     local base = prof.damage
     local edge = prof.edge
     if edge and edge.sharpness > 0 and contacts > 0 then
@@ -1406,8 +1431,7 @@ local function armDamage(prof, R, contacts, endurance, floor, z, me, rank, dista
     end
     distance = distance or prof.damageAt or prof.range - Rules.doom.rangeMargin
     if floor then
-        local reach = prof.unarmed and R.stompReach or Rules.floorReach(prof, R)
-        distance = math.min(reach, dist(me.x, me.y, z.x, z.y))
+        distance = floorAt or floorDistance(prof, R, z, me, rank)
         return Rules.floorBlow(prof, z, me, distance, rank, R, base) * Rules.enduranceDamage(endurance)
     end
     return Rules.weaponBlow(prof, distance, rank, R, base) * (z.takes or 1) * Rules.enduranceDamage(endurance)
@@ -1486,6 +1510,7 @@ function Planner.weaponValue(ctx, prof, seconds, pause, incumbent, optimistic)
     for i, z in ipairs(ctx.targets) do
         pause()
         local floor = prone(z) or prof.unarmed
+        local floorAt = floor and floorDistance(prof, R, z, me, 1) or nil
         local at = ctx.arrival[z] - ctx.time
         local idle = math.max(0, at - work)
         if idle > 0 then
@@ -1564,7 +1589,7 @@ function Planner.weaponValue(ctx, prof, seconds, pause, incumbent, optimistic)
                     if prof.exhausted and e == Rules.enduranceLevel(0) then break end
                     local t = timing(floor)
                     cycle = t[1]
-                    local damage = armDamage(prof, R, contacts, endurance, floor, z, me, 1)
+                    local damage = armDamage(prof, R, contacts, endurance, floor, z, me, 1, nil, floorAt)
                     if damage <= 0 then break end
                     local more = closeKill and 1 or Rules.blowsToKill(health, damage, taken, R)
                     local threshold = Rules.facts.moodles.ENDURANCE[e + 1]
@@ -1627,7 +1652,7 @@ function Planner.weaponValue(ctx, prof, seconds, pause, incumbent, optimistic)
         if fightingWork + draw >= horizon then break end
         -- Future targets cannot improve the probability of still holding the
         -- weapon, or reduce the time already committed to this encounter.
-        local upper = work > 0 and (expected + (n - i)) / (work + draw) or huge
+        local upper = fightingWork + draw > 0 and (expected + (n - i)) / (fightingWork + draw) or huge
         if incumbent and upper < incumbent and i < n then
             result.reason = "remaining targets cannot beat the leading weapon"
             result.bounded = upper
@@ -1637,7 +1662,13 @@ function Planner.weaponValue(ctx, prof, seconds, pause, incumbent, optimistic)
     result.contacts, result.work, result.expected = contacts, attackTime, expected
     result.redraw = seconds > 0 and ctx.redraw and (1 - available(contacts, odds, mostSaved)) * ctx.redraw or 0
     result.elapsed = work + draw + result.redraw
-    result.score = result.elapsed > 0 and expected / result.elapsed or 0
+    -- Threats removed soonest: per second the weapon itself takes, its blows, the part of its draw that holds up the
+    -- first and what a redraw may cost, not the seconds spent waiting for what comes, which every weapon waits alike.
+    -- (Per second of the whole encounter, two weapons tied whenever the zombies came slower than either killed them,
+    -- and in the game a chisel was drawn over an axe on that tie.)
+    local effort = fightingWork + draw + result.redraw
+    result.effort = effort
+    result.score = effort > 0 and expected / effort or 0
     result.spent = (me.endurance or 1) - endurance
     if rear then result.reason = "rear knife close kill" end
     return result

@@ -67,6 +67,67 @@ T.case("worn axes beat the screwdriver and chisel against four healthy shamblers
     end)
 end)
 
+T.case("a zombie on the floor is priced at blows to its head or body, not its legs", function()
+    -- In the game a screwdriver was drawn over a sound axe for the one zombie lying down: priced from the strike's whole
+    -- reach, a long weapon's floor blow fell on the legs, which take a twentieth. Close combat strikes it at its head
+    -- where it can, else its body (Brain, Sim.headReachOf, Sim.floorReachOf), and a floor blow does at least what a
+    -- standing blow does (the engine's floor multiplier), so it can take no more blows than one standing: five for a
+    -- healthy shambler (the case above).
+    F.with({}, function(f)
+        local axe, wood, hand, driver, chisel = weapons(f)
+        for _, item in ipairs({ axe, wood, hand, driver, chisel }) do
+            local down = F.zed(3.5, .5, false)
+            down.down = true
+            local lying = value(f, item, { down })
+            local standing = value(f, item, { F.zed(3.5, .5, false) })
+            T.truthy(lying.expected > 0.9, item.name .. " kills the one lying down")
+            T.truthy(lying.contacts <= standing.contacts, item.name .. " lying " .. lying.contacts .. " vs standing " .. standing.contacts)
+        end
+        -- Lying across the line of the strike (on its back, head to the north, three tiles east; the facing Sense reads in
+        -- game): one placement of the body meeting and its mirror missing must not leave a sound axe with nothing, nor
+        -- have a screwdriver drawn over the axe in hand (the screwdriver paying its draw, the bag's one second).
+        local across = F.zed(3.5, .5, false, nil, Model.FAST)
+        across.down, across.pose, across.hx, across.hy = true, "back", 0, 1
+        local snap, s = F.scene({ across })
+        local function noop() end
+        local ctx = Planner.weaponContext(snap.me, s, Sense.sight(0), noop)
+        local held = Planner.weaponValue(ctx, f.profile(axe), 0, noop)
+        local drawn = Planner.weaponValue(ctx, f.profile(driver), 1.0, noop)
+        T.truthy(held.expected > 0.9, "the axe kills the one lying across")
+        T.truthy(held.score > drawn.score, string.format("axe held %.3f over screwdriver drawn %.3f", held.score, drawn.score))
+    end)
+end)
+
+T.case("an axe outranks a screwdriver and a chisel when each must be drawn", function()
+    -- With a draw's cost on every candidate (value() alone charges none), the score per second of each weapon's own
+    -- effort still puts the quicker killer first.
+    F.with({}, function(f)
+        local axe, _, _, driver, chisel = weapons(f)
+        local snap, s = F.scene(spread(3, true, 4))
+        local function noop() end
+        local ctx = Planner.weaponContext(snap.me, s, Sense.sight(0), noop)
+        local function v(item) return Planner.weaponValue(ctx, f.profile(item), 1.0, noop).score end
+        T.truthy(v(axe) > v(driver), "axe over screwdriver")
+        T.truthy(v(axe) > v(chisel), "axe over chisel")
+    end)
+end)
+
+T.case("the quicker killer scores higher when the zombies come slower than any weapon kills them", function()
+    -- In the game a chisel was drawn over an axe, the two tied: idle shamblers far apart, every weapon done with one
+    -- long before the next came, and per second of the whole encounter (waits included) every weapon clears them alike.
+    -- Threats removed soonest: the axe (five blows at its 1.36 s cycle, the case above) removes each one sooner than
+    -- the chisel does.
+    F.with({}, function(f)
+        local axe, _, _, _, chisel = weapons(f)
+        -- Waiting every weapon spends alike changes neither which removes them sooner nor by how much: the axe leads
+        -- the chisel by the same share against three shamblers twelve tiles apart as against one alone.
+        local function lead(zeds) return value(f, axe, zeds).score / value(f, chisel, zeds).score end
+        local alone, apart = lead(spread(1, false, 12)), lead(spread(3, false, 12))
+        T.truthy(alone > 1, "axe over chisel against one")
+        T.truthy(math.abs(apart - alone) < 0.02 * alone, string.format("lead %.3f apart vs %.3f alone", apart, alone))
+    end)
+end)
+
 T.case("distant idle shamblers count even when the former forecast ended before contact", function()
     F.with({ draw = .5 }, function(f)
         local axe, _, _, driver = weapons(f)
